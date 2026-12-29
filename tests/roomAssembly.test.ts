@@ -98,31 +98,32 @@ function testFullRoomLayout() {
   assert.equal(placement.get("B1 Glass Cabinet"), "left");
 
   const placed = (cab: Cabinet) => layout.cabinets.find((c) => c.id === cab.id)!;
-  // Back wall: flush to back, facing front (rot 180), drawing x kept.
-  assert.equal(placed(a2Base).plan?.rotDeg, 180);
+  // Back wall at z=0: flush to back, fronts facing +z/front (rot 0),
+  // drawing x kept (x increases to viewer's right facing the back wall).
+  assert.equal(placed(a2Base).plan?.rotDeg, 0);
   assert.equal(placed(a2Base).plan?.x, 0);
-  assert.equal(placed(a2Base).plan!.z + a2Base.depth, layout.roomDepthMm);
+  assert.equal(placed(a2Base).plan!.z, 0);
   // Upper oak row keeps its elevation above the base row and shallow depth.
   assert.ok(placed(a2Oak).layout!.y >= 870, "oak upper sits above base cabinets");
-  assert.equal(placed(a2Oak).plan!.z + a2Oak.depth, layout.roomDepthMm);
+  assert.equal(placed(a2Oak).plan!.z, 0);
   assert.equal(placed(a2Oak).roomFinishColor, "#a9743f", "oak front colour");
   // Right wall (U-shape): flush to right wall, facing into room (rot 270),
   // drawing-left cabinet at the back-right corner, clear of the back run.
   assert.equal(placed(a1Base).plan?.rotDeg, 270);
-  assert.equal(placed(a1Base).plan!.x + a1Base.depth, layout.roomWidthMm);
+  assert.equal(placed(a1Base).plan!.x + a1Base.depth, layout.roomWidthMm, "A1 on viewer's right");
   assert.equal(
-    placed(a1Base).plan!.z + a1Base.width,
-    layout.roomDepthMm - 576,
-    "A1 starts after the back run depth at the back-right corner",
+    placed(a1Base).plan!.z,
+    576,
+    "A1 drawing-left starts after the back run depth at the back-right corner, runs +z to front",
   );
   // B1 glass: LEFT wall opposite A1, flush left, facing into the room
   // (rot 90), meeting the back run at the back-left corner, glass colour.
   assert.equal(placed(glass).plan?.rotDeg, 90);
-  assert.equal(placed(glass).plan?.x, 0);
+  assert.equal(placed(glass).plan?.x, 0, "B1 on viewer's left wall");
   assert.equal(
-    placed(glass).plan!.z + glass.width,
-    layout.roomDepthMm - 576,
-    "B1 aligned with A2 at the back-left corner",
+    placed(glass).plan!.z,
+    576,
+    "B1 drawing-left aligned after A2 depth at the back-left corner, runs +z to front",
   );
   assert.equal(placed(glass).roomFinishColor, "#b9cdd6");
   // Zero overlaps between any placed cabinets (plan footprint + height).
@@ -147,13 +148,13 @@ function testFullRoomLayout() {
       assert.equal(overlap, false, `overlap: ${a.name} vs ${b.name}`);
     }
   }
-  // Island free-standing in front of the back wall with a walkway gap,
-  // centred, fronts facing the open side.
+  // Island free-standing in front of the back wall (larger z) with a
+  // walkway gap, centred, door fronts facing -z toward the back run
+  // (rot 180), stool/tile side toward the front/camera.
   const isl = placed(island1);
-  assert.equal(isl.plan?.rotDeg, 0);
-  const backFrontZ = layout.roomDepthMm - 576;
-  const islandBackZ = isl.plan!.z + island1.depth;
-  assert.equal(backFrontZ - islandBackZ, 1000, "1000mm walkway behind island");
+  assert.equal(isl.plan?.rotDeg, 180);
+  const backFrontZ = 576;
+  assert.equal(isl.plan!.z - backFrontZ, 1000, "1000mm walkway between back fronts and island doors");
   assert.ok(isl.plan!.x > 0, "island centred, not against a wall");
   // Method still follows the active user on every placed clone.
   assert.ok(layout.cabinets.every((c) => c.methodId === null));
@@ -161,14 +162,19 @@ function testFullRoomLayout() {
   assert.equal(layout.room.walls.length, 3);
   assert.equal(layout.room.openings?.length, 1);
   assert.equal(layout.room.openings?.[0].kind, "window");
-  // Drawing window 2690 wide clamped into this miniature room, sill/head
-  // from the sheet (950 + 1190 = 2140 oak underside).
+  // PDF window 2690 wide clamped into this miniature room: left edge
+  // 1530 from A2 datum, sill 1000, height 1100.
   const win = layout.room.openings![0];
   assert.equal(win.widthMm, Math.min(2690, layout.roomWidthMm));
-  assert.equal(win.offsetMm, Math.max(0, Math.min(1860, layout.roomWidthMm - win.widthMm)));
-  assert.equal(win.heightMm, 1190);
-  assert.equal(win.sillMm, 950);
-  assert.equal(win.label, "Window 2690×1240 (drawing, sill approx)");
+  assert.equal(win.offsetMm, Math.max(0, Math.min(1530, layout.roomWidthMm - win.widthMm)));
+  assert.equal(win.heightMm, 1100);
+  assert.equal(win.sillMm, 1000);
+  assert.equal(win.label, "Window 2690×1100 (PDF, sill 1000)");
+  // Walls: back at z=0 left->right, left x=0 back->front, right x=width.
+  const [backWall, leftWall, rightWall] = layout.room.walls;
+  assert.deepEqual([backWall.x1, backWall.y1, backWall.x2, backWall.y2], [0, 0, layout.roomWidthMm, 0]);
+  assert.deepEqual([leftWall.x1, leftWall.y1, leftWall.x2, leftWall.y2], [0, 0, 0, layout.roomDepthMm]);
+  assert.deepEqual([rightWall.x1, rightWall.y1, rightWall.x2, rightWall.y2], [layout.roomWidthMm, layout.roomDepthMm, layout.roomWidthMm, 0]);
   assert.equal(layout.room.countertop.autoFromBase, true);
   assert.equal(layout.room.countertop.thickness, 30);
   assert.equal(layout.room.countertop.backsplashH, 0, "no auto splashback (explicit wall-edge decor instead)");
@@ -281,7 +287,7 @@ function testExactDrawingPositions() {
 }
 
 // Precision fixture at drawing scale: A2 back run 4760 long with the arch
-// niche at x=0 (860 wide), so the sheet window (offset 1860, width 2690)
+// niche at x=0 (860 wide), so the PDF window (offset 1530, width 2690)
 // fits unclamped; A1 right, island centre-front, B1 glass left (U-shape).
 function testPrecisionWindowAndDecor() {
   const at = (cab: Cabinet, x: number, y: number) => {
@@ -329,14 +335,14 @@ function testPrecisionWindowAndDecor() {
   assert.equal(placement.get("A1 Tall Wall"), "right");
   assert.equal(placement.get("Island"), "island");
   assert.equal(placement.get("B1 Glass Cabinet"), "left");
-  // Sheet window, unclamped at this room width.
-  assert.ok(layout.roomWidthMm >= 1860 + 2690);
+  // PDF window, unclamped at this room width (left datum 153cm).
+  assert.ok(layout.roomWidthMm >= 1530 + 2690);
   const win = layout.room.openings![0];
   assert.equal(win.widthMm, 2690);
-  assert.equal(win.offsetMm, 1860);
-  assert.equal(win.heightMm, 1190);
-  assert.equal(win.sillMm, 950);
-  assert.equal(win.label, "Window 2690×1240 (drawing, sill approx)");
+  assert.equal(win.offsetMm, 1530);
+  assert.equal(win.heightMm, 1100);
+  assert.equal(win.sillMm, 1000);
+  assert.equal(win.label, "Window 2690×1100 (PDF, sill 1000)");
   assert.equal(layout.room.countertop.backsplashH, 0);
   assert.equal(layout.room.countertop.thickness, 30);
   // Stone splashback on the back-wall edge, split around arch + window:
@@ -344,17 +350,28 @@ function testPrecisionWindowAndDecor() {
   const splash = layout.room.fillers.filter((f) => f.id.startsWith("drawing-splashback-back") || f.id.startsWith("drawing-splashback-window"));
   assert.ok(splash.length >= 3, "splashback segments present");
   assert.ok(
-    splash.every((f) => f.decor === "stone-a" && f.displayOnly && f.z + f.depth === layout.roomDepthMm),
-    "splashback against back wall (not front edge), display only",
+    splash.every((f) => f.decor === "stone-a" && f.displayOnly && f.z === 0),
+    "splashback against back wall plane z=0 (not front edge), display only",
   );
-  assert.ok(splash.some((f) => f.x === 860 && f.x + f.width === 1860 && f.height === 1240), "left of window, worktop to oak underside");
-  assert.ok(splash.some((f) => f.x === 1860 && f.height === 50), "low strip under window sill");
+  assert.ok(splash.some((f) => f.x === 860 && f.x + f.width === 1530 && f.height === 1240), "left of window, worktop to oak underside");
+  assert.ok(splash.some((f) => f.x === 1530 && f.height === 100), "low strip under window sill 1000");
 
   const placed = (cab: Cabinet) => layout.cabinets.find((c) => c.id === cab.id)!;
   // Arch clone: oak front, exact drawing x/elevation, on the back wall.
   assert.equal(placed(arch).roomFinishColor, "#a9743f");
   assert.equal(placed(arch).plan?.x, 0);
   assert.equal(placed(arch).layout?.y, 950);
+  // ORIENTATION (anti-mirror): facing the back wall, arch at small x is
+  // viewer's LEFT, sink/base row centre, tall/return column large x is
+  // viewer's RIGHT; A1 flush right, B1 flush left, back rot 0 at z=0.
+  assert.ok(placed(arch).plan!.x < placed(bases[1]).plan!.x, "arch left of sink/base row");
+  assert.ok(placed(bases[1]).plan!.x < placed(liftUp).plan!.x, "base row left of tall/return column");
+  assert.equal(placed(arch).plan?.rotDeg, 0);
+  assert.ok(placed(arch).plan!.z <= 576, "arch on back wall (z near 0)");
+  assert.equal(placed(bases[0]).plan!.z, 0, "back bases flush z=0");
+  assert.equal(placed(a1Base).plan!.x + a1Base.depth, layout.roomWidthMm, "A1 right wall");
+  assert.equal(placed(glass).plan!.x, 0, "B1 left wall");
+  assert.equal(placed(island1).plan?.rotDeg, 180, "island doors face -z/back");
   assert.equal(placed(liftUp).roomFinishColor, "#f4f1ea");
   assert.equal(placed(liftUp).handleStyle, "rail", "lift-up clone rail handle");
   assert.equal(placed(glass).handleStyle, "bar");
@@ -375,13 +392,14 @@ function testPrecisionWindowAndDecor() {
   assert.equal(frame[0].y, 950);
   assert.equal(frame[0].width, arch.width);
   assert.equal(frame[0].height, arch.height);
-  assert.equal(frame[0].z, archClone.plan!.z - 2 - 18, "2mm clear of arch front");
+  assert.equal(frame[0].z, archClone.plan!.z + arch.depth + 2, "2mm clear of arch front (+z face)");
   const tileBack = layout.room.fillers.find((f) => f.id === "drawing-arch-tile-back")!;
   assert.ok(tileBack, "arch tile back present");
   assert.equal(tileBack.shape, "archPanel");
   assert.equal(tileBack.decor, "tile-b", "TILE_B decorative tile, not stone");
   assert.equal(tileBack.width, 760);
   assert.equal(tileBack.archRadiusMm, 380);
+  assert.equal(tileBack.z, archClone.plan!.z + 5, "tile back inside niche near back wall");
   // B1 band present alongside.
   assert.equal(layout.room.fillers.filter((f) => f.id === "drawing-b1-oak-band").length, 1);
   // No decor panel overlaps any placed cabinet (3D), except the arch
@@ -582,17 +600,22 @@ function testRenderFidelityDecor() {
   assert.equal(microFront.y, 1043);
   assert.equal(microFront.height, 424);
 
-  // Island tile stool-side back: min-z face, spanning filler+cabinet+filler.
+  // Island tile stool-side back: max-z/front face facing camera,
+  // spanning filler+cabinet+filler; doors face -z (rot 180).
   const tile = layout.room.fillers.find((f) => f.id.startsWith("drawing-island-tile-back"))!;
   assert.ok(tile, "island tile back decor");
   assert.equal(tile.decor, "tile-b", "island stool side is TILE_B, not STONE_B");
   assert.equal(tile.displayOnly, true);
-  assert.equal(tile.z + tile.depth, placed(island).plan!.z - 2, "2mm clear of island back");
+  assert.equal(placed(island).plan?.rotDeg, 180);
+  assert.equal(tile.z, placed(island).plan!.z + island.depth + 2, "tile on front/max-z face");
+  assert.ok(tile.z > placed(island).plan!.z + island.depth / 2, "tile z beyond island centre z");
+  assert.ok(tile.z >= placed(island).plan!.z + island.depth);
   assert.equal(tile.width, 900); // 50 filler + 800 cabinet + 50 filler
   assert.equal(tile.height, 900);
   const endFillers = layout.room.fillers.filter((f) => f.label.startsWith("Island end filler"));
   assert.equal(endFillers.length, 2);
   assert.ok(endFillers.every((f) => f.width === 50 && f.decor === "fenix" && f.displayOnly));
+  assert.ok(endFillers.every((f) => f.z === placed(island).plan!.z), "end fillers at islandZ");
 
   // Closure 250 + gypsum 150 above the A1 top row (top 3350 -> ceiling 3750).
   const closure = layout.room.fillers.find((f) => f.id.startsWith("drawing-closure-right"))!;

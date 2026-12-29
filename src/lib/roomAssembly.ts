@@ -21,10 +21,14 @@
  * touched; generated cabinets keep methodId:null so the method keeps
  * following the active user.
  *
- * Room coordinates follow the Room Planner convention: x east, z south
- * (front/open side at z=0, back wall at z=roomDepth), plan.x/plan.z is the
- * cabinet footprint min corner, rotDeg faces the cabinet into the room
- * (back wall 180, right wall 270, left wall 90, front/island 0).
+ * Room coordinates: back wall at z=0, front/open side at z=roomDepth,
+ * x increasing to the viewer's RIGHT when facing the back wall from the
+ * front (camera looks toward -z, so +x is screen-right in right-handed
+ * coords — the previous z-south convention mirrored the room: arch
+ * appeared right, tall wall left). plan.x/plan.z is the cabinet
+ * footprint min corner, rotDeg faces the cabinet into the room
+ * (back wall 0/front +z, right wall 270, left wall 90, front/island
+ * 180/front -z toward the back wall).
  * Cabinet x position, elevation (layout.y) and stack row come from the
  * solved run, which preserves the drawing's xPositionMm/elevationMm.
  *
@@ -441,36 +445,39 @@ export function buildDrawingRoomLayout(
     }
   };
 
-  // Back wall: drawing left-to-right = room left-to-right, fronts facing front.
+  // Back wall (z=0): drawing left-to-right = viewer's left-to-right when
+  // facing the back wall (arch small x = left, tall column large x =
+  // right), fronts facing +z into the room (rot 0).
   if (back) {
-    place(back, "back", 180, (u, ex) => ({
+    place(back, "back", 0, (u, ex) => ({
       x: ex,
-      z: roomDepthMm - u.z - u.cabinet.depth,
+      z: u.z,
     }));
   }
-  // Right wall(s) (A1 tall/appliance): flush to the right wall, facing
-  // into the room (rot 270, mirror of the left wall). Drawing left starts
-  // at the back corner (after the back run's depth, so it meets the back
-  // run's right end without overlapping it) and runs toward the front.
+  // Right wall(s) (A1 tall/appliance): flush to the right wall
+  // (plan.x + depth = roomWidth, viewer's right), facing into the room
+  // (rot 270). Drawing left starts at the back corner (after the back
+  // run's depth, so it meets the back run's right end without
+  // overlapping it) and runs toward the front (+z).
   let rightOffset = 0;
   for (const s of rights) {
     const off = rightOffset;
     place(s, "right", 270, (u, ex) => ({
       x: roomWidthMm - u.z - u.cabinet.depth,
-      z: roomDepthMm - backDepth - off - ex - u.width,
+      z: backDepth + off + ex,
     }));
     rightOffset += s.lengthMm;
   }
-  // Left wall(s) (B1 glass/display): flush to the left wall, facing into
-  // the room (rot 90). Drawing left starts at the back-left corner (after
-  // the back run's depth, so it meets the back run without overlapping
-  // it) and runs toward the front.
+  // Left wall(s) (B1 glass/display): flush to the left wall (plan.x=0,
+  // viewer's left), facing into the room (rot 90). Drawing left starts
+  // at the back-left corner (after the back run's depth, so it meets
+  // the back run without overlapping it) and runs toward the front (+z).
   let leftOffset = 0;
   for (const s of lefts) {
     const off = leftOffset;
     place(s, "left", 90, (u, ex) => ({
       x: u.z,
-      z: roomDepthMm - backDepth - off - ex - u.width,
+      z: backDepth + off + ex,
     }));
     leftOffset += s.lengthMm;
   }
@@ -479,14 +486,18 @@ export function buildDrawingRoomLayout(
   let frontOffsetX = left ? left.depthMm + 100 : 0;
   for (const s of fronts) {
     const off = frontOffsetX;
-    place(s, "front", 0, (u, ex) => ({ x: off + ex, z: u.z }));
+    place(s, "front", 180, (u, ex) => ({
+      x: off + ex,
+      z: roomDepthMm - u.z - u.cabinet.depth,
+    }));
     frontOffsetX += s.lengthMm + 100;
   }
-  // Island(s): free-standing, parallel to the back wall, centred on it.
-  // Rot 0 puts the door fronts on the max-z face (toward the kitchen /
-  // back run) and the stool-side back panel on the min-z face toward
-  // the front/open side, like the drawing render.
-  let islandZ = roomDepthMm - backDepth - ISLAND_GAP_MM - islandDepth;
+  // Island(s): free-standing, parallel to the back wall, centred on it,
+  // on the front side of the back run (larger z). Rot 180 puts the door
+  // fronts on the min-z face (toward the kitchen / back run, -z) and
+  // the stool-side tile back panel on the max-z face toward the
+  // front/open side and camera, like the drawing render.
+  let islandZ = backDepth + ISLAND_GAP_MM;
   for (const island of islands) {
     // End fillers matching the drawing's first x offset (e.g. 50 + 50):
     // run length already includes the left filler gap, add the right one.
@@ -505,7 +516,7 @@ export function buildDrawingRoomLayout(
       minOffsetX <= maxOffsetX
         ? Math.min(Math.max(minOffsetX, centredX), maxOffsetX)
         : Math.round((minOffsetX + maxOffsetX) / 2);
-    place(island, "island", 0, (u, ex) => ({ x: offsetX + ex, z: islandZ + u.z }));
+    place(island, "island", 180, (u, ex) => ({ x: offsetX + ex, z: islandZ + u.z }));
     const top = Math.max(...island.units.map((u) => exactY(u) + u.height));
     if (hasFillers) {
       for (const side of [0, 1]) {
@@ -527,16 +538,17 @@ export function buildDrawingRoomLayout(
       }
     }
     // Patterned-tile (B) stool-side back panel: one decor panel across
-    // the island back (min-z face, opposite the door fronts), spanning
-    // cabinets + end fillers, floor to worktop underside. Separate from
-    // the structural island cabinets; pattern is a colour hint only.
+    // the island back (max-z/front face, opposite the door fronts which
+    // face -z to the back run), spanning cabinets + end fillers, floor
+    // to worktop underside. Separate from the structural island
+    // cabinets; pattern is a colour hint only.
     if (island.units.some((u) => /tile/.test(cabinetText(u.cabinet)))) {
       fillers.push({
         id: `drawing-island-tile-back-${island.run.id}`,
         label: "Island TILE_B back panel, stool side (display, pattern approx)",
         x: offsetX,
         y: 0,
-        z: islandZ - 20,
+        z: islandZ + islandDepth + 2,
         width: totalLength,
         height: top,
         depth: 18,
@@ -545,7 +557,7 @@ export function buildDrawingRoomLayout(
         displayOnly: true,
       });
     }
-    islandZ -= islandDepth + ISLAND_GAP_MM;
+    islandZ += islandDepth + ISLAND_GAP_MM;
   }
 
   // Display-only decor derived from placed clones: thin panels in the
@@ -581,9 +593,11 @@ export function buildDrawingRoomLayout(
   /**
    * Panel in a placed cabinet's front plane. `dx`/`panelWidth` run along
    * the cabinet width (drawing left-to-right; on both side walls that
-   * maps to decreasing z, which only matters for asymmetric panels),
-   * `proudMm`
-   * pushes the panel further out from the front face (handles).
+   * maps to increasing z toward the front, which only matters for
+   * asymmetric panels), `proudMm` pushes the panel further out from the
+   * front face (handles). Back fronts face +z (panel at plan.z+depth);
+   * front/island fronts face -z (panel at plan.z); left fronts face +x
+   * and right fronts face -x, both toward the room centre.
    */
   const frontPanel = (
     cab: Cabinet,
@@ -623,43 +637,45 @@ export function buildDrawingRoomLayout(
     };
     switch (placement) {
       case "back":
-        return { ...base, x: cab.plan!.x + dx, z: cab.plan!.z - proud - DECOR_DEPTH_MM };
+        return { ...base, x: cab.plan!.x + dx, z: cab.plan!.z + cab.depth + proud };
       case "left":
         return {
           ...base,
           x: cab.plan!.x + cab.depth + proud,
           width: DECOR_DEPTH_MM,
-          z: cab.plan!.z + cab.width - dx - panelWidth,
+          z: cab.plan!.z + dx,
           depth: panelWidth,
         };
       case "right":
-        // Mirror of the left wall: both side placements map drawing-left
-        // to the cabinet's max-z edge, so dx runs toward decreasing z.
+        // Mirror of the left wall in x only: both side placements map
+        // drawing-left to the cabinet's min-z (back-corner) edge, so dx
+        // runs toward increasing z (front) on both walls.
         return {
           ...base,
           x: cab.plan!.x - proud - DECOR_DEPTH_MM,
           width: DECOR_DEPTH_MM,
-          z: cab.plan!.z + cab.width - dx - panelWidth,
+          z: cab.plan!.z + dx,
           depth: panelWidth,
         };
-      default: // front / island: front face at plan.z + depth
-        return { ...base, x: cab.plan!.x + dx, z: cab.plan!.z + cab.depth + proud };
+      default: // front / island: front face at plan.z, facing -z (back)
+        return { ...base, x: cab.plan!.x + dx, z: cab.plan!.z - proud - DECOR_DEPTH_MM };
     }
   };
 
   // Window range on the back wall (also used to split the splashback).
-  // Drawing sheet: 269cm wide, left edge approx 186cm from the A2 left
-  // (arch 86 + oak 40 + 60), sill approx 95cm, head below the oak row
-  // bottom at 214cm (950 + 1190 = 2140). Clamped to the room width.
+  // PDF: 269cm wide, left edge 153cm from the A2 left datum, sill
+  // 100cm, height 110cm (head 210cm, below the oak row bottom at
+  // 214cm). Sink centre 2960 vs window centre 2875 (+85). Clamped to
+  // the room width.
   const windowRange =
     back && /window/.test(back.run.name.toLowerCase())
       ? (() => {
           const widthMm = Math.min(2690, roomWidthMm);
           return {
-            x: Math.max(0, Math.min(1860, roomWidthMm - widthMm)),
+            x: Math.max(0, Math.min(1530, roomWidthMm - widthMm)),
             widthMm,
-            sillMm: 950,
-            heightMm: 1190,
+            sillMm: 1000,
+            heightMm: 1100,
           };
         })()
       : null;
@@ -697,7 +713,7 @@ export function buildDrawingRoomLayout(
       label: `Arch oak frame (display, radius approx ${radiusMm}mm)`,
       x: arch.plan.x,
       y: arch.layout.y,
-      z: arch.plan.z - DECOR_FRONT_OFFSET_MM - DECOR_DEPTH_MM,
+      z: arch.plan.z + arch.depth + DECOR_FRONT_OFFSET_MM,
       width: arch.width,
       height: arch.height,
       depth: DECOR_DEPTH_MM,
@@ -716,7 +732,7 @@ export function buildDrawingRoomLayout(
           label: "Arch TILE_B patterned tile back (display, pattern approx)",
           x: arch.plan.x + frameInsetMm,
           y: arch.layout.y,
-          z: arch.plan.z + arch.depth - 15,
+          z: arch.plan.z + 5,
           width: innerWidthMm,
           height: arch.height - frameInsetMm,
           depth: 10,
@@ -883,7 +899,7 @@ export function buildDrawingRoomLayout(
         ranges = subtractRanges(ranges, [m.cab.plan!.x, m.cab.plan!.x + m.cab.width]);
       }
     }
-    const z = roomDepthMm - DECOR_DEPTH_MM;
+    const z = 0; // back wall plane (z=0)
     const addSplash = (x1: number, x2: number, top: number, id: string) => {
       if (x2 - x1 < 40 || top <= worktopTop) return;
       addDecor({
@@ -1018,9 +1034,9 @@ export function buildDrawingRoomLayout(
       id: "drawing-room-back",
       label: back ? back.run.name : "Back wall",
       x1: 0,
-      y1: roomDepthMm,
+      y1: 0,
       x2: roomWidthMm,
-      y2: roomDepthMm,
+      y2: 0,
       height: roomHeightMm,
       thickness: WALL_THICKNESS_MM,
     },
@@ -1028,9 +1044,9 @@ export function buildDrawingRoomLayout(
       id: "drawing-room-left",
       label: left ? left.run.name : "Left wall",
       x1: 0,
-      y1: roomDepthMm,
+      y1: 0,
       x2: 0,
-      y2: 0,
+      y2: roomDepthMm,
       height: roomHeightMm,
       thickness: WALL_THICKNESS_MM,
     },
@@ -1038,9 +1054,9 @@ export function buildDrawingRoomLayout(
       id: "drawing-room-right",
       label: right ? right.run.name : "Right wall",
       x1: roomWidthMm,
-      y1: 0,
+      y1: roomDepthMm,
       x2: roomWidthMm,
-      y2: roomDepthMm,
+      y2: 0,
       height: roomHeightMm,
       thickness: WALL_THICKNESS_MM,
     },
@@ -1058,7 +1074,7 @@ export function buildDrawingRoomLayout(
       widthMm: windowRange.widthMm,
       heightMm: windowRange.heightMm,
       sillMm: windowRange.sillMm,
-      label: "Window 2690×1240 (drawing, sill approx)",
+      label: "Window 2690×1100 (PDF, sill 1000)",
     });
   }
 
