@@ -234,6 +234,8 @@ export function EditTab({
   onToggleDrawers,
   explodeAmount: controlledExplode,
   onExplodeChange,
+  frontsHidden: controlledFrontsHidden,
+  onToggleFrontsHidden,
   showDims: controlledDims,
   onToggleDims,
   inspectorCollapsed: controlledInspectorCollapsed,
@@ -267,6 +269,8 @@ export function EditTab({
   onToggleDrawers?: () => void;
   explodeAmount?: number;
   onExplodeChange?: (value: number) => void;
+  frontsHidden?: boolean;
+  onToggleFrontsHidden?: () => void;
   showDims?: boolean;
   onToggleDims?: () => void;
   inspectorCollapsed?: boolean;
@@ -310,6 +314,10 @@ export function EditTab({
   const [internalExplode, setInternalExplode] = useState(0);
   const explodeAmount = controlledExplode ?? internalExplode;
   const setExplodeAmount = onExplodeChange ?? setInternalExplode;
+
+  const [internalFrontsHidden, setInternalFrontsHidden] = useState(false);
+  const frontsHidden = controlledFrontsHidden ?? internalFrontsHidden;
+  const toggleFrontsHidden = onToggleFrontsHidden ?? (() => setInternalFrontsHidden((v) => !v));
 
   const [internalDims, setInternalDims] = useState(true);
   const showDims = controlledDims ?? internalDims;
@@ -853,6 +861,8 @@ export function EditTab({
                 onToggleDrawers={toggleDrawers}
                 explodeAmount={explodeAmount}
                 onExplodeChange={setExplodeAmount}
+                frontsHidden={frontsHidden}
+                onToggleFrontsHidden={toggleFrontsHidden}
                 showDims={showDims}
                 onToggleDims={toggleDims}
                 layers={layers}
@@ -985,6 +995,8 @@ export function EditTab({
                   doorsOpen={doorsOpen}
                   drawersOpen={drawersOpen}
                   explodeAmount={explodeAmount}
+                  showExplodedLabels={false}
+                  frontsHidden={frontsHidden}
                   constructionColorMode={constructionColorMode}
                   selectedCabinetId={cab.id}
                   selectedPanelKey={activePanelKey}

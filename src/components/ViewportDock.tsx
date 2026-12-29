@@ -5,6 +5,8 @@ import {
   ChevronUp,
   DoorClosed,
   DoorOpen,
+  Eye,
+  EyeOff,
   Layers,
   Link2,
   Lock,
@@ -25,6 +27,8 @@ export function ViewportDock({
   onToggleDrawers,
   explodeAmount,
   onExplodeChange,
+  frontsHidden = false,
+  onToggleFrontsHidden,
   showDims,
   onToggleDims,
   layers,
@@ -43,6 +47,8 @@ export function ViewportDock({
   onToggleDrawers: () => void;
   explodeAmount: number;
   onExplodeChange: (value: number) => void;
+  frontsHidden?: boolean;
+  onToggleFrontsHidden?: () => void;
   showDims: boolean;
   onToggleDims: () => void;
   layers: Record<string, boolean>;
@@ -132,6 +138,21 @@ export function ViewportDock({
           <SquareMousePointer size={11} />
           <span>Drawers</span>
         </button>
+        {onToggleFrontsHidden && (
+          <button
+            type="button"
+            onClick={onToggleFrontsHidden}
+            title="Hide all door/drawer fronts to see inside the cabinet"
+            className={`inline-flex items-center gap-1.5 rounded-[5px] border-2 px-2.5 py-1.5 text-[12px] font-black whitespace-nowrap cursor-pointer ${
+              frontsHidden
+                ? "border-emerald-500 bg-emerald-500 text-white"
+                : "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+            }`}
+          >
+            {frontsHidden ? <Eye size={14} /> : <EyeOff size={14} />}
+            <span>{frontsHidden ? "Show Fronts" : "Hide Fronts"}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={onToggleDims}
@@ -185,6 +206,23 @@ export function ViewportDock({
         <span className="w-8 text-right font-mono text-[10.5px] tabular-nums text-ink-300">
           {Math.round(explodeAmount * 100)}%
         </span>
+        {(
+          [
+            { label: "Closed", value: 0 },
+            { label: "Half", value: 0.5 },
+            { label: "Full", value: 1 },
+          ] as const
+        ).map((preset) => (
+          <button
+            key={preset.label}
+            type="button"
+            onClick={() => onExplodeChange(preset.value)}
+            title={`Explode ${preset.label}`}
+            className={`cad-toolbtn ${Math.abs(explodeAmount - preset.value) < 0.03 ? "active" : ""}`}
+          >
+            {preset.label}
+          </button>
+        ))}
 
         <div ref={layersWrapRef} className="relative">
           <button

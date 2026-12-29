@@ -117,6 +117,16 @@ import {
   type EasyLayerSelection,
 } from "../lib/easyLayers";
 import { buildDrawingRoomLayout } from "../lib/roomAssembly";
+import { LayerBuilderWizard } from "./easy/LayerBuilderWizard";
+import {
+  LAYER_BUILDER_RUN_ID,
+  LAYER_BUILDER_RUN_NAME,
+  applyPlanPositionsToCabinets,
+  buildCabinetsFromPlan,
+  mergeGeneratedCabinets,
+  type LayerGenerateMode,
+  type LayerPlan,
+} from "../lib/layerBuilder";
 
 type DockTab = "build" | "style" | "render" | "share";
 type BuildSection = "rooms" | "cabinet" | "room" | "groups";
@@ -258,6 +268,8 @@ export function EasyModeWorkspace({
   const [gridSeparate, setGridSeparate] = useState(0);
   const [gridXray, setGridXray] = useState(false);
   const [frontsHidden, setFrontsHidden] = useState(false);
+  const [builderOn, setBuilderOn] = useState(false);
+  const [explodeLabels, setExplodeLabels] = useState(false);
   const [presenting360, setPresenting360] = useState(false);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [shareCopied, setShareCopied] = useState(false);
@@ -365,8 +377,11 @@ export function EasyModeWorkspace({
   // (same placements as Assembly Studio Room: A2 back, A1 right, B1 left,
   // island front). Otherwise it layers the cabinets as placed in Easy Mode.
   const drawingRoom = useMemo(
-    () => (gridOn ? buildDrawingRoomLayout(project.cabinetRuns ?? [], visibleCabinets, settings) : null),
-    [gridOn, project.cabinetRuns, visibleCabinets, settings],
+    () =>
+      gridOn || builderOn
+        ? buildDrawingRoomLayout(project.cabinetRuns ?? [], visibleCabinets, settings)
+        : null,
+    [gridOn, builderOn, project.cabinetRuns, visibleCabinets, settings],
   );
   const stageCabinets = gridOn && drawingRoom ? drawingRoom.cabinets : visibleCabinets;
   const stageRoom = gridOn && drawingRoom ? drawingRoom.room : room;
@@ -426,6 +441,61 @@ export function EasyModeWorkspace({
       }
       return !on;
     });
+  };
+
+  // --- BUILD LAYERS (top-view wizard) ------------------------------------
+  const handleGenerateLayers = (plan: LayerPlan, mode: LayerGenerateMode) => {
+    const generated = buildCabinetsFromPlan(plan, settings);
+    const nextCabinets = mergeGeneratedCabinets(cabinets, generated, mode);
+    const generatedIds = generated.map((c) => c.id);
+    const otherRuns = (project.cabinetRuns ?? []).filter((r) => r.id !== LAYER_BUILDER_RUN_ID);
+    const layerRun = {
+      id: LAYER_BUILDER_RUN_ID,
+      name: LAYER_BUILDER_RUN_NAME,
+      cabinetIds: generatedIds,
+      shape: "straight" as const,
+    };
+    let nextRoom = room;
+    try {
+      nextRoom = {
+        ...createRectangularRoom(room, {
+          width: plan.roomWidthMm,
+          depth: plan.roomDepthMm,
+          height: Math.max(2600, roomDims.height),
+        }),
+        showWallsIn3D: true,
+        roomColorMode: "finish" as const,
+        showroomLighting: lightingMood,
+        showroomFloor: floorMaterial,
+        showroomGrid: showGrid,
+      };
+    } catch {
+      nextRoom = room;
+    }
+    onSetProject({
+      ...project,
+      room: nextRoom,
+      cabinetRuns:
+        mode === "replace-all"
+          ? [layerRun]
+          : [...otherRuns, layerRun],
+    });
+    onSetCabinets(nextCabinets);
+    if (generated[0]) onSelectCabinet(generated[0].id);
+    setBuilderOn(false);
+    setStageView("design");
+    setGridOn(true);
+    setGridLayer(0);
+    setGridSeparate(0);
+    onToast(
+      `Generated ${generated.length} cabinets from top view — 3D GRID layers shown`,
+      "ok",
+    );
+    window.setTimeout(() => viewerRef.current?.setView("iso"), 260);
+  };
+
+  const handleSaveLayerPositions = (plan: LayerPlan) => {
+    onSetCabinets(applyPlanPositionsToCabinets(cabinets, plan));
   };
 
   const handleNewEasyProject = () => {
@@ -992,6 +1062,7 @@ export function EasyModeWorkspace({
         doorsOpen={doorsOpen}
         drawersOpen={drawersOpen}
         explodeAmount={explodeAmount}
+        showExplodedLabels={explodeLabels}
         xray={gridOn && gridXray}
         constructionColorMode={!gridOn}
         easyGridLayers={easyGridState}
@@ -2163,14 +2234,35 @@ export function EasyModeWorkspace({
                         onChange={(e) => setExplodeAmount(Number(e.target.value))}
                         className="w-full accent-emerald-500 cursor-pointer"
                       />
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button type="button" onClick={() => setExplodeAmount(0)} className={`rounded-lg border py-1 text-[11px] font-medium cursor-pointer ${chipIdle}`}>
-                          Assembled
-                        </button>
-                        <button type="button" onClick={() => setExplodeAmount(0.85)} className={`rounded-lg border py-1 text-[11px] font-medium cursor-pointer ${chipIdle}`}>
-                          Explode
-                        </button>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { label: "Closed", value: 0 },
+                            { label: "Half", value: 0.5 },
+                            { label: "Full Explode", value: 1 },
+                          ] as const
+                        ).map((preset) => (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => setExplodeAmount(preset.value)}
+                            className={`rounded-lg border py-1.5 text-[11px] font-bold cursor-pointer ${
+                              Math.abs(explodeAmount - preset.value) < 0.03 ? chipActive : chipIdle
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
                       </div>
+                      <label className="flex items-center justify-between text-xs cursor-pointer">
+                        <span className={subtleText}>Part labels</span>
+                        <input
+                          type="checkbox"
+                          checked={explodeLabels}
+                          onChange={(e) => setExplodeLabels(e.target.checked)}
+                          className="h-4 w-4 accent-emerald-500 cursor-pointer"
+                        />
+                      </label>
                     </div>
 
                     {/* Scene Switches */}
@@ -2518,13 +2610,42 @@ export function EasyModeWorkspace({
             </button>
             <button
               type="button"
-              onClick={() => setFrontsHidden((v) => !v)}
-              className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[10px] font-bold transition cursor-pointer ${frontsHidden ? "bg-emerald-500 text-white border border-emerald-400" : chipIdle}`}
-              title="Hide all fronts to see inside the cabinets"
+              onClick={() => setBuilderOn(true)}
+              className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-2.5 text-[11px] font-black text-white transition cursor-pointer"
+              title="Build cabinets from top view, layer by layer, then generate 3D grid"
             >
-              {frontsHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              <Layers className="h-4 w-4" />
+              BUILD LAYERS
+            </button>
+            <button
+              type="button"
+              onClick={() => setFrontsHidden((v) => !v)}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 text-[11px] font-black transition cursor-pointer ${frontsHidden ? "bg-emerald-500 text-white border-2 border-emerald-400" : "border-2 border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"}`}
+              title="Hide all door/drawer fronts to see inside the cabinets"
+            >
+              {frontsHidden ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
               {frontsHidden ? "Show Fronts" : "Hide Fronts"}
             </button>
+            <div className={`my-0.5 border-t ${dividerClass}`} />
+            <div className="px-1 text-center text-[10px] font-black uppercase tracking-wide">Explode</div>
+            {(
+              [
+                { label: "Closed", value: 0 },
+                { label: "Half", value: 0.5 },
+                { label: "Full", value: 1 },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() => setExplodeAmount(preset.value)}
+                className={`rounded-lg px-2 py-1.5 text-[10px] font-bold transition cursor-pointer ${
+                  Math.abs(explodeAmount - preset.value) < 0.03 ? chipActive : chipIdle
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
             <button
               type="button"
               onClick={() => setPresenting360(true)}
@@ -2582,6 +2703,20 @@ export function EasyModeWorkspace({
             </div>
           </footer>
         </>
+      )}
+
+      {/* BUILD LAYERS top-view wizard */}
+      {builderOn && (
+        <LayerBuilderWizard
+          loadCabinets={drawingRoom ? drawingRoom.cabinets : visibleCabinets}
+          projectCabinets={cabinets}
+          roomWidthMm={drawingRoom ? drawingRoom.roomWidthMm : roomDims.width}
+          roomDepthMm={drawingRoom ? drawingRoom.roomDepthMm : roomDims.depth}
+          onGenerate={handleGenerateLayers}
+          onSavePositions={handleSaveLayerPositions}
+          onClose={() => setBuilderOn(false)}
+          onToast={onToast}
+        />
       )}
 
       {/* IN-APP CLIENT PDF PROPOSAL PREVIEW MODAL */}

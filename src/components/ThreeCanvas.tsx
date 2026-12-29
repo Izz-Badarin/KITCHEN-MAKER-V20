@@ -28,7 +28,7 @@ export function ThreeCanvas({
   drawersOpen = false,
   exploded = false,
   explodeAmount,
-  showExplodedLabels = true,
+  showExplodedLabels = false,
   followLayout = false,
   panels = [],
   room = null,
@@ -331,7 +331,7 @@ export function ThreeCanvas({
   }, [assemblyBadges]);
 
   useEffect(() => {
-    viewerRef.current?.setExplodedLabels(showExplodedLabels !== false);
+    viewerRef.current?.setExplodedLabels(showExplodedLabels === true);
   }, [showExplodedLabels]);
 
   useEffect(() => {

@@ -599,6 +599,8 @@ export interface ExplodeEntry {
 }
 
 export interface BuiltCabinet {
+  /** cabinet id (instance key in room/assembly views, may carry a #n suffix) */
+  cabId?: string;
   group: THREE.Group;
   doors: DoorAnim[];
   drawers: DrawerAnim[];
@@ -674,9 +676,46 @@ export function applyFrontsHidden(
   return entries;
 }
 
-/** Drawer-box explode travel (fronts travel further — see collectExplodeEntries). */
+/** Drawer-box explode travel (fronts travel further — see collectExplodeEntries).
+ *  Moderate + capped: a 600mm-deep cabinet's box comes out 200mm, its front
+ *  350mm total — readable without parts flying into the next cabinet. */
 export function drawerExplodeOffsetMm(depth: number): number {
-  return Math.min(0.55 * Math.max(1, depth), 380);
+  return Math.min(0.34 * Math.max(1, depth), 200);
+}
+
+/** Full-explode offset caps (mm, cabinet-local). Small cabinets scale down
+ *  proportionally below these; nothing ever travels further. */
+export const EXPLODE_CAPS_MM = {
+  front: 350,
+  drawerBox: 200,
+  side: 180,
+  top: 200,
+  back: 200,
+  shelfZ: 100,
+  coverBeyond: 40,
+} as const;
+
+/** Panel-ID labels / badges are OFF by default while exploded (clean view);
+ *  the Labels toggle turns them on. */
+export const DEFAULT_EXPLODED_LABELS = false;
+
+/**
+ * Per-cabinet component-explode scale (multiplier on the global k).
+ * Single cabinet: full. Many cabinets + one selected: ONLY the selected
+ * cabinet explodes (full offsets), the rest stay assembled so a room does
+ * not turn into flying parts. Many + none selected: all explode gently
+ * (0.55) so neighbours do not collide. Ids may be instance keys
+ * ("cabId#2") while the selection carries the real cabinet id.
+ */
+export function explodeScaleForCabinet(
+  cabId: string | null | undefined,
+  selectedCabId: string | null | undefined,
+  builtCount: number,
+): number {
+  if (builtCount <= 1) return 1;
+  if (!selectedCabId) return 0.55;
+  const base = (id: string) => (id.includes("#") ? id.split("#")[0] : id);
+  return cabId && base(cabId) === base(selectedCabId) ? 1 : 0;
 }
 
 const OPEN_ANGLE = (100 * Math.PI) / 180;
@@ -730,12 +769,14 @@ export function collectExplodeEntries(b: BuiltCabinet): ExplodeEntry[] {
   const H = Math.max(1, b.height);
   const D = Math.max(1, b.depth);
   const entries: ExplodeEntry[] = [];
-  const doorOff = Math.min(0.82 * D, 550);
+  // Moderate, capped offsets (see EXPLODE_CAPS_MM): proportional on small
+  // cabinets, never more than the cap on big ones.
+  const doorOff = Math.min(0.6 * D, EXPLODE_CAPS_MM.front);
   const drawerOff = drawerExplodeOffsetMm(D);
-  const frontExtra = Math.min(0.27 * D, 190);
-  const sideOff = Math.min(0.34 * W, 260);
-  const topOff = Math.min(0.28 * H, 300);
-  const bottomOff = Math.min(0.14 * H, 180);
+  const frontExtra = Math.max(0, doorOff - drawerOff); // front total = doorOff
+  const sideOff = Math.min(0.3 * W, EXPLODE_CAPS_MM.side);
+  const topOff = Math.min(0.25 * H, EXPLODE_CAPS_MM.top);
+  const bottomOff = Math.min(0.1 * H, 90);
   const add = (node: THREE.Object3D, off: THREE.Vector3, kind: string) => {
     entries.push({ node, base: node.position.clone(), off, kind });
   };
@@ -794,7 +835,7 @@ export function collectExplodeEntries(b: BuiltCabinet): ExplodeEntry[] {
     let kind = tag ?? explodeWith ?? "part";
 
     if (tag === "back" || pk === "back" || pk.startsWith("back:")) {
-      off.z = -Math.min(0.48 * D, 320);
+      off.z = -Math.min(0.34 * D, EXPLODE_CAPS_MM.back);
       kind = "back";
     } else if (tag === "door" || tag === "handle") {
       // Fixed front panel (animated leaves move via their pivot above).
@@ -804,21 +845,21 @@ export function collectExplodeEntries(b: BuiltCabinet): ExplodeEntry[] {
       off.z = drawerOff;
       kind = "drawer-box";
     } else if (tag === "kick" || pk.startsWith("kick")) {
-      off.y = -Math.min(0.12 * H, 120);
+      off.y = -Math.min(0.07 * H, 60);
       if (pk === "kick-side") {
-        off.x = (local.x < W / 2 ? -1 : 1) * Math.min(0.18 * W, 120);
-        off.z = Math.min(0.3 * D, 180);
+        off.x = (local.x < W / 2 ? -1 : 1) * Math.min(0.15 * W, 90);
+        off.z = Math.min(0.15 * D, 90);
       } else {
-        off.z = Math.min(0.44 * D, 260);
+        off.z = Math.min(0.23 * D, 140);
       }
       kind = "kick";
     } else if (tag === "shelf" || explodeWith === "shelf") {
-      off.y = (relY - 0.5) * Math.min(0.14 * H, 160);
-      off.z = Math.min(0.34 * D, 220);
+      off.y = (relY - 0.5) * Math.min(0.09 * H, 80);
+      off.z = Math.min(0.17 * D, EXPLODE_CAPS_MM.shelfZ);
       kind = "shelf";
     } else if (explodeWith === "rail") {
-      off.y = (relY - 0.5) * Math.min(0.1 * H, 100);
-      off.z = Math.min(0.34 * D, 220);
+      off.y = (relY - 0.5) * Math.min(0.07 * H, 60);
+      off.z = Math.min(0.17 * D, EXPLODE_CAPS_MM.shelfZ);
       kind = "rail";
     } else if (tag === "carcass") {
       if (pk === "side-L" || pk === "left" || pk === "left-side") {
@@ -828,51 +869,51 @@ export function collectExplodeEntries(b: BuiltCabinet): ExplodeEntry[] {
         off.x = sideOff;
         kind = "side-right";
       } else if (pk === "cover-L") {
-        off.x = -(sideOff + 60);
+        off.x = -(sideOff + EXPLODE_CAPS_MM.coverBeyond);
         kind = "cover-left";
       } else if (pk === "cover-R") {
-        off.x = sideOff + 60;
+        off.x = sideOff + EXPLODE_CAPS_MM.coverBeyond;
         kind = "cover-right";
       } else if (pk === "cover-T") {
-        off.y = topOff + 60;
+        off.y = topOff + EXPLODE_CAPS_MM.coverBeyond;
         kind = "cover-top";
       } else if (pk === "cover-B") {
-        off.y = -(bottomOff + 40);
-        off.z = Math.min(0.18 * D, 120);
+        off.y = -(bottomOff + 30);
+        off.z = Math.min(0.13 * D, 80);
         kind = "cover-bottom";
       } else if (pk === "bottom") {
         off.y = -bottomOff;
-        off.z = Math.min(0.18 * D, 120);
+        off.z = Math.min(0.13 * D, 80);
         kind = "bottom";
       } else if (pk === "top") {
         off.y = topOff;
         kind = "top";
       } else if (pk.startsWith("row:") || pk.startsWith("section:")) {
-        off.y = (relY - 0.5) * Math.min(0.16 * H, 180);
-        off.z = Math.min(0.24 * D, 160);
+        off.y = (relY - 0.5) * Math.min(0.1 * H, 90);
+        off.z = Math.min(0.13 * D, 80);
         kind = "row-divider";
       } else if (pk.startsWith("upright:") || pk.startsWith("divider:") || pk.startsWith("div:") || pk.startsWith("up:")) {
         // Internal uprights come forward out of the carcass, never sideways
         // through a side panel.
-        off.z = Math.min(0.44 * D, 280);
+        off.z = Math.min(0.2 * D, 120);
         kind = "upright";
       } else if (gd <= 26 && gh > H * 0.4 && local.z < D * 0.15) {
         // Decorative niche / MDF back panel inside the carcass.
-        off.z = -Math.min(0.3 * D, 200);
+        off.z = -Math.min(0.2 * D, 120);
         kind = "niche-back";
       } else if (gw <= 26 && gh > 80) {
         // Unlabelled thin vertical: slot strip / hidden-box wall at an edge
         // travels with its side; a central partition comes forward.
         if (local.x < W * 0.12) { off.x = -sideOff; kind = "side-left"; }
         else if (local.x > W * 0.88) { off.x = sideOff; kind = "side-right"; }
-        else { off.z = Math.min(0.44 * D, 280); kind = "upright"; }
+        else { off.z = Math.min(0.2 * D, 120); kind = "upright"; }
       } else if (gh <= 26) {
         // Unlabelled horizontal panel (splitter / section).
-        off.y = (relY - 0.5) * Math.min(0.16 * H, 180);
-        off.z = Math.min(0.24 * D, 160);
+        off.y = (relY - 0.5) * Math.min(0.1 * H, 90);
+        off.z = Math.min(0.13 * D, 80);
         kind = "row-divider";
       } else {
-        off.y = Math.min(0.28 * H * (0.35 + 0.65 * relY), 300);
+        off.y = Math.min(0.14 * H * (0.35 + 0.65 * relY), 120);
         kind = "carcass";
       }
     }
@@ -972,7 +1013,7 @@ export function buildCabinetGroup(cab: Cabinet, S: Settings): BuiltCabinet {
   // tag the group so raycasting can identify which cabinet was clicked
   grp.userData = { cabId: cab.id, cab };
 
-  const built: BuiltCabinet = { group: grp, doors, drawers, dims, width: cab.width, height: cab.height, depth: totalD, explodeK: 0 };
+  const built: BuiltCabinet = { cabId: cab.id, group: grp, doors, drawers, dims, width: cab.width, height: cab.height, depth: totalD, explodeK: 0 };
   // Capture explode transforms while exactly assembled (before any
   // door/drawer opening or room placement can move a part).
   built.explodeEntries = collectExplodeEntries(built);
@@ -2756,8 +2797,12 @@ export class CabinetViewer {
   private explodedTarget = 0;
   /** current damped explode scale (0..1) */
   private explodedK = 0;
-  /** show 3D panel ID labels during exploded view */
-  private explodedLabelsFlag = true;
+  /** show 3D panel ID labels during exploded view (off by default — clean) */
+  private explodedLabelsFlag = DEFAULT_EXPLODED_LABELS;
+  /** explode target the camera was last fitted for (-1 = fit on settle) */
+  private explodeFitTarget = 0;
+  private assemblyFitTarget = 0;
+  private resizeFitTimer = 0;
   private explodedLabelsGroup = new THREE.Group();
   /** live label sprites + their meshes (positions updated, never rebuilt per frame) */
   private explodedLabelEntries: { sp: THREE.Sprite; mesh: THREE.Mesh }[] = [];
@@ -3229,6 +3274,13 @@ export class CabinetViewer {
       this.applyAssemblyExplodeInternal();
       this.updateAssemblyBadgePositions();
     }
+    // Fit once the spread settles if the target moved materially since the
+    // last fit (preset jumps, slider released) — never fight orbit per tick.
+    if (this.assemblyExplode === this.assemblyExplodeTarget &&
+        Math.abs(this.assemblyExplodeTarget - this.assemblyFitTarget) > 0.05) {
+      this.assemblyFitTarget = this.assemblyExplodeTarget;
+      this.fitToView(this.assemblyExplodeTarget > 0.01 ? 1.18 : 1.14);
+    }
 
     if (Math.abs(this.explodedTarget - this.explodedK) > 0.002) {
       const nextK = THREE.MathUtils.damp(this.explodedK, this.explodedTarget, 10, dt);
@@ -3236,6 +3288,11 @@ export class CabinetViewer {
       animating = true;
     } else if (this.explodedK !== this.explodedTarget) {
       this.applyExplodedPositions(this.explodedTarget);
+    }
+    if (this.explodedK === this.explodedTarget &&
+        Math.abs(this.explodedTarget - this.explodeFitTarget) > 0.05) {
+      this.explodeFitTarget = this.explodedTarget;
+      this.fitToView(this.explodedTarget > 0.01 ? 1.18 : 1.14);
     }
 
     if (this.controls.autoRotate) animating = true;
@@ -3289,6 +3346,18 @@ export class CabinetViewer {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
     this.requestRender();
+    // Viewport shrank/grew (e.g. 2D+3D split opened): while exploded,
+    // refit once resizing settles so parts are not clipped or hidden
+    // behind the neighbouring panel.
+    if (this.explodedTarget > 0.01 || this.assemblyExplodeTarget > 0.01) {
+      if (this.resizeFitTimer) window.clearTimeout(this.resizeFitTimer);
+      this.resizeFitTimer = window.setTimeout(() => {
+        this.resizeFitTimer = 0;
+        if (!this.disposed && (this.explodedTarget > 0.01 || this.assemblyExplodeTarget > 0.01)) {
+          this.fitToView(1.18);
+        }
+      }, 250);
+    }
   }
 
   private getRenderPixelRatio() {
@@ -3457,8 +3526,14 @@ export class CabinetViewer {
     this.applyFrontsHiddenInternal();
     this.refreshAssemblyBadges();
     if (this.explodedTarget > 0.001) {
-      // Re-apply the preserved explode amount to the fresh meshes now.
+      // Re-apply the preserved explode amount to the fresh meshes now, and
+      // fit to the EXPLODED bounds (the framing above used assembled ones).
       this.applyExplodedPositions(this.explodedTarget);
+      this.explodeFitTarget = this.explodedTarget;
+      this.fitToView(1.18);
+    } else if (this.assemblyExplodeTarget > 0.001) {
+      this.assemblyFitTarget = this.assemblyExplodeTarget;
+      this.fitToView(1.18);
     }
     this.refreshSelectionHighlight();
     this.requestRender();
@@ -3467,16 +3542,28 @@ export class CabinetViewer {
   setSelectedCabinet(cabId: string | null) {
     if (this.selectedCabId === cabId) return;
     this.selectedCabId = cabId;
+    this.reapplyExplodeForSelection();
     this.refreshSelectionHighlight();
     this.requestRender();
   }
 
   setSelectedPanel(cabId: string | null, panelKey: string | null) {
     if (this.selectedCabId === cabId && this.selectedPanelKey === panelKey) return;
+    const cabChanged = this.selectedCabId !== cabId;
     this.selectedCabId = cabId;
     this.selectedPanelKey = panelKey;
+    if (cabChanged) this.reapplyExplodeForSelection();
     this.refreshSelectionHighlight();
     this.requestRender();
+  }
+
+  /** Selection decides WHICH cabinet explodes in a room (see
+   *  explodeScaleForCabinet), so a selection change while exploded
+   *  re-applies immediately and refits. */
+  private reapplyExplodeForSelection() {
+    if (this.explodedTarget <= 0.001 && this.explodedK <= 0.001) return;
+    this.applyExplodedPositions(this.explodedK);
+    if (this.explodedTarget > 0.01) this.fitToView(1.18);
   }
 
   setSelectedRoomItem(wallId: string | null, openingId: string | null) {
@@ -4569,9 +4656,9 @@ export class CabinetViewer {
       const dx = c.x - centerX;
       const dy = c.y - centerY;
       const dz = c.z - centerZ;
-      const spreadX = dx * 0.58 * k;
-      const spreadY = Math.max(0, dy * 0.52 * k + (dy > 0.05 ? 0.14 * k : 0));
-      const spreadZ = dz * 0.48 * k + (dy > 0.05 ? 0.1 * k : 0);
+      const spreadX = dx * 0.4 * k;
+      const spreadY = Math.max(0, dy * 0.36 * k + (dy > 0.05 ? 0.09 * k : 0));
+      const spreadZ = dz * 0.34 * k + (dy > 0.05 ? 0.06 * k : 0);
       b.group.position.set(bp.x + spreadX, bp.y + spreadY, bp.z + spreadZ);
       const dVec = new THREE.Vector3(spreadX, spreadY, spreadZ);
       if (cabId) deltaByCabId.set(cabId, dVec);
@@ -4651,8 +4738,6 @@ export class CabinetViewer {
    */
   setAssemblyExplode(spread: number) {
     const next = THREE.MathUtils.clamp(Number.isFinite(spread) ? spread : 0, 0, 1);
-    const entering = next > 0.01 && this.assemblyExplodeTarget <= 0.01;
-    const leaving = next <= 0.01 && this.assemblyExplodeTarget > 0.01;
     if (Math.abs(next - this.assemblyExplodeTarget) < 0.001 && Math.abs(next - this.assemblyExplode) < 0.001) return;
     this.assemblyExplodeTarget = next;
     if (this.isSoftwareGl || Math.abs(next - this.assemblyExplode) < 0.002) {
@@ -4660,8 +4745,23 @@ export class CabinetViewer {
       this.applyAssemblyExplodeInternal();
       this.updateAssemblyBadgePositions();
       this.refreshSelectionHighlight();
+      if (Math.abs(next - this.assemblyFitTarget) > 0.05) {
+        this.assemblyFitTarget = next;
+        this.fitToView(next > 0.01 ? 1.18 : 1.14);
+      }
+    } else if (Math.abs(next - this.assemblyFitTarget) > 0.25) {
+      // Material jump (Closed/Half/Full preset): fit to the PREDICTED
+      // target bounds now so cabinets spread inside the frame, not out
+      // of it; small slider ticks settle-fit in tick() instead.
+      const cur = this.assemblyExplode;
+      this.assemblyExplode = next;
+      this.applyAssemblyExplodeInternal();
+      this.assemblyFitTarget = next;
+      this.fitToView(next > 0.01 ? 1.18 : 1.14);
+      this.assemblyExplode = cur;
+      this.applyAssemblyExplodeInternal();
+      this.updateAssemblyBadgePositions();
     }
-    if (entering || leaving) this.reframe();
     this.requestRender();
   }
 
@@ -5402,10 +5502,25 @@ export class CabinetViewer {
    * exploded). Smoothly damped in tick() when animated, or snapped when already equal.
    */
   setExploded(scale: number) {
-    const k = Math.max(0, Math.min(1, scale));
+    const k = Math.max(0, Math.min(1, Number.isFinite(scale) ? scale : 0));
     this.explodedTarget = k;
     if (this.isSoftwareGl || Math.abs(k - this.explodedK) < 0.002) {
       this.applyExplodedPositions(k);
+      if (Math.abs(k - this.explodeFitTarget) > 0.05) {
+        this.explodeFitTarget = k;
+        this.fitToView(k > 0.01 ? 1.18 : 1.14);
+      }
+    } else if (Math.abs(k - this.explodeFitTarget) > 0.25) {
+      // Material jump (0 -> 100% toggle, Closed/Half/Full preset): fit to
+      // the PREDICTED fully-exploded bounds up front. Fitting when k first
+      // crossed 0.01 framed the still-assembled cabinet, so parts then
+      // flew out of view / behind the 2D panel. Slider ticks (< 0.25 from
+      // the last fit) settle-fit in tick() without fighting the orbit.
+      const cur = this.explodedK;
+      this.applyExplodedPositions(k);
+      this.explodeFitTarget = k;
+      this.fitToView(k > 0.01 ? 1.18 : 1.14);
+      this.applyExplodedPositions(cur);
     }
     this.requestRender();
   }
@@ -5430,8 +5545,15 @@ export class CabinetViewer {
       this.assemblyExplode = 0;
       this.applyAssemblyExplodeInternal();
       this.applyExplodedPositions(0);
+      this.explodeFitTarget = 0;
+      this.assemblyFitTarget = 0;
+      this.fitToView(1.14);
+    } else {
+      // Fit to the assembled bounds once the closing animation settles
+      // (tick), not to the still-exploded bounds right now.
+      this.explodeFitTarget = -1;
+      this.assemblyFitTarget = -1;
     }
-    this.fitToView(1.14);
     this.requestRender();
   }
 
@@ -5470,6 +5592,7 @@ export class CabinetViewer {
     const ctr = new THREE.Vector3();
 
     this.built.forEach((b, ci) => {
+      if (explodeScaleForCabinet(b.cabId ?? (b.group.userData?.cabId as string | undefined), this.selectedCabId, this.built.length) <= 0) return;
       const cabTag = `C${String(ci + 1).padStart(2, "0")}`;
       let shIdx = 0;
       let dvIdx = 0;
@@ -5535,7 +5658,6 @@ export class CabinetViewer {
   private applyExplodedPositions(scale: number) {
     const k = Math.max(0, Math.min(1, scale));
     const entering = k > 0.01 && this.explodedK <= 0.01;
-    const leaving = k <= 0.01 && this.explodedK > 0.01;
 
     // Reset lift first so we can measure raw minimum Y cleanly
     this.builtWrap.position.y = 0;
@@ -5545,8 +5667,15 @@ export class CabinetViewer {
     // enough for 45 cabinets every animation frame, exact at k=0, and
     // correct under room rotation + door/drawer open state.
     for (const b of this.built) {
-      applyBuiltExplode(b, k);
-      if (b.dims) b.dims.visible = k <= 0.01 ? this.dimsFlag : false;
+      // Room/multi: only the selected cabinet explodes (full), or all
+      // gently when nothing is selected — see explodeScaleForCabinet.
+      const cabScale = explodeScaleForCabinet(
+        b.cabId ?? (b.group.userData?.cabId as string | undefined),
+        this.selectedCabId,
+        this.built.length,
+      );
+      applyBuiltExplode(b, k * cabScale);
+      if (b.dims) b.dims.visible = k * cabScale <= 0.01 ? this.dimsFlag : false;
     }
 
     // Explode Studio presentation doors & covers outward along their own
@@ -5565,19 +5694,27 @@ export class CabinetViewer {
         });
       }
       const kind = String(grp.userData?.studioKind ?? "");
-      const wM = (grp.userData?.studioWidthMm ?? 800) * 0.001;
-      const dM = (grp.userData?.studioDepthMm ?? 600) * 0.001;
+      // Same per-cabinet rule as the cabinets: a studio door/cover only
+      // travels with a cabinet that is actually exploding.
+      const parentKeys = [
+        ...((grp.userData?.attachedParentInstanceKeys as string[] | undefined) ?? []),
+        ...grp.children.map((c) => String(c.userData?.parentInstanceKey ?? "")).filter(Boolean),
+      ];
+      const elScale = parentKeys.length
+        ? Math.max(...parentKeys.map((pk) => explodeScaleForCabinet(pk, this.selectedCabId, this.built.length)))
+        : explodeScaleForCabinet(null, this.selectedCabId, this.built.length);
+      const ek = k * elScale;
       const localOff = new THREE.Vector3(0, 0, 0);
-      if (k > 0.001) {
-        if (grp.userData?.isStudioDoor) localOff.z = 0.56 * k;
-        else if (kind === "top-cover") localOff.y = 0.38 * k;
+      if (ek > 0.001) {
+        if (grp.userData?.isStudioDoor) localOff.z = 0.35 * ek;
+        else if (kind === "top-cover") localOff.y = 0.24 * ek;
         else if (kind === "bottom-cover") {
-          localOff.y = -0.2 * k;
-          localOff.z = 0.16 * k;
-        } else if (kind === "side-cover-l") localOff.x = -Math.min(0.45, Math.max(0.28, wM * 2)) * k;
-        else if (kind === "side-cover-r" || kind === "end-panel") localOff.x = Math.min(0.45, Math.max(0.28, wM * 2)) * k;
-        else if (kind === "back-cover") localOff.z = -Math.min(0.5, Math.max(0.38, dM * 2)) * k;
-        else if (kind === "filler") localOff.z = 0.25 * k;
+          localOff.y = -0.12 * ek;
+          localOff.z = 0.08 * ek;
+        } else if (kind === "side-cover-l") localOff.x = -0.22 * ek;
+        else if (kind === "side-cover-r" || kind === "end-panel") localOff.x = 0.22 * ek;
+        else if (kind === "back-cover") localOff.z = -0.24 * ek;
+        else if (kind === "filler") localOff.z = 0.14 * ek;
         localOff.applyAxisAngle(new THREE.Vector3(0, 1, 0), grp.rotation.y);
       }
       grp.position.copy(bp).add(asmDelta).add(localOff);
@@ -5617,8 +5754,8 @@ export class CabinetViewer {
     } else {
       this.updateExplodedLabelPositions();
     }
-    if (entering) this.fitToView(1.18);
-    else if (leaving) this.fitToView(1.14);
+    // Camera fitting is owned by setExploded/setAssemblyExplode (predicted
+    // target bounds) + tick settle-fit — not here, where k is mid-flight.
     if (this.selectedCabId || this.selectedWallId || this.selectedOpeningId) {
       this.refreshSelectionHighlight();
     }
@@ -5689,6 +5826,7 @@ export class CabinetViewer {
     cancelAnimationFrame(this.raf);
     clearTimeout(this.resizeTimer);
     clearTimeout(this.afterDrawTimer);
+    if (this.resizeFitTimer) window.clearTimeout(this.resizeFitTimer);
     this.io?.disconnect();
     this.ro.disconnect();
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);

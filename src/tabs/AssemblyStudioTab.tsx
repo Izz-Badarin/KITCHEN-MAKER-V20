@@ -261,7 +261,7 @@ export function AssemblyStudioTab({
   const [xrayTransparentOuterPanels, setXrayTransparentOuterPanels] = useState(true);
   const [xrayShowInternals, setXrayShowInternals] = useState(true);
   const [partExplode, setPartExplode] = useState(false);
-  const [showExplodedLabels, setShowExplodedLabels] = useState(true);
+  const [showExplodedLabels, setShowExplodedLabels] = useState(false);
   const [showBadges, setShowBadges] = useState(true);
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
   const [capturing, setCapturing] = useState(false);
@@ -394,7 +394,7 @@ export function AssemblyStudioTab({
     [multi],
   );
 
-  const explodeSpread = Math.max(0.05, Math.min(1, activeRun?.explodeSpread ?? 0.4));
+  const explodeSpread = Math.max(0, Math.min(1, activeRun?.explodeSpread ?? 0.4));
 
   const assemblySig = useMemo(() => {
     if (!multi) return "";
@@ -1492,11 +1492,13 @@ export function AssemblyStudioTab({
                       Drawers
                     </Btn>
                     <Btn
-                      size="sm"
-                      variant={frontsHidden ? "primary" : "ghost"}
+                      size="md"
+                      variant={frontsHidden ? "primary" : "default"}
                       onClick={() => setFrontsHidden((v) => !v)}
                       title="Hide all door/drawer/flap/glass fronts to see inside"
+                      className="font-semibold"
                     >
+                      {frontsHidden ? <Eye size={15} /> : <EyeOff size={15} />}
                       {frontsHidden ? "Show Fronts" : "Hide Fronts"}
                     </Btn>
                     <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.fitToView()} title="Fit whole room inside viewport">
@@ -1567,6 +1569,16 @@ export function AssemblyStudioTab({
                     </Btn>
                     <Btn size="sm" variant={showDims3d ? "primary" : "ghost"} onClick={() => setShowDims3d((v) => !v)}>
                       Dims
+                    </Btn>
+                    <Btn
+                      size="md"
+                      variant={frontsHidden ? "primary" : "default"}
+                      onClick={() => setFrontsHidden((v) => !v)}
+                      title="Hide all door/drawer/flap/glass fronts to see inside"
+                      className="font-semibold"
+                    >
+                      {frontsHidden ? <Eye size={15} /> : <EyeOff size={15} />}
+                      {frontsHidden ? "Show Fronts" : "Hide Fronts"}
                     </Btn>
                     <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.setView("top")}>
                       Top
@@ -1765,6 +1777,8 @@ export function AssemblyStudioTab({
                   doorsOpen={doorsOpen}
                   drawersOpen={drawersOpen}
                   frontsHidden={frontsHidden}
+                  explodeAmount={view3dMode === "exploded" && partExplode ? explodeSpread : 0}
+                  showExplodedLabels={showExplodedLabels}
                   constructionColorMode={false}
                   selectedCabinetId={activeCabId}
                   onCabinetClick={(cab) => {
@@ -1780,6 +1794,35 @@ export function AssemblyStudioTab({
                   }}
                   className="h-full w-full"
                 />
+                <div className="absolute bottom-3 right-3 z-10 flex flex-wrap items-center gap-2 rounded-[5px] border border-slate-300/90 dark:border-white/[0.14] bg-white/95 dark:bg-[#0b121e]/95 px-3 py-1.5 text-[11px] shadow-sm backdrop-blur-sm">
+                  <span className="font-semibold text-ink-100">Explode</span>
+                  <div className="inline-flex rounded-[4px] border border-slate-300 dark:border-white/[0.15] overflow-hidden">
+                    {([["Closed", 0], ["Half", 0.5], ["Full", 1]] as const).map(([label, val]) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => {
+                          setView3dMode("exploded");
+                          setPartExplode(true);
+                          if (activeRun) updateRun(activeRun.id, (r) => ({ ...r, explodeSpread: val }));
+                        }}
+                        className={`px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${view3dMode === "exploded" && partExplode && Math.abs(explodeSpread - val) < 0.01 ? "bg-sky-600 text-white dark:bg-sky-400 dark:text-slate-950" : "text-ink-300 hover:text-ink-100"}`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-ink-400">{activeCabId ? "selected cabinet" : "click a cabinet to explode only it"}</span>
+                  <label className="flex items-center gap-1.5 text-ink-200 cursor-pointer whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      className="chk"
+                      checked={showExplodedLabels}
+                      onChange={(e) => setShowExplodedLabels(e.target.checked)}
+                    />
+                    Labels
+                  </label>
+                </div>
                 <div className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2 rounded-[5px] border border-slate-300/90 dark:border-white/[0.14] bg-white/95 dark:bg-[#0b121e]/95 px-3 py-1.5 text-[11px] shadow-sm backdrop-blur-sm">
                   <span className="font-semibold text-ink-100">Full room from drawing</span>
                   {drawingRoom.runs.map((r) => (
@@ -2085,8 +2128,8 @@ export function AssemblyStudioTab({
                       }
                       hideStudioDoors={Boolean(activeRun.hideStudioDoors)}
                       frontsHidden={frontsHidden}
-                      assemblyExplode={view3dMode === "exploded" ? explodeSpread : 0}
-                      assemblyBadges={showBadges ? assemblyBadges : null}
+                      assemblyExplode={view3dMode === "exploded" && !partExplode ? explodeSpread : 0}
+                      assemblyBadges={showBadges && !(view3dMode === "exploded" && !showExplodedLabels) ? assemblyBadges : null}
                       selectedCabinetId={activeCabId}
                       onCabinetClick={(cab) => {
                         if (cab) {
@@ -2200,10 +2243,22 @@ export function AssemblyStudioTab({
                                 Component Explode
                               </button>
                             </div>
+                            <div className="inline-flex rounded-[4px] border border-slate-300 dark:border-white/[0.15] overflow-hidden">
+                              {([["Closed", 0], ["Half", 0.5], ["Full", 1]] as const).map(([label, val]) => (
+                                <button
+                                  key={label}
+                                  type="button"
+                                  onClick={() => updateRun(activeRun.id, (r) => ({ ...r, explodeSpread: val }))}
+                                  className={`px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${Math.abs(explodeSpread - val) < 0.01 ? "bg-sky-600 text-white dark:bg-sky-400 dark:text-slate-950" : "text-ink-300 hover:text-ink-100"}`}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
                             <label className="flex items-center gap-2 text-ink-300 whitespace-nowrap">
                               <input
                                 type="range"
-                                min={0.1}
+                                min={0}
                                 max={1}
                                 step={0.05}
                                 value={explodeSpread}

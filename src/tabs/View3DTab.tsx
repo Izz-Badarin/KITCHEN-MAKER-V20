@@ -37,6 +37,8 @@ export function View3DTab({
   onToggleDrawers,
   explodeAmount: controlledExplode,
   onExplodeChange,
+  frontsHidden: controlledFrontsHidden,
+  onToggleFrontsHidden,
   showDims: controlledDims,
   onToggleDims,
   onToggleColorMode,
@@ -64,6 +66,8 @@ export function View3DTab({
   onToggleDrawers?: () => void;
   explodeAmount?: number;
   onExplodeChange?: (value: number) => void;
+  frontsHidden?: boolean;
+  onToggleFrontsHidden?: () => void;
   showDims?: boolean;
   onToggleDims?: () => void;
   onToggleColorMode?: () => void;
@@ -90,6 +94,10 @@ export function View3DTab({
   const [internalExplode, setInternalExplode] = useState(0);
   const explodeAmount = controlledExplode ?? internalExplode;
   const setExplodeAmount = onExplodeChange ?? setInternalExplode;
+
+  const [internalFrontsHidden, setInternalFrontsHidden] = useState(false);
+  const frontsHidden = controlledFrontsHidden ?? internalFrontsHidden;
+  const toggleFrontsHidden = onToggleFrontsHidden ?? (() => setInternalFrontsHidden((v) => !v));
 
   const [internalDims, setInternalDims] = useState(false);
   const showDims = controlledDims ?? internalDims;
@@ -323,6 +331,8 @@ export function View3DTab({
         onToggleDrawers={toggleDrawers}
         explodeAmount={explodeAmount}
         onExplodeChange={setExplodeAmount}
+        frontsHidden={frontsHidden}
+        onToggleFrontsHidden={toggleFrontsHidden}
         showDims={showDims}
         onToggleDims={toggleDims}
         layers={layers}
@@ -595,6 +605,8 @@ export function View3DTab({
           doorsOpen={doorsOpen}
           drawersOpen={drawersOpen}
           explodeAmount={explodeAmount}
+          showExplodedLabels={false}
+          frontsHidden={frontsHidden}
           followLayout={followLayout}
           panels={panels}
           room={room}

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { DEFAULT_SETTINGS, makeCabinet, mkDoor } from "../src/lib/defaults";
-import { applyBuiltExplode, applyBuiltOpenState, buildCabinetGroup } from "../src/three/scene";
+import { applyBuiltExplode, applyBuiltOpenState, buildCabinetGroup, DEFAULT_EXPLODED_LABELS, drawerExplodeOffsetMm, EXPLODE_CAPS_MM, explodeScaleForCabinet } from "../src/three/scene";
 import type { BuiltCabinet } from "../src/three/scene";
 import type { Settings } from "../src/types";
 
@@ -68,7 +68,18 @@ function drawerCabinet() {
       es.map((e) => e.off.toArray().join(",")).join(" | ") || "none");
   }
   check("shelf pins travel with shelves", byKind(b, "shelf").length >= 4, `${byKind(b, "shelf").length}`);
-  check("offsets capped (no part flies > 600mm)", (b.explodeEntries ?? []).every((e) => e.off.length() <= 600));
+  check("offsets capped (no part flies > 360mm)", (b.explodeEntries ?? []).every((e) => e.off.length() <= 360),
+    (b.explodeEntries ?? []).map((e) => `${e.kind}:${e.off.length().toFixed(0)}`).join(" "));
+  // Moderate clean caps at full explode (600mm-deep base cabinet)
+  check("cap: fronts/doors <= 350", byKind(b, "door-pivot").every((e) => e.off.z <= EXPLODE_CAPS_MM.front && e.off.z > 300),
+    byKind(b, "door-pivot").map((e) => e.off.z).join(","));
+  check("cap: sides <= 180", [...byKind(b, "side-left"), ...byKind(b, "side-right")].every((e) => Math.abs(e.off.x) <= EXPLODE_CAPS_MM.side));
+  check("cap: top <= 200", byKind(b, "top").every((e) => e.off.y <= EXPLODE_CAPS_MM.top));
+  check("cap: back >= -200", byKind(b, "back").every((e) => e.off.z >= -EXPLODE_CAPS_MM.back));
+  check("cap: shelf z <= 100 + small vertical spread", byKind(b, "shelf").every((e) => e.off.z <= EXPLODE_CAPS_MM.shelfZ + 1e-9 && Math.abs(e.off.y) <= 40));
+  check("cap: bottom/kick small down/forward",
+    byKind(b, "bottom").every((e) => e.off.y >= -90 && e.off.z <= 80) &&
+    byKind(b, "kick").every((e) => e.off.y >= -60 && e.off.z <= 140));
 
   const assembled = snap(b);
   applyBuiltExplode(b, 1);
@@ -91,9 +102,10 @@ function drawerCabinet() {
   c.hasFronts = true;
   c.rows = [{ id: "r1", h: 2040, columns: [{ id: "c1", width: 0, shelves: 0, drawers: [], door: mkDoor("double") } as any] }];
   const b = buildCabinetGroup(c, S);
-  check("tall: top capped <=300", byKind(b, "top").every((e) => e.off.y <= 300), byKind(b, "top").map((e) => e.off.y).join(","));
-  check("tall: kick capped >=-120", byKind(b, "kick").every((e) => e.off.y >= -120));
-  check("wide: sides capped <=260", byKind(b, "side-left").every((e) => e.off.x >= -260));
+  check("tall: top capped <=200", byKind(b, "top").every((e) => e.off.y <= 200), byKind(b, "top").map((e) => e.off.y).join(","));
+  check("tall: kick capped >=-60", byKind(b, "kick").every((e) => e.off.y >= -60));
+  check("wide: sides capped <=180", byKind(b, "side-left").every((e) => e.off.x >= -180));
+  check("wide/tall: fronts capped <=350", byKind(b, "door-pivot").every((e) => e.off.z <= 350));
 }
 
 /* Drawer front separates from box; handle travels with front; open composes */
@@ -105,6 +117,10 @@ function drawerCabinet() {
   check("drawer box travel < front total travel",
     boxes.length === 2 && fronts.every((f) => f.off.z > 0) &&
     boxes[0].off.z + fronts[0].off.z > boxes[0].off.z + 50);
+  check("cap: drawer box <= 200", boxes.every((e) => e.off.z <= EXPLODE_CAPS_MM.drawerBox), boxes.map((e) => e.off.z).join(","));
+  check("cap: drawer front total <= 350", boxes[0].off.z + fronts[0].off.z <= EXPLODE_CAPS_MM.front + 1e-9,
+    `${boxes[0].off.z} + ${fronts[0].off.z}`);
+  check("drawerExplodeOffsetMm caps + scales", drawerExplodeOffsetMm(600) === 200 && drawerExplodeOffsetMm(300) < 200 && drawerExplodeOffsetMm(2000) === 200);
   b.group.updateMatrixWorld(true);
   const frontMesh = b.drawers[0].node.children.find((ch) => ch.userData?.panelKey === "drawer-front")!;
   const boxChild = b.drawers[0].node.children.find((ch) => ch !== frontMesh && ch.userData?.tag === "drawer")!;
@@ -241,6 +257,43 @@ for (const rotDeg of [0, 90, 180, 270]) {
   applyBuiltExplode(b2, 0.7);
   const pivotsSame = b1.doors.every((d, i) => d.node.position.distanceTo(b2.doors[i].node.position) < 1e-6);
   check("fresh build + same k = same explode (rebuild-safe)", pivotsSame && pos1.length === snap(b2).length);
+}
+
+/* Labels off by default; selected-only scale logic; small cabinets scale down */
+{
+  check("exploded labels default off", DEFAULT_EXPLODED_LABELS === false);
+  check("scale: single cabinet full", explodeScaleForCabinet("a", null, 1) === 1 && explodeScaleForCabinet("a", "b", 1) === 1);
+  check("scale: many + none selected = 0.55 all", explodeScaleForCabinet("a", null, 40) === 0.55 && explodeScaleForCabinet("b", null, 40) === 0.55);
+  check("scale: many + selected = only selected full",
+    explodeScaleForCabinet("a", "a", 40) === 1 && explodeScaleForCabinet("b", "a", 40) === 0);
+  check("scale: instance key matches real selected id",
+    explodeScaleForCabinet("a#2", "a", 40) === 1 && explodeScaleForCabinet("b#1", "a", 40) === 0 &&
+    explodeScaleForCabinet("a#2", "a#2", 40) === 1);
+  check("scale: unknown cabinet stays assembled when one is selected",
+    explodeScaleForCabinet(null, "a", 40) === 0 && explodeScaleForCabinet(undefined, null, 40) === 0.55);
+
+  // Small wall cabinet: every offset proportionally below the caps.
+  const c = makeCabinet("wall", 300, 400, 326, "Small");
+  c.hasFronts = true;
+  c.rows = [{ id: "r1", h: 400, columns: [{ id: "c1", width: 0, shelves: 1, drawers: [], door: mkDoor("single") } as any] }];
+  const b = buildCabinetGroup(c, S);
+  check("small: front scales down (< 220)", byKind(b, "door-pivot").every((e) => e.off.z < 220), byKind(b, "door-pivot").map((e) => e.off.z.toFixed(0)).join(","));
+  check("small: sides scale down (<= 90)", [...byKind(b, "side-left"), ...byKind(b, "side-right")].every((e) => Math.abs(e.off.x) <= 90));
+  check("small: top/back/shelf scale down",
+    byKind(b, "top").every((e) => e.off.y <= 100) &&
+    byKind(b, "back").every((e) => e.off.z >= -120) &&
+    byKind(b, "shelf").every((e) => e.off.z <= 60));
+  check("built cabinet carries cabId", b.cabId === c.id, `${b.cabId} vs ${c.id}`);
+  // Covers sit just beyond the carcass part they cover (<= 40mm past it).
+  const cc = makeCabinet("doorBase", 600, 870, 576, "Covers2");
+  cc.hasFronts = true;
+  cc.covers = [{ id: "cvL", side: "L", w: 576, h: 870, thk: 19, mat: "mdf" }] as any;
+  cc.rows = [{ id: "r1", h: 770, columns: [{ id: "c1", width: 0, shelves: 0, drawers: [], door: mkDoor("single") } as any] }];
+  const bc = buildCabinetGroup(cc, S);
+  const cl = byKind(bc, "cover-left")[0];
+  const sl = byKind(bc, "side-left")[0];
+  check("cover just beyond side (<= side + 40)", !!cl && !!sl && Math.abs(cl.off.x) <= Math.abs(sl.off.x) + EXPLODE_CAPS_MM.coverBeyond + 1e-9,
+    `${cl?.off.x} vs side ${sl?.off.x}`);
 }
 
 if (failures) { console.log(`\n${failures} FAILURES`); process.exit(1); }

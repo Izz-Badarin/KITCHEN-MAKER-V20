@@ -553,6 +553,7 @@ export default function App() {
   const [doorsOpen, setDoorsOpen] = useState(false);
   const [drawersOpen, setDrawersOpen] = useState(false);
   const [explodeAmount, setExplodeAmount] = useState(0);
+  const [frontsHidden, setFrontsHidden] = useState(false);
   const [showDims, setShowDims] = useState(true);
 
   const [menuOpen, setMenuOpen] = useState(false);
@@ -4305,6 +4306,8 @@ export default function App() {
                 onToggleDrawers={() => setDrawersOpen((v) => !v)}
                 explodeAmount={explodeAmount}
                 onExplodeChange={setExplodeAmount}
+                frontsHidden={frontsHidden}
+                onToggleFrontsHidden={() => setFrontsHidden((v) => !v)}
                 showDims={showDims}
                 onToggleDims={() => setShowDims((v) => !v)}
                 inspectorCollapsed={inspectorCollapsed}
@@ -4434,6 +4437,8 @@ export default function App() {
               onToggleDrawers={() => setDrawersOpen((v) => !v)}
               explodeAmount={explodeAmount}
               onExplodeChange={setExplodeAmount}
+                frontsHidden={frontsHidden}
+                onToggleFrontsHidden={() => setFrontsHidden((v) => !v)}
               showDims={showDims}
               onToggleDims={() => setShowDims((v) => !v)}
               onToggleColorMode={() =>
