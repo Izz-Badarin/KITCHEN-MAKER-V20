@@ -13,6 +13,7 @@ import {
   FolderInput,
   Grid3x3,
   Hash,
+  Home,
   ImageDown,
   Layers2,
   LayoutGrid,
@@ -65,6 +66,7 @@ import {
   type SolvedMultiWallAssembly,
 } from "../lib/assemblyModel";
 import { syncRunCabinetIdsFromCells } from "../lib/cabinetGrid";
+import { buildDrawingRoomLayout, hasDrawingRuns } from "../lib/roomAssembly";
 import { getCabinetGroups } from "../lib/cabinetGroups";
 import { collectRunCabinetIds, resetRunShelfAlignment } from "../lib/shelfAlignment";
 import { getCabinetTypeInfo } from "../lib/workshopTypes";
@@ -185,7 +187,7 @@ function MiniMultiWallPlan({
   );
 }
 
-export type AssemblyCenterMode = "grid" | "3d" | "drawings";
+export type AssemblyCenterMode = "room" | "grid" | "3d" | "drawings";
 
 interface AssemblyStudioTabProps {
   cabinets: Cabinet[];
@@ -216,7 +218,17 @@ export function AssemblyStudioTab({
   const effectiveRunId = runs.some((r) => r.id === selectedRunId) ? selectedRunId : runs[0]?.id ?? null;
   const activeRun = runs.find((r) => r.id === effectiveRunId) ?? null;
 
-  const [centerMode, setCenterMode] = useState<AssemblyCenterMode>("grid");
+  // Drawing assemblies open in the full-room view (all walls + island
+  // together, like the drawing PDF); classic Grid/3D/Drawings stay one
+  // click away. Once the user picks a view we never override it.
+  const centerModeChosenRef = useRef(false);
+  const [centerMode, setCenterModeState] = useState<AssemblyCenterMode>(() =>
+    hasDrawingRuns(project.cabinetRuns ?? [], cabinets) ? "room" : "grid",
+  );
+  const setCenterMode = (mode: AssemblyCenterMode) => {
+    centerModeChosenRef.current = true;
+    setCenterModeState(mode);
+  };
   const [activeWall, setActiveWall] = useState<AssemblyWallId>("back");
   const [showGroupMenu, setShowGroupMenu] = useState(false);
   const [showUsedGroups, setShowUsedGroups] = useState(false);
@@ -284,6 +296,14 @@ export function AssemblyStudioTab({
     () => (activeRun ? solveMultiWallAssembly(activeRun, cabinets, settings) : null),
     [activeRun, cabinets, settings],
   );
+
+  const drawingRoom = useMemo(
+    () => buildDrawingRoomLayout(runs, cabinets, settings),
+    [runs, cabinets, settings],
+  );
+  useEffect(() => {
+    if (drawingRoom && !centerModeChosenRef.current) setCenterModeState("room");
+  }, [drawingRoom]);
 
   const effectiveWall: AssemblyWallId =
     multi && multi.activeWalls.includes(activeWall) ? activeWall : "back";
@@ -1388,6 +1408,20 @@ export function AssemblyStudioTab({
 
               <div className="flex items-center gap-1.5 flex-wrap">
                 <div className="inline-flex items-center rounded-[5px] border border-slate-300 dark:border-white/[0.12] bg-slate-100 dark:bg-[#08101c] p-0.5 text-[11px]">
+                  {drawingRoom && (
+                    <button
+                      type="button"
+                      onClick={() => setCenterMode("room")}
+                      title="Full room from the drawing: all walls and island together"
+                      className={`inline-flex items-center gap-1 rounded-[3px] px-2.5 py-1 font-medium whitespace-nowrap transition-colors ${
+                        centerMode === "room"
+                          ? "bg-white dark:bg-sky-400 text-slate-900 dark:text-slate-950 shadow-sm font-semibold"
+                          : "text-ink-400 hover:text-ink-100"
+                      }`}
+                    >
+                      <Home size={12} /> Room
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setCenterMode("grid")}
@@ -1422,6 +1456,45 @@ export function AssemblyStudioTab({
                     <FileText size={12} /> Drawings
                   </button>
                 </div>
+
+                {centerMode === "room" && drawingRoom && (
+                  <>
+                    <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.setView("iso")} title="Room view like the drawing PDF">
+                      Room ISO
+                    </Btn>
+                    <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.setView("top")}>
+                      Top
+                    </Btn>
+                    {drawingRoom.runs.map((r) => (
+                      <Btn
+                        key={r.runId}
+                        size="sm"
+                        variant="ghost"
+                        title={`Look at ${r.runName} (${r.unitCount} cabinets)`}
+                        onClick={() =>
+                          viewerRef.current?.setView(
+                            r.placement === "right"
+                              ? "left"
+                              : r.placement === "left"
+                                ? "right"
+                                : "front",
+                          )
+                        }
+                      >
+                        {r.runName}
+                      </Btn>
+                    ))}
+                    <Btn size="sm" variant={doorsOpen ? "primary" : "ghost"} onClick={() => setDoorsOpen((v) => !v)}>
+                      Doors
+                    </Btn>
+                    <Btn size="sm" variant={drawersOpen ? "primary" : "ghost"} onClick={() => setDrawersOpen((v) => !v)}>
+                      Drawers
+                    </Btn>
+                    <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.fitToView()} title="Fit whole room inside viewport">
+                      <Maximize2 size={11} /> Fit
+                    </Btn>
+                  </>
+                )}
 
                 {centerMode === "grid" && (
                   <>
@@ -1671,7 +1744,45 @@ export function AssemblyStudioTab({
               </div>
             </div>
 
-            {centerMode === "grid" ? (
+            {centerMode === "room" && drawingRoom ? (
+              <div className="relative flex-1 min-h-[420px] bg-[#eef2f7] dark:bg-[#070b12]">
+                <ThreeCanvas
+                  cabinets={drawingRoom.cabinets}
+                  settings={settings}
+                  spacing={0}
+                  followLayout
+                  room={drawingRoom.room}
+                  showDims={false}
+                  doorsOpen={doorsOpen}
+                  drawersOpen={drawersOpen}
+                  constructionColorMode={false}
+                  selectedCabinetId={activeCabId}
+                  onCabinetClick={(cab) => {
+                    if (cab) {
+                      const realId = cab.id.includes("#") ? cab.id.split("#")[0] : cab.id;
+                      setActiveCabId(realId);
+                      onSelectCabinet?.(realId);
+                    }
+                  }}
+                  onReady={(v) => {
+                    viewerRef.current = v;
+                    v.setView("iso");
+                  }}
+                  className="h-full w-full"
+                />
+                <div className="absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-2 rounded-[5px] border border-slate-300/90 dark:border-white/[0.14] bg-white/95 dark:bg-[#0b121e]/95 px-3 py-1.5 text-[11px] shadow-sm backdrop-blur-sm">
+                  <span className="font-semibold text-ink-100">Full room from drawing</span>
+                  {drawingRoom.runs.map((r) => (
+                    <span key={r.runId} className="text-ink-300">
+                      {r.runName}: {r.unitCount}
+                    </span>
+                  ))}
+                  <span className="font-mono tabular-nums text-ink-400">
+                    {drawingRoom.roomWidthMm} × {drawingRoom.roomDepthMm} mm
+                  </span>
+                </div>
+              </div>
+            ) : centerMode === "grid" ? (
               <div className="flex-1 min-h-0 overflow-auto p-4 sm:p-6 bg-slate-100/80 dark:bg-[#070d17]">
                 {armedCabId && cabById.has(armedCabId) && (
                   <div className="mb-3 rounded-[5px] border border-sky-500/40 bg-sky-50 dark:bg-sky-400/10 px-3 py-1.5 text-[11.5px] text-sky-900 dark:text-sky-200 flex items-center justify-between gap-2">

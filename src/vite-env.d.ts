@@ -111,6 +111,37 @@ interface CncDesktopBridge {
   onUpdateReadyChanged?: (cb: (state: DesktopReadyUpdateState) => void) => () => void;
   onPostUpdateStatus?: (cb: (status: DesktopPostUpdateStatus) => void) => () => void;
   onOpenUpdatesRequested?: (cb: () => void) => () => void;
+aiDrawing?: {
+    status(): Promise<{ ok: boolean; configured: boolean; model: string }>;
+    setKey(payload: { apiKey: string; model?: string }): Promise<{
+      ok: boolean;
+      configured?: boolean;
+      model?: string;
+      error?: string;
+      warning?: string;
+    }>;
+    clearKey(): Promise<{ ok: boolean; configured?: boolean; error?: string }>;
+    test(): Promise<{ ok: boolean; error?: string; model?: string }>;
+    analyze(payload: {
+      imageDataUrl: string;
+      mimeType?: string;
+      promptText: string;
+      systemInstruction: string;
+      responseSchema: unknown;
+      model?: string;
+    }): Promise<{
+      ok: boolean;
+      error?: string;
+      status?: number;
+      model?: string;
+      viewKind?: string;
+      wallLabel?: string;
+      detectedUnit?: string;
+      pageSummary?: string;
+      cabinets?: unknown[];
+      dimensionChains?: unknown[];
+    }>;
+  };
 }
 
 declare global {

@@ -763,6 +763,14 @@ export interface CabinetDrawingRef {
   originalLabel?: string;
   translatedNotes?: string;
   generatedAt: number;
+  /** Drawing wall/island label (e.g. "A2 Window Wall") for room layout. */
+  wallLabel?: string;
+  /** Exact drawing x position along its wall (mm), when read precisely. */
+  xPositionMm?: number | null;
+  /** Exact drawing elevation from floor (mm), when read precisely. */
+  elevationMm?: number | null;
+  /** Drawing stack row: 0 floor, 1 first upper row, ... */
+  stackLevel?: number | null;
 }
 
 export interface DrawingBoundingBox {
@@ -840,6 +848,10 @@ export interface DrawingExtractedCabinet {
   gapBeforeMm?: number;
   /** Elevation height above floor (mm) — e.g. 1420 for wall cabinets, 0 for base/tall */
   elevationMm?: number | null;
+  /** Drawing-import only: x position from wall left (mm) */
+  xPositionMm?: number | null;
+  /** Drawing-import only: stack row 0=floor, 1/2=upper */
+  stackLevel?: number | null;
   isUpper: boolean;
   hasToeKick: boolean;
   toeKickHeightMm: number | null;
@@ -898,6 +910,10 @@ export interface DrawingPageMeta {
   detectedUnit?: "mm" | "cm" | "m" | "unknown";
   pageSummary?: string;
   error?: string | null;
+  /** Drawing-import only: how the page was read */
+  sourceKind?: "pdf" | "image" | "dxf";
+  /** Drawing-import only: exact texts from PDF text layer / DXF */
+  extractedTexts?: string[];
 }
 
 export interface DrawingImportState {

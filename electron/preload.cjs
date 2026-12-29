@@ -23,6 +23,13 @@ contextBridge.exposeInMainWorld("cncDesktop", {
   getReadyUpdateState: () => ipcRenderer.invoke("cnc:update:get-ready-state"),
   openExternalSafe: (url) => ipcRenderer.invoke("cnc:open-external-safe", url),
   showItemInFolder: (filePath) => ipcRenderer.invoke("cnc:show-item-in-folder", filePath),
+  aiDrawing: {
+    status: () => ipcRenderer.invoke("cnc:ai:status"),
+    setKey: (payload) => ipcRenderer.invoke("cnc:ai:set-key", payload),
+    clearKey: () => ipcRenderer.invoke("cnc:ai:clear-key"),
+    test: () => ipcRenderer.invoke("cnc:ai:test"),
+    analyze: (payload) => ipcRenderer.invoke("cnc:ai:analyze", payload),
+  },
   consumePostUpdateStatus: () => ipcRenderer.invoke("cnc:update:consume-post-status"),
   onUpdateProgress: (cb) => {
     if (typeof cb !== "function") return () => {};

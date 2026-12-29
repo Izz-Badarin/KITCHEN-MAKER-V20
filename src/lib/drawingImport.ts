@@ -1,5 +1,4 @@
 import type {
-  AssemblyWallId,
   Cabinet,
   CabinetGridCell,
   CabinetRun,
@@ -26,8 +25,10 @@ import {
   mkColumn,
   mkDoor,
   mkDrawer,
+  slideDepthForCabinet,
   uid,
 } from "./defaults";
+import { defaultManufacturingMethods, resolveCabinetShelfSettings } from "./polyboard";
 import { idbGet, idbRemove, idbSet } from "./storage";
 
 /* ================= 1. Hebrew / Arabic -> English Translation Glossary ================= */
@@ -434,7 +435,10 @@ export function reconcileDrawingCabinets(
       applianceNote: base.applianceNote || next.applianceNote,
       materialName: base.materialName || next.materialName,
       thicknessMm: base.thicknessMm ?? next.thicknessMm ?? null,
+      xPositionMm: base.xPositionMm ?? next.xPositionMm ?? null,
       elevationMm: base.elevationMm ?? next.elevationMm ?? null,
+      stackLevel: base.stackLevel ?? next.stackLevel,
+      isUpper: base.isUpper || next.isUpper,
       toeKickHeightMm: base.toeKickHeightMm ?? next.toeKickHeightMm ?? null,
       originalLabel: base.originalLabel || next.originalLabel,
       notes: [base.notes, next.notes].filter(Boolean).join(" | ") || undefined,
@@ -477,10 +481,80 @@ export function deriveInitialCabinetStatus(item: DrawingExtractedCabinet): Drawi
   return "detected";
 }
 
-export function canGenerateCabinet(item: DrawingExtractedCabinet): { ok: boolean; reason?: string } {
+export interface DrawingDepthConversion {
+  /** Depth printed on the CAD drawing: overall depth, front + carcass + back. */
+  overallDepthMm: number;
+  /** Depth stored on the generated Cabinet: carcass only, without front/back. */
+  carcassDepthMm: number;
+  /** Front thickness deducted (0 when the cabinet has no door/drawer front). */
+  frontThicknessMm: number;
+  /** Applied back thickness deducted. */
+  backThicknessMm: number;
+  hasFront: boolean;
+}
+
+const thicknessOrDefault = (value: number, fallback: number): number =>
+  Number.isFinite(value) && value >= 0 ? value : fallback;
+
+/**
+ * Convert a CAD overall depth to this app's carcass depth.
+ *
+ * Manual cabinet entry is different: there the typed Depth already IS the
+ * carcass depth, because workshop drawings give the carcass size. CAD
+ * drawings give overall depth instead (e.g. 600 mm including a 19 mm MDF
+ * front and a 5 mm back), so import must deduct those layers or the
+ * generated cabinet becomes 600 mm carcass / 624 mm overall.
+ *
+ * The front is deducted only when the extracted cabinet actually has a
+ * front: a door/flap (glass uses glassThk, everything else mdfThk) or
+ * drawer fronts (mdfThk). Open shelves and appliance/fridge openings with
+ * no door and no drawers deduct only the back.
+ */
+export function drawingDepthConversion(
+  item: Pick<DrawingExtractedCabinet, "depthMm" | "doorKind" | "drawerCount">,
+  settings: Settings = DEFAULT_SETTINGS,
+): DrawingDepthConversion | null {
+  if (item.depthMm == null || !Number.isFinite(item.depthMm)) return null;
+
+  const frontCandidates: number[] = [];
+  if (Math.max(0, Math.round(item.drawerCount)) > 0) {
+    frontCandidates.push(thicknessOrDefault(settings.mdfThk, DEFAULT_SETTINGS.mdfThk));
+  }
+  if (item.doorKind === "glass") {
+    frontCandidates.push(thicknessOrDefault(settings.glassThk, DEFAULT_SETTINGS.glassThk));
+  } else if (item.doorKind !== "none") {
+    frontCandidates.push(thicknessOrDefault(settings.mdfThk, DEFAULT_SETTINGS.mdfThk));
+  }
+
+  const frontThicknessMm = frontCandidates.length > 0 ? Math.max(...frontCandidates) : 0;
+  const backThicknessMm = thicknessOrDefault(settings.backThk, DEFAULT_SETTINGS.backThk);
+  const overallDepthMm = Math.round(item.depthMm);
+
+  return {
+    overallDepthMm,
+    carcassDepthMm: Math.round(overallDepthMm - frontThicknessMm - backThicknessMm),
+    frontThicknessMm,
+    backThicknessMm,
+    hasFront: frontThicknessMm > 0,
+  };
+}
+
+export function canGenerateCabinet(
+  item: DrawingExtractedCabinet,
+  settings: Settings = DEFAULT_SETTINGS,
+): { ok: boolean; reason?: string } {
   if (item.widthMm == null || item.widthMm < 40) return { ok: false, reason: "Width (mm) is missing or invalid." };
   if (item.heightMm == null || item.heightMm < 40) return { ok: false, reason: "Height (mm) is missing or invalid." };
-  if (item.depthMm == null || item.depthMm < 40) return { ok: false, reason: "Depth (mm) is missing or invalid." };
+  const depth = drawingDepthConversion(item, settings);
+  if (!depth || depth.overallDepthMm < 40) {
+    return { ok: false, reason: "Overall CAD depth (mm) is missing or invalid." };
+  }
+  if (depth.carcassDepthMm < 40) {
+    return {
+      ok: false,
+      reason: `Overall CAD depth ${depth.overallDepthMm}mm leaves only ${depth.carcassDepthMm}mm carcass after front/back — check the depth.`,
+    };
+  }
   return { ok: true };
 }
 
@@ -499,7 +573,16 @@ export interface RawAiCabinetPayload {
   wallLabel?: string;
   orderIndex?: number;
   gapBeforeMm?: number | null;
+  /** Left-edge distance from wall left end, in the same unit as width. */
+  xPosition?: number | null;
+  /** Millimetre fallback for xPosition; used only when xPosition is absent. */
+  xPositionMm?: number | null;
+  /** Cabinet bottom above floor, in the same unit as height (0 = floor). */
+  elevation?: number | null;
+  /** Millimetre fallback for elevation; used only when elevation is absent. */
   elevationMm?: number | null;
+  /** 0 = floor row, 1 = first upper row, 2 = second upper row, ... */
+  stackLevel?: number | null;
   isUpper?: boolean;
   hasToeKick?: boolean;
   toeKickHeightMm?: number | null;
@@ -582,6 +665,59 @@ function normalizeBox(box?: { x?: number; y?: number; w?: number; h?: number }, 
   return { x, y: 0.25, w: 0.12, h: 0.35 };
 }
 
+/**
+ * Converts a position value (xPosition / elevation) in drawing units to mm.
+ * Unlike width/height, 0 is a real value here (left edge of wall / floor),
+ * so it is preserved instead of being treated as missing.
+ */
+function convertPositionToMm(
+  raw: number | null | undefined,
+  unit: "mm" | "cm" | "m" | "unknown",
+  kind: "width" | "height",
+): number | null {
+  if (raw == null || !Number.isFinite(raw) || raw < 0) return null;
+  if (raw === 0) return 0;
+  return convertMeasurementToMm(raw, unit, kind).mm;
+}
+
+/**
+ * Fields whose names end in Mm are already millimetres, even when the
+ * drawing's width/height/depth values are in cm. Never run them through
+ * convertMeasurementToMm: toeKickHeightMm 100 must stay 100, not become
+ * a 1000mm kick on an 870mm cabinet.
+ */
+function directMmValue(
+  raw: number | null | undefined,
+  max = Number.POSITIVE_INFINITY,
+): number | null {
+  if (raw == null || !Number.isFinite(raw)) return null;
+  return Math.min(max, Math.max(0, Math.round(raw)));
+}
+
+function directMmList(values: number[] | undefined): number[] | undefined {
+  if (!Array.isArray(values)) return undefined;
+  const out = values
+    .map((v) => directMmValue(v))
+    .filter((v): v is number => v != null);
+  return out.length > 0 ? out : undefined;
+}
+
+/**
+ * Plain xPosition/elevation are in the drawing unit and convert normally.
+ * The *Mm spelling is a fallback only when the plain field is absent, and
+ * is already millimetres, so it must not be converted a second time.
+ */
+function resolvePositionMm(
+  plain: number | null | undefined,
+  mmFallback: number | null | undefined,
+  unit: "mm" | "cm" | "m" | "unknown",
+  kind: "width" | "height",
+): number | null {
+  return plain != null
+    ? convertPositionToMm(plain, unit, kind)
+    : directMmValue(mmFallback);
+}
+
 export function normalizeAiAnalysisResult(args: {
   pageId: string;
   pageIndex: number;
@@ -607,7 +743,19 @@ export function normalizeAiAnalysisResult(args: {
     const origText = raw.originalLabel?.trim() || undefined;
     const translatedName = translateDrawingTextToEnglish(raw.name || raw.originalLabel || "");
     const rawType = raw.cabinetType as CabinetType | undefined;
-    const isUpper = Boolean(raw.isUpper || rawType === "wall" || rawType === "openWall" || rawType === "cornerWall");
+    const stackLevel =
+      raw.stackLevel != null && Number.isFinite(raw.stackLevel)
+        ? Math.max(0, Math.min(12, Math.round(raw.stackLevel)))
+        : undefined;
+    const isUpper = Boolean(
+      raw.isUpper ||
+        (stackLevel !== undefined && stackLevel > 0) ||
+        rawType === "wall" ||
+        rawType === "openWall" ||
+        rawType === "cornerWall",
+    );
+    const xPositionMm = resolvePositionMm(raw.xPosition, raw.xPositionMm, unit, "width");
+    const elevationRawMm = resolvePositionMm(raw.elevation, raw.elevationMm, unit, "height");
     const cabType: CabinetType =
       rawType && VALID_CAB_TYPES.has(rawType)
         ? rawType
@@ -627,22 +775,17 @@ export function normalizeAiAnalysisResult(args: {
     const confidence = clamp01(raw.confidence, 0.5);
     const hasToeKick =
       raw.hasToeKick !== undefined ? Boolean(raw.hasToeKick) : TYPE_META[cabType].kick && !isUpper;
-    const kickConv =
-      raw.toeKickHeightMm != null ? convertMeasurementToMm(raw.toeKickHeightMm, unit, "height") : null;
+    // *Mm fields are already millimetres. Clamp the kick to a sane range
+    // and below the cabinet's total height; generation applies a stricter
+    // body-height guard as a second line of defence.
+    const maxKickMm =
+      hConv.mm == null ? 300 : Math.max(0, Math.min(300, hConv.mm - 1));
+    const toeKickHeightMm = directMmValue(raw.toeKickHeightMm, maxKickMm);
 
     const unitAmbiguous = wConv.ambiguous || hConv.ambiguous || dConv.ambiguous;
 
-    const drawerHeightsMm = Array.isArray(raw.drawerHeightsMm)
-      ? raw.drawerHeightsMm
-          .map((v) => convertMeasurementToMm(v, unit, "height").mm)
-          .filter((v): v is number => v != null && v > 0)
-      : undefined;
-
-    const shelfPositionsMm = Array.isArray(raw.shelfPositionsMm)
-      ? raw.shelfPositionsMm
-          .map((v) => convertMeasurementToMm(v, unit, "height").mm)
-          .filter((v): v is number => v != null && v > 0)
-      : undefined;
+    const drawerHeightsMm = directMmList(raw.drawerHeightsMm);
+    const shelfPositionsMm = directMmList(raw.shelfPositionsMm);
 
     const sourceRef: DrawingSourceRef = {
       pageId: args.pageId,
@@ -667,24 +810,18 @@ export function normalizeAiAnalysisResult(args: {
       qty: Math.max(1, Math.round(raw.qty ?? 1)),
       wallLabel: sourceRef.wallLabel,
       orderIndex: Number.isFinite(raw.orderIndex) ? Number(raw.orderIndex) : idx,
-      gapBeforeMm:
-        raw.gapBeforeMm != null && Number.isFinite(raw.gapBeforeMm) && raw.gapBeforeMm >= 0
-          ? Math.round(convertMeasurementToMm(raw.gapBeforeMm, unit, "width").mm ?? raw.gapBeforeMm)
-          : 0,
-      elevationMm:
-        raw.elevationMm != null && Number.isFinite(raw.elevationMm)
-          ? Math.round(convertMeasurementToMm(raw.elevationMm, unit, "height").mm ?? raw.elevationMm)
-          : isUpper
-            ? 1420
-            : 0,
+      gapBeforeMm: directMmValue(raw.gapBeforeMm) ?? 0,
+      xPositionMm,
+      elevationMm: elevationRawMm ?? (isUpper ? 1420 : 0),
+      stackLevel,
       isUpper,
       hasToeKick,
-      toeKickHeightMm: kickConv?.mm ?? (hasToeKick ? null : 0),
+      toeKickHeightMm: toeKickHeightMm ?? (hasToeKick ? null : 0),
       drawerCount: Math.max(0, Math.round(raw.drawerCount ?? 0)),
-      drawerHeightsMm: drawerHeightsMm && drawerHeightsMm.length > 0 ? drawerHeightsMm : undefined,
+      drawerHeightsMm,
       shelfCount: Math.max(0, Math.round(raw.shelfCount ?? 0)),
       fixedShelfCount: Math.max(0, Math.round(raw.fixedShelfCount ?? 0)),
-      shelfPositionsMm: shelfPositionsMm && shelfPositionsMm.length > 0 ? shelfPositionsMm : undefined,
+      shelfPositionsMm,
       dividerCount: Math.max(0, Math.round(raw.dividerCount ?? 0)),
       doorKind,
       doorSwing: raw.doorSwing === "right" ? "right" : "left",
@@ -805,9 +942,14 @@ function buildRowsFromDrawingItem(
   item: DrawingExtractedCabinet,
   bodyH: number,
   settings: Settings,
+  methodId?: string,
+  carcassDepthMm = 576,
 ): RowSpec[] {
   const safeH = Math.max(80, Math.round(bodyH));
-  const door = buildDoorSpec(item, settings);
+  // Rows/shelves are built with the ACTIVE user's method (Izzat/Mohammad).
+  // The cabinet itself keeps methodId unset so it follows later user switches.
+  const effSettings = resolveCabinetShelfSettings({ methodId }, settings);
+  const door = buildDoorSpec(item, effSettings);
 
   // Determine shelf spec (preserve explicit manual positions from drawing when provided)
   const validShelfPositions = (item.shelfPositionsMm ?? [])
@@ -819,15 +961,25 @@ function buildRowsFromDrawingItem(
 
   // Build drawers when specified
   const drawerCount = Math.max(0, Math.round(item.drawerCount));
+  // Slide sized from CARCASS depth (front/back already outside it — do not
+  // subtract them again), so shallow cabinets get shorter slides.
+  const slideDepthCm = slideDepthForCabinet(carcassDepthMm, TYPE_META[item.cabinetType].kitchen);
+  // Visible drawer fronts are MDF fronts; drawers behind a door are internal.
+  const drawerFrontMdf = item.doorKind === "none";
   const buildDrawers = (count: number, zoneH: number) => {
     if (count <= 0) return [];
     const explicitHeights = (item.drawerHeightsMm ?? []).filter((v) => Number.isFinite(v) && v >= 50);
     if (explicitHeights.length === count) {
-      return explicitHeights.map((fh) => mkDrawer(Math.round(fh), { frontMdf: false }));
+      return explicitHeights.map((fh) =>
+        mkDrawer(Math.round(fh), { frontMdf: drawerFrontMdf, slideDepthCm }),
+      );
     }
     const baseEach = Math.floor(zoneH / count);
     return Array.from({ length: count }, (_, i) =>
-      mkDrawer(i === count - 1 ? zoneH - baseEach * (count - 1) : baseEach, { frontMdf: false }),
+      mkDrawer(i === count - 1 ? zoneH - baseEach * (count - 1) : baseEach, {
+        frontMdf: drawerFrontMdf,
+        slideDepthCm,
+      }),
     );
   };
 
@@ -917,8 +1069,26 @@ function buildRowsFromDrawingItem(
 }
 
 /**
+ * The manufacturing method imported cabinets are built with: the ACTIVE
+ * user's method (settings.activeMethodId — e.g. Izzat or Mohammad).
+ * Generated cabinets deliberately keep Cabinet.methodId unset/null so
+ * resolveCabinetMethod() follows settings.activeMethodId dynamically:
+ * when the user changes, the method changes with them. Nothing is locked
+ * to the creation-time user.
+ */
+export function activeDrawingMethod(settings: Settings): { id?: string; name: string } {
+  const list = settings.manufacturingMethods?.length
+    ? settings.manufacturingMethods
+    : defaultManufacturingMethods();
+  const method = list.find((m) => m.id === settings.activeMethodId) ?? list[0];
+  return { id: method?.id, name: method?.name ?? "Standard" };
+}
+
+/**
  * Generates (or updates in-place if already generated from the same importId + drawingCabId)
  * a real editable parametric Cabinet using the application's native makeCabinet engine.
+ * Structure/rows/shelf settings are built with the active user's method, but
+ * Cabinet.methodId is left unset so the method follows future user switches.
  */
 export function generateCabinetFromDrawingItem(
   item: DrawingExtractedCabinet,
@@ -926,29 +1096,51 @@ export function generateCabinetFromDrawingItem(
   settings: Settings = DEFAULT_SETTINGS,
   existingCabinets: Cabinet[] = [],
 ): { cabinet: Cabinet; replacedId: string | null } {
-  const ready = canGenerateCabinet(item);
+  const ready = canGenerateCabinet(item, settings);
   if (!ready.ok) {
     throw new Error(ready.reason || "Cabinet dimensions are incomplete.");
   }
 
   const width = Math.round(item.widthMm!);
   const height = Math.round(item.heightMm!);
-  const depth = Math.round(item.depthMm!);
-  const allowKick = TYPE_META[item.cabinetType].kick && !item.isUpper;
-  const hasToeKick = allowKick && item.hasToeKick;
-  const kickHeight = hasToeKick ? (item.toeKickHeightMm ?? settings.kickHeight) : 0;
+  // CAD depthMm is overall depth; Cabinet.depth is carcass depth only.
+  const depthConversion = drawingDepthConversion(item, settings)!;
+  const depth = depthConversion.carcassDepthMm;
+  // A cabinet lifted off the floor (elevation > 0, e.g. an arched niche
+  // unit sitting on a base cabinet) never gets a toe kick, whatever the
+  // extraction said. Clamp any kick so the body stays at least 80mm tall
+  // and the kick itself never exceeds 300mm.
+  const onFloor = !(item.elevationMm != null && Number.isFinite(item.elevationMm) && item.elevationMm > 0);
+  const allowKick = TYPE_META[item.cabinetType].kick && !item.isUpper && onFloor;
+  const requestedKick = item.toeKickHeightMm ?? settings.kickHeight;
+  const kickHeight =
+    allowKick && item.hasToeKick && Number.isFinite(requestedKick)
+      ? Math.max(0, Math.min(300, height - 80, Math.round(requestedKick)))
+      : 0;
+  const hasToeKick = kickHeight > 0;
 
   const displayName = item.name.toUpperCase().includes(item.drawingId.toUpperCase())
     ? item.name
     : `${item.drawingId} ${item.name}`.trim();
 
-  const fresh = makeCabinet(item.cabinetType, width, height, depth, displayName, settings, {
+  // Build with the ACTIVE user's method (Izzat <-> Mohammad). The method is
+  // NOT stamped onto the cabinet: methodId stays null so the cabinet follows
+  // settings.activeMethodId whenever the user changes.
+  const activeMethod = activeDrawingMethod(settings);
+  const effSettings = resolveCabinetShelfSettings({ methodId: activeMethod.id }, settings);
+
+  const fresh = makeCabinet(item.cabinetType, width, height, depth, displayName, effSettings, {
     hasToeKick,
     kickHeight,
   });
 
   const bodyH = Math.max(80, height - (hasToeKick ? kickHeight : 0));
-  const extraNotes: string[] = [];
+  const extraNotes: string[] = [
+    `Method: ${activeMethod.name} (follows active user)`,
+    depthConversion.hasFront
+      ? `CAD overall depth ${depthConversion.overallDepthMm}mm → carcass ${depthConversion.carcassDepthMm}mm (−${depthConversion.frontThicknessMm} front −${depthConversion.backThicknessMm} back)`
+      : `CAD overall depth ${depthConversion.overallDepthMm}mm → carcass ${depthConversion.carcassDepthMm}mm (no front, −${depthConversion.backThicknessMm} back)`,
+  ];
   if (item.doorKind === "lift-up") extraNotes.push("Lift-up door (flap hardware)");
   if (item.applianceNote) extraNotes.push(`Appliance: ${item.applianceNote}`);
   if (item.originalLabel && hasNonLatinScript(item.originalLabel)) {
@@ -966,6 +1158,9 @@ export function generateCabinetFromDrawingItem(
   const cabinet: Cabinet = {
     ...fresh,
     id: existing?.id ?? fresh.id,
+    // Clear any stale methodId pinning this cabinet to a previous user:
+    // the method must follow the active user (settings.activeMethodId).
+    methodId: null,
     qty: Math.max(1, item.qty),
     matId: item.matId ?? existing?.matId ?? null,
     isKitchen: TYPE_META[item.cabinetType].kitchen,
@@ -977,7 +1172,11 @@ export function generateCabinetFromDrawingItem(
           : item.cabinetType === "base" || item.cabinetType === "doorBase" || item.cabinetType === "cooktopBase"
             ? "bottom"
             : undefined,
-    rows: buildRowsFromDrawingItem(item, bodyH, settings),
+    // Fronts ON when the drawing cabinet has a door/drawer front, so total
+    // depth = carcass + back + front = CAD overall (e.g. 576+5+19=600) and
+    // MDF fronts appear in cut list/3D. Open/no-front cabinets stay off.
+    hasFronts: depthConversion.hasFront,
+    rows: buildRowsFromDrawingItem(item, bodyH, settings, activeMethod.id, depth),
     drawingRef: {
       importId,
       drawingCabId: item.id,
@@ -985,6 +1184,10 @@ export function generateCabinetFromDrawingItem(
       originalLabel: item.originalLabel,
       translatedNotes: extraNotes.length > 0 ? extraNotes.join(" · ") : undefined,
       generatedAt: Date.now(),
+      wallLabel: item.wallLabel,
+      xPositionMm: item.xPositionMm ?? null,
+      elevationMm: item.elevationMm ?? null,
+      stackLevel: item.stackLevel ?? null,
     },
   };
 
@@ -993,19 +1196,335 @@ export function generateCabinetFromDrawingItem(
 
 /* ================= 7. Assembly Run Builder (Integrates with AssemblyStudioTab) ================= */
 
-function mapWallLabelToAssemblyWall(label: string, distinctWalls: string[]): AssemblyWallId {
-  const s = label.trim().toLowerCase();
-  if (/left|west|side\s*b|wall\s*b/.test(s)) return "left";
-  if (/right|east|side\s*c|wall\s*c/.test(s)) return "right";
-  const idx = distinctWalls.findIndex((w) => w.toLowerCase() === s);
-  if (idx === 1) return "left";
-  if (idx === 2) return "right";
-  return "back";
+/**
+ * Assembly order must match the drawing exactly, for kitchens AND wardrobes:
+ *
+ * - One CabinetRun per wallLabel, in first-seen wall order (never
+ *   alphabetical), each a straight run — so "A1 Tall Wall", "A2 Window
+ *   Wall", "Island" and "B1 Glass Cabinet" each get their own exact view
+ *   instead of being squeezed onto back/left/right legs of one run.
+ * - Inside a wall, grid row = stackLevel (0 floor, 1 first upper row,
+ *   2 second upper row...). Older extractions without stackLevel derive
+ *   the row from elevationMm clusters / isUpper.
+ * - Columns come from xPositionMm: cabinets starting at the same x in
+ *   different rows share a column; left-to-right order and widths are
+ *   preserved. Missing x falls back to cumulative width/order per row.
+ * - colGapsMm / rowGapsMm come from the real x / elevation gaps
+ *   (fillers, backsplash), keyed as Assembly Studio expects: colGapsMm by
+ *   LEFT column index, rowGapsMm by the UPPER row index.
+ * - expandQuantities is ON so qty > 1 shows repeated adjacent instances.
+ */
+
+interface PlacedDrawingItem {
+  item: DrawingExtractedCabinet;
+  cab: Cabinet;
+  level: number;
+  /** Left edge from wall left end (mm), precise or cumulative fallback. */
+  x: number;
+  /** Effective footprint width incl. qty expansion (mm). */
+  effWidth: number;
+  elevation: number;
+}
+
+function itemElevationMm(item: DrawingExtractedCabinet): number {
+  if (item.elevationMm != null && Number.isFinite(item.elevationMm) && item.elevationMm > 0) {
+    return Math.round(item.elevationMm);
+  }
+  return item.isUpper || (item.stackLevel ?? 0) > 0 ? 1420 : 0;
+}
+
+/** Stack row per item: explicit stackLevel, else elevation clusters. */
+function deriveStackLevels(items: DrawingExtractedCabinet[]): Map<string, number> {
+  const levels = new Map<string, number>();
+  const missing: DrawingExtractedCabinet[] = [];
+  for (const item of items) {
+    if (item.stackLevel != null && Number.isFinite(item.stackLevel)) {
+      levels.set(item.id, Math.max(0, Math.min(12, Math.round(item.stackLevel))));
+    } else {
+      missing.push(item);
+    }
+  }
+  if (missing.length === 0) return levels;
+
+  // Cluster missing items by elevation (tolerance 150mm): floor cabinets
+  // cluster at 0, each upper flap row forms its own cluster above.
+  const sorted = [...missing].sort((a, b) => itemElevationMm(a) - itemElevationMm(b));
+  const clusters: Array<{ elev: number; items: DrawingExtractedCabinet[] }> = [];
+  for (const item of sorted) {
+    const elev = itemElevationMm(item);
+    const cluster = clusters.find((c) => Math.abs(c.elev - elev) <= 150);
+    if (cluster) cluster.items.push(item);
+    else clusters.push({ elev, items: [item] });
+  }
+  clusters.sort((a, b) => a.elev - b.elev);
+
+  // Anchor clusters to explicit levels when elevations line up; otherwise
+  // number clusters upward from the floor (skipping levels already taken
+  // by explicit items at a different elevation).
+  const explicitElevByLevel = new Map<number, number>();
+  for (const item of items) {
+    const lvl = levels.get(item.id);
+    if (lvl !== undefined) {
+      const prev = explicitElevByLevel.get(lvl);
+      explicitElevByLevel.set(lvl, prev === undefined ? itemElevationMm(item) : Math.min(prev, itemElevationMm(item)));
+    }
+  }
+  let nextLevel = 0;
+  for (const cluster of clusters) {
+    let level: number | undefined;
+    for (const [lvl, elev] of explicitElevByLevel.entries()) {
+      if (Math.abs(elev - cluster.elev) <= 150) {
+        level = lvl;
+        break;
+      }
+    }
+    if (level === undefined) {
+      while (explicitElevByLevel.has(nextLevel)) nextLevel++;
+      level = nextLevel;
+    }
+    nextLevel = Math.max(nextLevel, level + 1);
+    for (const item of cluster.items) levels.set(item.id, level);
+  }
+  return levels;
+}
+
+function buildWallRun(
+  wallLabel: string,
+  wallItems: DrawingExtractedCabinet[],
+  cabById: Map<string, Cabinet>,
+  existingRun: CabinetRun | undefined,
+  runName: string,
+): CabinetRun {
+  const levels = deriveStackLevels(wallItems);
+
+  // Resolve x per row: precise xPositionMm wins; missing x continues from
+  // the previous cabinet's right edge (+ its gapBeforeMm) in orderIndex.
+  const placed: PlacedDrawingItem[] = [];
+  const byLevel = new Map<number, DrawingExtractedCabinet[]>();
+  for (const item of wallItems) {
+    const lvl = levels.get(item.id) ?? 0;
+    const list = byLevel.get(lvl) ?? [];
+    list.push(item);
+    byLevel.set(lvl, list);
+  }
+  for (const [level, rowItems] of byLevel.entries()) {
+    const sorted = [...rowItems].sort(
+      (a, b) =>
+        (a.xPositionMm ?? Number.POSITIVE_INFINITY) - (b.xPositionMm ?? Number.POSITIVE_INFINITY) ||
+        a.orderIndex - b.orderIndex,
+    );
+    let cursor = 0;
+    for (const item of sorted) {
+      const cab = cabById.get(item.generatedCabinetId!)!;
+      const qty = Math.max(1, Math.round(item.qty || cab.qty || 1));
+      const effWidth = Math.max(1, Math.round(cab.width)) * qty;
+      const hasX = item.xPositionMm != null && Number.isFinite(item.xPositionMm) && item.xPositionMm >= 0;
+      const x = hasX ? Math.round(item.xPositionMm!) : cursor + Math.max(0, Math.round(item.gapBeforeMm ?? 0));
+      placed.push({ item, cab, level, x, effWidth, elevation: itemElevationMm(item) });
+      cursor = Math.max(cursor, x + effWidth);
+    }
+  }
+
+  // Columns from unique sorted x starts (merge starts within 2mm).
+  const xStarts: number[] = [];
+  for (const p of [...placed].sort((a, b) => a.x - b.x)) {
+    if (!xStarts.some((s) => Math.abs(s - p.x) <= 2)) xStarts.push(p.x);
+  }
+  xStarts.sort((a, b) => a - b);
+  const colOf = (x: number) => {
+    const idx = xStarts.findIndex((s) => Math.abs(s - x) <= 2);
+    return idx >= 0 ? idx : xStarts.filter((s) => s < x).length;
+  };
+
+  // Row elevations/heights for rowSpan + row gaps.
+  const levelList = [...byLevel.keys()].sort((a, b) => a - b);
+  const rowElevation = new Map<number, number>();
+  for (const lvl of levelList) {
+    const elevs = placed.filter((p) => p.level === lvl).map((p) => p.elevation);
+    rowElevation.set(lvl, elevs.length ? Math.min(...elevs) : lvl === 0 ? 0 : 1420);
+  }
+
+  interface CellDraft extends CabinetGridCell { placed: PlacedDrawingItem }
+  const drafts: CellDraft[] = placed.map((p) => {
+    const col = colOf(p.x);
+    // Wide cabinet spanning later column starts (qty==1 only: quantity
+    // expansion in the solver repeats the whole span per instance).
+    let colSpan = 1;
+    if (Math.max(1, Math.round(p.item.qty || 1)) === 1) {
+      colSpan = Math.max(
+        1,
+        xStarts.filter((s) => s > p.x + 2 && s < p.x + p.effWidth - 2).length + 1,
+      );
+    }
+    // Tall cabinet spanning upper rows whose elevation starts below its top
+    // (e.g. tall shelving beside two flap rows). A flap directly ABOVE a
+    // pantry starts at the pantry top, so it is not spanned into.
+    const top = p.elevation + Math.round(p.cab.height);
+    let rowSpan = 1;
+    for (const lvl of levelList) {
+      if (lvl <= p.level) continue;
+      if (lvl !== p.level + rowSpan) break;
+      if ((rowElevation.get(lvl) ?? 0) < top - 20) rowSpan++;
+      else break;
+    }
+    return {
+      cabinetId: p.cab.id,
+      row: p.level,
+      col,
+      ...(rowSpan > 1 ? { rowSpan } : {}),
+      ...(colSpan > 1 ? { colSpan } : {}),
+      placed: p,
+    };
+  });
+
+  // Collision guard: Assembly Studio drops overlapping cells, so never emit
+  // overlaps. Shrink spans first, then shift right to the next free column.
+  const occupied = new Set<string>();
+  const footprint = (row: number, col: number, rs: number, cs: number) => {
+    const keys: string[] = [];
+    for (let r = row; r < row + rs; r++) for (let c = col; c < col + cs; c++) keys.push(`${r}:${c}`);
+    return keys;
+  };
+  const gridCells: CabinetGridCell[] = [];
+  const orderedDrafts = [...drafts].sort(
+    (a, b) => a.row - b.row || a.col - b.col || a.placed.item.orderIndex - b.placed.item.orderIndex,
+  );
+  for (const draft of orderedDrafts) {
+    let { row, col } = draft;
+    let rowSpan = draft.rowSpan ?? 1;
+    let colSpan = draft.colSpan ?? 1;
+    if (footprint(row, col, rowSpan, colSpan).some((k) => occupied.has(k))) {
+      rowSpan = 1;
+      colSpan = 1;
+    }
+    let guard = 0;
+    while (footprint(row, col, rowSpan, colSpan).some((k) => occupied.has(k)) && guard++ < 100) {
+      col++;
+    }
+    footprint(row, col, rowSpan, colSpan).forEach((k) => occupied.add(k));
+    gridCells.push({
+      cabinetId: draft.cabinetId,
+      row,
+      col,
+      ...(rowSpan > 1 ? { rowSpan } : {}),
+      ...(colSpan > 1 ? { colSpan } : {}),
+    });
+  }
+
+  // Column gaps from real x geometry, keyed by LEFT column index.
+  const colGapsMm: Record<number, number> = {};
+  for (let c = 0; c < xStarts.length - 1; c++) {
+    const boundaryX = xStarts[c + 1];
+    const leftRight = Math.max(
+      0,
+      ...placed
+        .filter((p) => p.x < boundaryX - 2 && p.x + p.effWidth <= boundaryX + 2)
+        .map((p) => p.x + p.effWidth),
+    );
+    const gap = Math.round(boundaryX - leftRight);
+    if (leftRight > 0 && gap > 0 && gap <= 2000) colGapsMm[c] = gap;
+  }
+
+  // Row gaps from elevations (backsplash etc.), keyed by UPPER row index.
+  // Row height excludes cabinets spanning into the row above.
+  const spanByCabId = new Map(gridCells.map((c) => [c.cabinetId, c.rowSpan ?? 1]));
+  const rowGapsMm: Record<number, number> = {};
+  for (let i = 1; i < levelList.length; i++) {
+    const lvl = levelList[i];
+    const prev = levelList[i - 1];
+    const prevHeights = placed
+      .filter((p) => p.level === prev && (spanByCabId.get(p.cab.id) ?? 1) === 1)
+      .map((p) => Math.round(p.cab.height));
+    const prevHeight = prevHeights.length
+      ? Math.max(...prevHeights)
+      : Math.min(...placed.filter((p) => p.level === prev).map((p) => Math.round(p.cab.height)), 720);
+    const gap = Math.round((rowElevation.get(lvl) ?? 0) - ((rowElevation.get(prev) ?? 0) + prevHeight));
+    if (gap > 0) rowGapsMm[lvl] = gap;
+  }
+
+  const cabinetIds = [...gridCells]
+    .sort((a, b) => a.row - b.row || a.col - b.col)
+    .map((c) => c.cabinetId);
+  const labelsByCabinetId: Record<string, string> = {};
+  for (const p of placed) labelsByCabinetId[p.cab.id] = p.item.drawingId;
+
+  return {
+    ...(existingRun ?? {}),
+    id: existingRun?.id ?? uid(),
+    name: runName,
+    cabinetIds,
+    gridCells,
+    colGapMm: 0,
+    colGapsMm,
+    rowGapsMm,
+    defaultRowGapMm: 0,
+    columnAlign: "left",
+    depthAlign: "back",
+    shape: "straight",
+    drawingStyle: "cad",
+    expandQuantities: true,
+    preserveEmptyCells: false,
+    labelsByCabinetId,
+    drawingNotes: `Generated from AI Drawing Import — ${wallLabel} (${placed.length} cabinets, drawing order).`,
+  };
 }
 
 /**
- * Builds or updates a CabinetRun so generated cabinets appear directly inside AssemblyStudioTab
- * with correct wall assignment, left-to-right order, upper/lower rows, and horizontal/vertical gaps.
+ * Builds one assembly run per wall/run (first-seen wall order), so every
+ * wall and the island appear in Assembly Studio exactly as drawn.
+ * Re-running reuses existing runs matched by name instead of duplicating.
+ */
+export function buildAssemblyRunsFromDrawing(
+  items: DrawingExtractedCabinet[],
+  cabinets: Cabinet[],
+  project: ProjectInfo,
+  runName?: string,
+): CabinetRun[] {
+  const cabById = new Map(cabinets.map((c) => [c.id, c]));
+  const eligible = items.filter(
+    (item) => item.generatedCabinetId && cabById.has(item.generatedCabinetId),
+  );
+  if (eligible.length === 0) {
+    throw new Error("Generate at least one cabinet before creating an assembly.");
+  }
+
+  // Group by wallLabel preserving first-seen order (drawing order).
+  const walls: Array<{ label: string; items: DrawingExtractedCabinet[] }> = [];
+  for (const item of eligible) {
+    const label = item.wallLabel.trim() || "Wall A";
+    const wall = walls.find((w) => w.label.toLowerCase() === label.toLowerCase());
+    if (wall) wall.items.push(item);
+    else walls.push({ label, items: [item] });
+  }
+
+  const existingRuns = project.cabinetRuns ?? [];
+  const legacyRun = project.drawingImport?.lastAssemblyRunId
+    ? existingRuns.find((r) => r.id === project.drawingImport!.lastAssemblyRunId)
+    : undefined;
+
+  return walls.map((wall, idx) => {
+    const name =
+      walls.length === 1 && runName?.trim()
+        ? runName.trim()
+        : runName?.trim()
+          ? `${runName.trim()} — ${wall.label}`
+          : wall.label;
+    const existing =
+      existingRuns.find((r) => r.name.trim().toLowerCase() === name.toLowerCase()) ??
+      // First transition from the old single combined run: reuse its id for
+      // the first wall so Assembly Studio selection/settings carry over.
+      (idx === 0 &&
+      legacyRun &&
+      !existingRuns.some((r) => walls.some((w) => r.name.trim().toLowerCase() === w.label.toLowerCase()))
+        ? legacyRun
+        : undefined);
+    return buildWallRun(wall.label, wall.items, cabById, existing, name);
+  });
+}
+
+/**
+ * Backwards-compatible single-run builder: returns the first wall's run.
+ * Prefer buildAssemblyRunsFromDrawing so every wall/island gets its view.
  */
 export function buildAssemblyRunFromDrawing(
   items: DrawingExtractedCabinet[],
@@ -1013,111 +1532,7 @@ export function buildAssemblyRunFromDrawing(
   project: ProjectInfo,
   runName?: string,
 ): CabinetRun {
-  const cabById = new Map(cabinets.map((c) => [c.id, c]));
-  const eligible = items
-    .filter((item) => item.generatedCabinetId && cabById.has(item.generatedCabinetId))
-    .sort((a, b) => a.wallLabel.localeCompare(b.wallLabel) || a.orderIndex - b.orderIndex);
-
-  if (eligible.length === 0) {
-    throw new Error("Generate at least one cabinet before creating an assembly.");
-  }
-
-  const distinctWalls = Array.from(new Set(eligible.map((i) => i.wallLabel.trim() || "Wall A")));
-  const wallNextCol = new Map<AssemblyWallId, number>();
-  const gridCells: CabinetGridCell[] = [];
-  const cabinetIds: string[] = [];
-  const colGapsMm: Record<number, number> = {};
-  const labelsByCabinetId: Record<string, string> = {};
-
-  // Separate lower/tall (row 0) and upper (row 1) while aligning left-to-right per wall
-  const byWall = new Map<AssemblyWallId, DrawingExtractedCabinet[]>();
-  for (const item of eligible) {
-    const wId = mapWallLabelToAssemblyWall(item.wallLabel, distinctWalls);
-    const list = byWall.get(wId) ?? [];
-    list.push(item);
-    byWall.set(wId, list);
-  }
-
-  let maxLowerH = 720;
-  let minUpperElev = 1420;
-  let sawUpper = false;
-
-  for (const [wall, wallItems] of byWall.entries()) {
-    const lower = wallItems.filter((i) => !i.isUpper).sort((a, b) => a.orderIndex - b.orderIndex);
-    const upper = wallItems.filter((i) => i.isUpper).sort((a, b) => a.orderIndex - b.orderIndex);
-
-    lower.forEach((item, idx) => {
-      const cabId = item.generatedCabinetId!;
-      const cab = cabById.get(cabId)!;
-      const col = wallNextCol.get(wall) ?? idx;
-      wallNextCol.set(wall, Math.max(col + 1, idx + 1));
-      if (item.cabinetType !== "tall" && item.cabinetType !== "fridgeHousing") {
-        maxLowerH = Math.max(maxLowerH, cab.height);
-      }
-      if (idx > 0 && item.gapBeforeMm && item.gapBeforeMm > 0) {
-        colGapsMm[col - 1] = item.gapBeforeMm;
-      }
-      gridCells.push({
-        cabinetId: cabId,
-        row: 0,
-        col,
-        rowSpan: item.cabinetType === "tall" || item.cabinetType === "fridgeHousing" ? 2 : 1,
-        wall,
-      });
-      cabinetIds.push(cabId);
-      labelsByCabinetId[cabId] = item.drawingId;
-    });
-
-    upper.forEach((item, idx) => {
-      const cabId = item.generatedCabinetId!;
-      sawUpper = true;
-      if (item.elevationMm != null && item.elevationMm > 0) {
-        minUpperElev = Math.min(minUpperElev, item.elevationMm);
-      }
-      // Align upper unit above matching lower column when available
-      const col = Math.min(idx, Math.max(0, (wallNextCol.get(wall) ?? idx + 1) - 1));
-      gridCells.push({
-        cabinetId: cabId,
-        row: 1,
-        col,
-        wall,
-      });
-      if (!cabinetIds.includes(cabId)) cabinetIds.push(cabId);
-      labelsByCabinetId[cabId] = item.drawingId;
-    });
-  }
-
-  const backsplashGap = sawUpper ? Math.max(0, Math.round(minUpperElev - maxLowerH)) : 0;
-  const shape =
-    byWall.size >= 3
-      ? "u-shape"
-      : byWall.has("left")
-        ? "l-left"
-        : byWall.has("right")
-          ? "l-right"
-          : "straight";
-
-  const existingId = project.drawingImport?.lastAssemblyRunId;
-  const existingRun = existingId
-    ? (project.cabinetRuns ?? []).find((r) => r.id === existingId)
-    : undefined;
-
-  return {
-    ...(existingRun ?? {}),
-    id: existingRun?.id ?? uid(),
-    name: runName?.trim() || existingRun?.name || "AI Drawing Kitchen Assembly",
-    cabinetIds,
-    gridCells,
-    colGapMm: 0,
-    colGapsMm,
-    rowGapsMm: sawUpper ? { 1: backsplashGap } : {},
-    columnAlign: "left",
-    depthAlign: "back",
-    shape,
-    drawingStyle: "cad",
-    labelsByCabinetId,
-    drawingNotes: `Generated from AI Drawing Import (${eligible.length} cabinets).`,
-  };
+  return buildAssemblyRunsFromDrawing(items, cabinets, project, runName)[0];
 }
 
 /* ================= 8. IndexedDB Persistence Helpers ================= */

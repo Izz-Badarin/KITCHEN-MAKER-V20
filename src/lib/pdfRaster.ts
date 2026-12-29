@@ -1,7 +1,52 @@
 import * as pdfjsLib from "pdfjs-dist";
-import pdfjsWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+// Inline the pdf.js worker CODE as text and start it from a blob: URL.
+// The previous `?url` import became a huge data: URI in the single-file
+// build, and the app CSP (script-src 'self' 'unsafe-inline' blob:) blocks
+// data: scripts — so the worker AND pdf.js's fake-worker fallback both
+// failed in the packaged app ("Setting up fake worker failed") and every
+// PDF import died. blob: workers are allowed by the CSP.
+import pdfjsWorkerCode from "pdfjs-dist/build/pdf.worker.min.mjs?raw";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorkerUrl;
+let pdfWorkerReady = false;
+
+function ensurePdfWorker(): void {
+  if (pdfWorkerReady) return;
+  const blobUrl = URL.createObjectURL(
+    new Blob([pdfjsWorkerCode], { type: "text/javascript" }),
+  );
+  try {
+    pdfjsLib.GlobalWorkerOptions.workerPort = new Worker(blobUrl, {
+      type: "module",
+    });
+  } catch {
+    // Older engines without module workers: let pdf.js spawn it itself.
+    pdfjsLib.GlobalWorkerOptions.workerSrc = blobUrl;
+  }
+  pdfWorkerReady = true;
+}
+
+/** Short, simple-English reason — never dump data URIs / stack noise. */
+export function friendlyImportError(err: unknown, fileName: string): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  const clean = raw
+    .replace(/data:[^\s"']+/g, "(inline data)")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 220);
+  if (/password/i.test(raw)) {
+    return `${fileName}: this PDF is password protected. Remove the password, then upload again.`;
+  }
+  if (/invalid pdf|missing pdf|corrupt|damaged/i.test(raw)) {
+    return `${fileName}: this PDF file looks damaged. Export/save it again as PDF, then upload again. (${clean})`;
+  }
+  if (/worker/i.test(raw)) {
+    return `${fileName}: the PDF reader could not start. Close and reopen the app, then try again. (${clean})`;
+  }
+  if (!clean) return `${fileName}: could not read this file.`;
+  return clean.startsWith(fileName) || clean.includes(`"${fileName}"`)
+    ? clean
+    : `${fileName}: ${clean}`;
+}
 
 export interface RasterizedDrawingPage {
   pageIndex: number;
@@ -10,6 +55,9 @@ export interface RasterizedDrawingPage {
   heightPx: number;
   mimeType: string;
   dataUrl: string;
+  sourceKind: "pdf" | "image" | "dxf";
+  /** Exact texts from the PDF text layer (empty for images/scans). */
+  extractedTexts: string[];
 }
 
 const MAX_RENDER_DIM = 2200;
@@ -101,14 +149,30 @@ export async function rasterizeDrawingFile(
         heightPx: scaled.heightPx,
         mimeType: scaled.mimeType,
         dataUrl: scaled.dataUrl,
+        sourceKind: "image",
+        extractedTexts: [],
       },
     ];
   }
 
   onProgress?.(`Opening PDF ${file.name}...`, 0.1);
   const bytes = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: bytes });
-  const pdf = await loadingTask.promise;
+  ensurePdfWorker();
+  let pdf: Awaited<ReturnType<typeof pdfjsLib.getDocument>["promise"]>;
+  try {
+    pdf = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+  } catch (firstErr) {
+    // One retry with a fresh worker (a previous failed import can leave
+    // pdf.js's worker in a bad state). Then report a clear reason.
+    try {
+      pdfWorkerReady = false;
+      pdfjsLib.GlobalWorkerOptions.workerPort = null;
+      ensurePdfWorker();
+      pdf = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+    } catch {
+      throw new Error(friendlyImportError(firstErr, file.name));
+    }
+  }
   const count = Math.min(pdf.numPages, MAX_PDF_PAGES);
   const pages: RasterizedDrawingPage[] = [];
 
@@ -116,8 +180,11 @@ export async function rasterizeDrawingFile(
     onProgress?.(`Rendering page ${p} of ${count}...`, p / (count + 1));
     const page = await pdf.getPage(p);
     const baseViewport = page.getViewport({ scale: 1 });
+    // Cap the long side at MAX_RENDER_DIM even for huge CAD sheets: the old
+    // scale floor of 1.2 rendered ~2900px-wide pages, and PNG-encoding +
+    // storing them took tens of seconds (looked like "import not working").
     const targetScale = Math.min(2.6, MAX_RENDER_DIM / Math.max(baseViewport.width, baseViewport.height, 1));
-    const viewport = page.getViewport({ scale: Math.max(1.2, targetScale) });
+    const viewport = page.getViewport({ scale: targetScale });
 
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(viewport.width));
@@ -130,19 +197,48 @@ export async function rasterizeDrawingFile(
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-    const dataUrl = canvas.toDataURL("image/png");
+    // JPEG on white: far smaller/faster to encode, store and display than
+    // PNG for a full drawing sheet, still sharp at 2200px for AI reading.
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.92);
+
+    // Exact printed texts from the PDF text layer (dimensions, Hebrew labels).
+    // Scanned PDFs have none — then the AI/Damo reads the image only.
+    let extractedTexts: string[] = [];
+    try {
+      const textContent = await page.getTextContent();
+      const seen = new Set<string>();
+      for (const item of textContent.items) {
+        const str = "str" in item ? String(item.str).trim() : "";
+        if (str && !seen.has(str)) {
+          seen.add(str);
+          extractedTexts.push(str);
+        }
+        if (extractedTexts.length >= 300) break;
+      }
+    } catch {
+      extractedTexts = [];
+    }
     pages.push({
       pageIndex: p - 1,
       pageCount: pdf.numPages,
       widthPx: canvas.width,
       heightPx: canvas.height,
-      mimeType: "image/png",
+      mimeType: "image/jpeg",
       dataUrl,
+      sourceKind: "pdf",
+      extractedTexts,
     });
     page.cleanup();
   }
 
   onProgress?.(`Rendered ${count} page${count === 1 ? "" : "s"}.`, 1);
+  try {
+    // cleanup() only — destroying the loading task would kill the shared
+    // worker port and break the next PDF import.
+    await pdf.cleanup();
+  } catch {
+    /* cleanup is best-effort */
+  }
   return pages;
 }
 

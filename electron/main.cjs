@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, net, screen, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, net, safeStorage, screen, shell } = require("electron");
 const crypto = require("crypto");
 const fs = require("fs");
 const https = require("https");
@@ -1414,6 +1414,557 @@ function parseSha256ForFile(text, fileName) {
   return null;
 }
 
+/* AI Drawing Import (Gemini) — desktop IPC                            */
+/*                                                                     */
+/* The installed app loads dist/index.html via file://, so the        */
+/* renderer's relative /api/v1/drawing/analyze fetch can never work.  */
+/* These handlers do the same Gemini Interactions call the server     */
+/* route does (server/routes/drawingImport.ts), from the main         */
+/* process, with the user's own API key encrypted via safeStorage     */
+/* (DPAPI on Windows). The key never reaches the renderer, project    */
+/* files, logs, or error messages. Only generativelanguage.googleapis */
+/* .com is ever contacted (hard-coded host).                           */
+/* ------------------------------------------------------------------ */
+
+const AI_DEFAULT_MODEL = "gemini-flash-latest";
+const AI_MODEL_RE = /^[A-Za-z0-9._-]{3,80}$/;
+const AI_HOST = "generativelanguage.googleapis.com";
+const AI_MAX_IMAGE_CHARS = 22_000_000; // ~16.5 MB binary, same cap as server route
+const AI_MAX_TEXT_CHARS = 60_000;
+const AI_MAX_SCHEMA_CHARS = 200_000;
+const AI_ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+// Sliding-window cap on analyze calls from the renderer (audit item 30).
+// Generous enough for multi-page drawing imports, low enough to stop a
+// runaway/compromised renderer burning the user's Gemini quota.
+const AI_ANALYZE_MAX_PER_MINUTE = 20;
+const aiAnalyzeTimestamps = [];
+
+function checkAiAnalyzeRateLimit() {
+  const now = Date.now();
+  while (aiAnalyzeTimestamps.length && now - aiAnalyzeTimestamps[0] >= 60_000) {
+    aiAnalyzeTimestamps.shift();
+  }
+  if (aiAnalyzeTimestamps.length >= AI_ANALYZE_MAX_PER_MINUTE) {
+    const retryAfterSec = Math.max(1, Math.ceil((60_000 - (now - aiAnalyzeTimestamps[0])) / 1000));
+    return {
+      ok: false,
+      error: `Too many AI analyses in the last minute (limit ${AI_ANALYZE_MAX_PER_MINUTE}). Wait ${retryAfterSec}s and try again.`,
+    };
+  }
+  aiAnalyzeTimestamps.push(now);
+  return { ok: true };
+}
+
+function getAiConfigPath() {
+  return path.join(app.getPath("userData"), "ai-drawing-config.json");
+}
+
+function sanitizeAiModel(value, fallback = AI_DEFAULT_MODEL) {
+  const model = typeof value === "string" ? value.trim() : "";
+  return AI_MODEL_RE.test(model) ? model : fallback;
+}
+
+function readAiConfig() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(getAiConfigPath(), "utf8"));
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      keyEnc: typeof parsed.keyEnc === "string" ? parsed.keyEnc : "",
+      plain: parsed.plain === true,
+      model: sanitizeAiModel(parsed.model),
+    };
+  } catch {
+    return null;
+  }
+}
+
+let legacyPlainKeyMigrationAttempted = false;
+
+/**
+ * Best-effort migration of a legacy base64-obfuscated key (audit item 32):
+ * once OS encryption is available, re-store it encrypted and drop the
+ * obfuscated copy. Failure leaves the legacy key readable, as before.
+ */
+function migrateLegacyPlainAiKey(config, apiKey) {
+  if (legacyPlainKeyMigrationAttempted) return;
+  legacyPlainKeyMigrationAttempted = true;
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return;
+    const keyEnc = safeStorage.encryptString(apiKey).toString("base64");
+    fs.mkdirSync(app.getPath("userData"), { recursive: true });
+    fs.writeFileSync(
+      getAiConfigPath(),
+      JSON.stringify(
+        { keyEnc, plain: false, model: config.model, savedAt: new Date().toISOString() },
+        null,
+        2,
+      ),
+      { encoding: "utf8", mode: 0o600 },
+    );
+    logDesktop("info", "AI drawing key migrated from legacy obfuscated storage to OS encryption.");
+  } catch {
+    logDesktop("warn", "AI drawing key migration to OS encryption failed; legacy key kept.");
+  }
+}
+
+function decryptAiKey(config) {
+  if (!config || !config.keyEnc) return null;
+  try {
+    const buf = Buffer.from(config.keyEnc, "base64");
+    if (config.plain) {
+      // Legacy base64-obfuscated key saved by an older build: keep reading
+      // it so existing users are not broken, migrate when possible, but
+      // never write a new key this way (see cnc:ai:set-key).
+      const key = buf.toString("utf8").trim();
+      if (key) migrateLegacyPlainAiKey(config, key);
+      return key || null;
+    }
+    if (!safeStorage.isEncryptionAvailable()) return null;
+    const key = safeStorage.decryptString(buf).trim();
+    return key || null;
+  } catch {
+    return null;
+  }
+}
+
+function aiStatus() {
+  const config = readAiConfig();
+  const configured = Boolean(decryptAiKey(config));
+  // Re-read after decrypt: a legacy key may have just been migrated.
+  const current = configured ? readAiConfig() : config;
+  return {
+    ok: true,
+    configured,
+    model: config ? config.model : AI_DEFAULT_MODEL,
+    storage: !configured ? "none" : current && current.plain ? "legacy-obfuscated" : "encrypted",
+    encryptionAvailable: safeStorage.isEncryptionAvailable(),
+  };
+}
+
+/** Remove any accidental echo of the API key from a message before returning/logging it. */
+function scrubAiSecret(text, apiKey) {
+  let out = String(text || "");
+  if (apiKey && out.includes(apiKey)) out = out.split(apiKey).join("[hidden]");
+  return out;
+}
+
+function aiHttpErrorMessage(status, body, model, apiKey) {
+  const detail = scrubAiSecret(
+    (body && body.error && typeof body.error.message === "string" && body.error.message) || "",
+    apiKey,
+  ).slice(0, 240);
+  if (status === 400 && /API_KEY_INVALID|invalid api key/i.test(detail)) {
+    return "API key not accepted. Check the key in AI Connection and try again.";
+  }
+  if (status === 401 || status === 403) {
+    return "API key not accepted (permission denied). Check the key in AI Connection and try again.";
+  }
+  if (status === 404) {
+    return `AI model "${model}" was not found for this key. Try another model name in AI Connection.`;
+  }
+  if (status === 429) {
+    return "AI quota or rate limit reached. Wait a moment, then try again.";
+  }
+  if (status >= 500) {
+    return "The AI service is temporarily unavailable. Please try again in a moment.";
+  }
+  if (status === 400) {
+    return detail ? `AI request rejected: ${detail}` : "AI request rejected. Check the drawing and try again.";
+  }
+  return detail || `AI request failed (HTTP ${status}).`;
+}
+
+function aiNetworkErrorMessage(err) {
+  const code = err && typeof err.code === "string" ? err.code : "";
+  if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH/.test(code) || /timed out/i.test(String(err && err.message))) {
+    return "Cannot reach the AI service. Check the internet connection and try again.";
+  }
+  return "Cannot reach the AI service. Check the internet connection and try again.";
+}
+
+/**
+ * Minimal JSON-over-HTTPS call to the hard-coded Gemini host.
+ * Resolves { status, json } for any HTTP status; rejects only on
+ * network/timeout/oversize errors.
+ */
+function aiHttpsJson({ method, urlPath, apiKey, bodyObj, timeoutMs, maxBytes }) {
+  return new Promise((resolve, reject) => {
+    const body = bodyObj ? Buffer.from(JSON.stringify(bodyObj), "utf8") : null;
+    let settled = false;
+    let req = null;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      fn(val);
+    };
+    const deadlineTimer = setTimeout(() => {
+      const err = new Error("Timed out connecting to the AI service.");
+      err.code = "ETIMEDOUT";
+      if (req) {
+        try { req.destroy(err); } catch {}
+      }
+      finish(reject, err);
+    }, timeoutMs);
+
+    req = https.request(
+      {
+        host: AI_HOST,
+        path: urlPath,
+        method,
+        timeout: timeoutMs,
+        headers: {
+          "x-goog-api-key": apiKey,
+          Accept: "application/json",
+          "User-Agent": `CNC-Cabinet-Designer-Pro/${app.getVersion()}`,
+          ...(body
+            ? { "Content-Type": "application/json", "Content-Length": body.length }
+            : {}),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        let received = 0;
+        res.on("data", (chunk) => {
+          received += chunk.length;
+          if (received > maxBytes) {
+            const err = new Error("AI response exceeded maximum allowed size.");
+            try { req.destroy(err); } catch {}
+            finish(reject, err);
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let json = null;
+          try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+          finish(resolve, { status: res.statusCode || 0, json });
+        });
+        res.on("error", (err) => finish(reject, err));
+      },
+    );
+    req.on("timeout", () => {
+      const err = new Error("Timed out connecting to the AI service.");
+      err.code = "ETIMEDOUT";
+      try { req.destroy(err); } catch {}
+      finish(reject, err);
+    });
+    req.on("error", (err) => finish(reject, err));
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function extractAiOutputText(json) {
+  if (!json || typeof json !== "object") return "";
+  if (typeof json.output_text === "string" && json.output_text.trim()) return json.output_text.trim();
+  if (typeof json.outputText === "string" && json.outputText.trim()) return json.outputText.trim();
+  // Defensive walk for steps/output/content/candidates part shapes.
+  const texts = [];
+  const walk = (node, depth) => {
+    if (!node || depth > 8 || texts.length > 40) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    if (typeof node !== "object") return;
+    for (const [key, value] of Object.entries(node)) {
+      if ((key === "text" || key === "output_text" || key === "outputText") && typeof value === "string" && value.trim()) {
+        texts.push(value.trim());
+      } else if (value && typeof value === "object") {
+        walk(value, depth + 1);
+      }
+    }
+  };
+  walk(json.steps || json.output || json.candidates || json.content || null, 0);
+  return texts.join("\n").trim();
+}
+
+function parseAiJsonText(rawText) {
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(rawText);
+    if (fenced) return JSON.parse(fenced[1].trim());
+    throw new Error("Could not parse structured JSON from drawing analysis.");
+  }
+}
+
+/**
+ * Native confirmation for key replace/clear (audit item 30), so renderer
+ * code alone cannot silently swap or delete the saved key. Fails closed
+ * when there is no window to ask in. Never shows the key itself.
+ */
+async function confirmAiKeyChange({ title, message, detail, confirmLabel }) {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  try {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      title,
+      message,
+      detail,
+      buttons: [confirmLabel, "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    return response === 0;
+  } catch {
+    return false;
+  }
+}
+
+function registerAiIpcHandlers() {
+  ipcMain.handle("cnc:ai:status", async (event) => {
+    return aiStatus();
+  });
+
+  ipcMain.handle("cnc:ai:set-key", async (event, payload) => {
+    const apiKey = payload && typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+    if (!apiKey || apiKey.length < 8 || apiKey.length > 1024 || /\s/.test(apiKey)) {
+      return { ok: false, configured: aiStatus().configured, error: "Paste a valid API key (no spaces)." };
+    }
+    let model = AI_DEFAULT_MODEL;
+    if (payload && typeof payload.model === "string" && payload.model.trim()) {
+      if (!AI_MODEL_RE.test(payload.model.trim())) {
+        return { ok: false, configured: aiStatus().configured, error: "Model name looks invalid. Use letters, numbers, dots, dashes or underscores." };
+      }
+      model = payload.model.trim();
+    } else {
+      model = aiStatus().model;
+    }
+
+    // Replacing an existing key needs a native confirmation; first save does not.
+    const existingConfig = readAiConfig();
+    const hasExistingKey = Boolean(existingConfig && existingConfig.keyEnc);
+    if (hasExistingKey) {
+      const confirmed = await confirmAiKeyChange({
+        title: "Replace AI API Key?",
+        message: "Replace the saved Gemini API key?",
+        detail: "The current key will be overwritten with the new one. This cannot be undone.",
+        confirmLabel: "Replace Key",
+      });
+      if (!confirmed) {
+        return { ok: false, configured: aiStatus().configured, error: "Replacing the AI key was cancelled. The saved key was kept." };
+      }
+    }
+
+    // Fail closed (audit item 32): never store a new key base64-obfuscated.
+    // Any previously saved key is left untouched.
+    if (!safeStorage.isEncryptionAvailable()) {
+      logDesktop("warn", "AI key save refused: OS secure storage unavailable.");
+      return {
+        ok: false,
+        configured: aiStatus().configured,
+        error: "Windows secure storage is unavailable on this PC, so the API key was not saved. Use Send to Damo, or try again after signing in to Windows.",
+      };
+    }
+    let keyEnc = "";
+    try {
+      keyEnc = safeStorage.encryptString(apiKey).toString("base64");
+    } catch {
+      logDesktop("warn", "AI key save refused: OS encryption failed.");
+      return {
+        ok: false,
+        configured: aiStatus().configured,
+        error: "Windows secure storage failed, so the API key was not saved. Use Send to Damo, or try again.",
+      };
+    }
+
+    try {
+      fs.mkdirSync(app.getPath("userData"), { recursive: true });
+      fs.writeFileSync(
+        getAiConfigPath(),
+        JSON.stringify({ keyEnc, plain: false, model, savedAt: new Date().toISOString() }, null, 2),
+        { encoding: "utf8", mode: 0o600 },
+      );
+    } catch (err) {
+      logDesktop("warn", `AI key save failed: ${err instanceof Error ? err.message : String(err)}`);
+      return { ok: false, configured: aiStatus().configured, error: "Could not save the API key on this PC." };
+    }
+    logDesktop("info", `AI drawing key saved (model ${model}, encrypted yes).`);
+    return { ok: true, configured: true, model };
+  });
+
+  ipcMain.handle("cnc:ai:clear-key", async (event) => {
+    const confirmed = await confirmAiKeyChange({
+      title: "Remove AI API Key?",
+      message: "Remove the saved Gemini API key from this app?",
+      detail: "AI Drawing Import inside the app will stop working until you paste a key again. Send to Damo still works without a key.",
+      confirmLabel: "Remove Key",
+    });
+    if (!confirmed) {
+      return { ok: false, configured: aiStatus().configured, error: "Removing the AI key was cancelled. The saved key was kept." };
+    }
+    try {
+      fs.rmSync(getAiConfigPath(), { force: true });
+    } catch {
+      // already gone / unreadable — report cleared either way below if file is absent
+    }
+    logDesktop("info", "AI drawing key cleared.");
+    return { ok: true, configured: false };
+  });
+
+  ipcMain.handle("cnc:ai:test", async (event) => {
+    const config = readAiConfig();
+    const apiKey = decryptAiKey(config);
+    const model = config ? config.model : AI_DEFAULT_MODEL;
+    if (!apiKey) return { ok: false, error: "No AI key saved yet.", model };
+    try {
+      const { status, json } = await aiHttpsJson({
+        method: "GET",
+        urlPath: `/v1beta/models/${encodeURIComponent(model)}`,
+        apiKey,
+        timeoutMs: 15_000,
+        maxBytes: 1024 * 1024,
+      });
+      if (status >= 200 && status < 300) {
+        logDesktop("info", `AI drawing connection test ok (model ${model}).`);
+        return { ok: true, model };
+      }
+      logDesktop("warn", `AI drawing connection test failed (HTTP ${status}, model ${model}).`);
+      return { ok: false, error: aiHttpErrorMessage(status, json, model, apiKey), model };
+    } catch (err) {
+      logDesktop("warn", `AI drawing connection test network error (model ${model}).`);
+      return { ok: false, error: aiNetworkErrorMessage(err), model };
+    }
+  });
+
+  ipcMain.handle("cnc:ai:analyze", async (event, payload) => {
+    const config = readAiConfig();
+    const apiKey = decryptAiKey(config);
+    if (!apiKey) {
+      return { ok: false, error: "No AI key saved yet. Open AI Connection and paste your Gemini API key, or use Send to Damo." };
+    }
+    const body = payload && typeof payload === "object" ? payload : {};
+
+    let model = config ? config.model : AI_DEFAULT_MODEL;
+    if (typeof body.model === "string" && body.model.trim()) {
+      if (!AI_MODEL_RE.test(body.model.trim())) {
+        return { ok: false, error: "Model name looks invalid. Use letters, numbers, dots, dashes or underscores." };
+      }
+      model = body.model.trim();
+    }
+
+    const imageDataUrl = typeof body.imageDataUrl === "string" ? body.imageDataUrl.trim() : "";
+    if (!imageDataUrl) return { ok: false, error: "Missing drawing image." };
+    if (imageDataUrl.length > AI_MAX_IMAGE_CHARS) {
+      return { ok: false, error: "Drawing image is too large (max ~16 MB per page)." };
+    }
+    const imageMatch = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/.exec(imageDataUrl);
+    let mimeType = "";
+    let base64 = "";
+    if (imageMatch) {
+      mimeType = imageMatch[1];
+      base64 = imageMatch[2].replace(/\s+/g, "");
+    } else if (
+      typeof body.mimeType === "string" &&
+      AI_ALLOWED_IMAGE_MIMES.has(body.mimeType) &&
+      /^[A-Za-z0-9+/=\s]+$/.test(imageDataUrl)
+    ) {
+      mimeType = body.mimeType;
+      base64 = imageDataUrl.replace(/\s+/g, "");
+    } else {
+      return { ok: false, error: "Unsupported image format. Upload PDF, DXF, PNG, JPG, or WebP." };
+    }
+
+    const promptText = typeof body.promptText === "string" ? body.promptText : "";
+    const systemInstruction = typeof body.systemInstruction === "string" ? body.systemInstruction : "";
+    if (!promptText || promptText.length > AI_MAX_TEXT_CHARS) {
+      return { ok: false, error: "Drawing analysis prompt is missing or too large." };
+    }
+    if (!systemInstruction || systemInstruction.length > AI_MAX_TEXT_CHARS) {
+      return { ok: false, error: "Drawing analysis instructions are missing or too large." };
+    }
+    const responseSchema = body.responseSchema;
+    if (!responseSchema || typeof responseSchema !== "object" || Array.isArray(responseSchema)) {
+      return { ok: false, error: "Drawing analysis schema is missing." };
+    }
+    try {
+      if (JSON.stringify(responseSchema).length > AI_MAX_SCHEMA_CHARS) {
+        return { ok: false, error: "Drawing analysis schema is too large." };
+      }
+    } catch {
+      return { ok: false, error: "Drawing analysis schema is invalid." };
+    }
+
+    const rateLimit = checkAiAnalyzeRateLimit();
+    if (!rateLimit.ok) {
+      logDesktop("warn", "AI drawing analysis rate-limited.");
+      return { ok: false, status: 429, error: rateLimit.error };
+    }
+
+    const requestBody = {
+      model,
+      system_instruction: systemInstruction,
+      store: false,
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: responseSchema,
+      },
+      input: [
+        { type: "image", mime_type: mimeType, data: base64 },
+        { type: "text", text: promptText },
+      ],
+    };
+
+    let lastFailure = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const { status, json } = await aiHttpsJson({
+          method: "POST",
+          urlPath: "/v1beta/interactions",
+          apiKey,
+          bodyObj: requestBody,
+          timeoutMs: 120_000,
+          maxBytes: 8 * 1024 * 1024,
+        });
+        if (status >= 200 && status < 300) {
+          const rawText = extractAiOutputText(json);
+          if (!rawText) {
+            return { ok: false, status: 502, error: "The analysis returned an empty response. Please retry." };
+          }
+          let parsed;
+          try {
+            parsed = parseAiJsonText(rawText);
+          } catch {
+            return { ok: false, status: 502, error: "Could not read the AI result as structured data. Please retry." };
+          }
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return { ok: false, status: 502, error: "Invalid drawing analysis result received. Please retry." };
+          }
+          logDesktop("info", `AI drawing analysis ok (model ${model}).`);
+          return {
+            ok: true,
+            model,
+            viewKind: typeof parsed.viewKind === "string" ? parsed.viewKind : "unknown",
+            wallLabel: typeof parsed.wallLabel === "string" ? parsed.wallLabel : "Wall A",
+            detectedUnit: typeof parsed.detectedUnit === "string" ? parsed.detectedUnit : "unknown",
+            pageSummary: typeof parsed.pageSummary === "string" ? parsed.pageSummary : "",
+            cabinets: Array.isArray(parsed.cabinets) ? parsed.cabinets : [],
+            dimensionChains: Array.isArray(parsed.dimensionChains) ? parsed.dimensionChains : [],
+          };
+        }
+        lastFailure = {
+          ok: false,
+          status,
+          error: aiHttpErrorMessage(status, json, model, apiKey),
+          retryable: status === 429 || status >= 500,
+        };
+      } catch (err) {
+        lastFailure = { ok: false, error: aiNetworkErrorMessage(err), retryable: true };
+      }
+      if (!lastFailure.retryable || attempt === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+    logDesktop("warn", `AI drawing analysis failed (model ${model}${lastFailure && lastFailure.status ? `, HTTP ${lastFailure.status}` : ""}).`);
+    const { retryable, ...failure } = lastFailure || { ok: false, error: "Drawing analysis failed." };
+    return failure;
+  });
+}
+
 function registerUpdateIpcHandlers() {
   ipcMain.handle("cnc:open-external-safe", async (_event, url) => {
     if (!isAllowedHost(url, ALLOWED_EXTERNAL_HOSTS) && !isAllowedHost(url, ALLOWED_DOWNLOAD_HOSTS)) {
@@ -2567,6 +3118,7 @@ if (!gotLock) {
     app.setAppUserModelId("com.cncworkbench.cabinetdesigner");
     pendingPostUpdateStatus = handlePendingUpdateMarker();
     restoreReadyUpdateState();
+    registerAiIpcHandlers();
     registerUpdateIpcHandlers();
     buildAppMenu();
     createMainWindow();

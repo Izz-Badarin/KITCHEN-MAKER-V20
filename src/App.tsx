@@ -4345,6 +4345,7 @@ export default function App() {
               project={project}
               setProject={setProjectState}
               settings={settings}
+              onSetSettings={setSettingsFromUi}
               onEditCabinet={(id) => {
                 setSelectedId(id);
                 setSelectedZone(null);

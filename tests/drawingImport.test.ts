@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS } from "../src/lib/defaults";
 import {
+  activeDrawingMethod,
   buildAssemblyRunFromDrawing,
+  buildAssemblyRunsFromDrawing,
   convertMeasurementToMm,
+  drawingDepthConversion,
   generateCabinetFromDrawingItem,
   inferCabinetTypeFromText,
   normalizeAiAnalysisResult,
@@ -11,6 +14,9 @@ import {
   translateDrawingTextToEnglish,
   validateDimensionChains,
 } from "../src/lib/drawingImport";
+import { buildDamoPackage, parseDamoResult } from "../src/lib/damoPackage";
+import { IZZAT_METHOD_ID, QARNAWI_METHOD_ID, resolveCabinetMethod } from "../src/lib/polyboard";
+import { totalCabinetDepth } from "../src/lib/model";
 import type { Cabinet, DrawingDimensionChain, ProjectInfo } from "../src/types";
 
 // 1. Hebrew & Arabic -> English translation glossary
@@ -76,7 +82,7 @@ const page1 = normalizeAiAnalysisResult({
       unit: "cm",
       orderIndex: 0,
       drawerCount: 3,
-      drawerHeightsMm: [16, 24, 32], // converted cm->mm to 160, 240, 320
+      drawerHeightsMm: [160, 240, 320], // *Mm fields are already mm, even on a cm drawing
       confidence: 0.92,
       box: { x: 0.1, y: 0.4, w: 0.2, h: 0.4 },
     },
@@ -105,9 +111,9 @@ const page1 = normalizeAiAnalysisResult({
       unit: "cm",
       orderIndex: 0,
       isUpper: true,
-      elevationMm: 142,
+      elevationMm: 1420, // *Mm fallback is already mm, not 142cm to convert again
       shelfCount: 2,
-      shelfPositionsMm: [22, 46],
+      shelfPositionsMm: [220, 460],
       doorKind: "glass",
       confidence: 0.9,
       box: { x: 0.1, y: 0.08, w: 0.2, h: 0.24 },
@@ -123,7 +129,7 @@ const page1 = normalizeAiAnalysisResult({
       unit: "cm",
       orderIndex: 1,
       isUpper: true,
-      elevationMm: 142,
+      elevationMm: 1420, // *Mm fallback is already mm, not 142cm to convert again
       doorKind: "lift-up",
       confidence: 0.88,
       box: { x: 0.3, y: 0.08, w: 0.3, h: 0.2 },
@@ -231,7 +237,33 @@ const mergedC02 = withConflict.find((c) => c.drawingId === "C02")!;
 assert.equal(mergedC02.fieldStatus.widthMm, "conflicting");
 assert.equal(mergedC02.status, "needs-review");
 
-// 6. Parametric cabinet generation & duplicate prevention
+// 6. CAD overall depth -> carcass depth (front deducted only with a front)
+// CAD 600 overall with drawer fronts: 600 - 19 MDF - 5 back = 576 carcass.
+assert.deepEqual(
+  drawingDepthConversion({ depthMm: 600, doorKind: "none", drawerCount: 3 }, DEFAULT_SETTINGS),
+  { overallDepthMm: 600, carcassDepthMm: 576, frontThicknessMm: 19, backThicknessMm: 5, hasFront: true },
+);
+// CAD 350 overall lift-up flap: 350 - 19 - 5 = 326 carcass.
+assert.equal(
+  drawingDepthConversion({ depthMm: 350, doorKind: "lift-up", drawerCount: 0 }, DEFAULT_SETTINGS)?.carcassDepthMm,
+  326,
+);
+// Open shelf / appliance opening with no front: deduct only the 5mm back.
+assert.deepEqual(
+  drawingDepthConversion({ depthMm: 350, doorKind: "none", drawerCount: 0 }, DEFAULT_SETTINGS),
+  { overallDepthMm: 350, carcassDepthMm: 345, frontThicknessMm: 0, backThicknessMm: 5, hasFront: false },
+);
+// Glass front uses glassThk from Settings, not a hard-coded 19mm.
+assert.equal(
+  drawingDepthConversion(
+    { depthMm: 350, doorKind: "glass", drawerCount: 0 },
+    { ...DEFAULT_SETTINGS, glassThk: 22, backThk: 6 },
+  )?.carcassDepthMm,
+  322,
+);
+assert.equal(drawingDepthConversion({ depthMm: null, doorKind: "single", drawerCount: 0 }), null);
+
+// 7. Parametric cabinet generation & duplicate prevention
 const generatedCabs: Cabinet[] = [];
 const updatedItems = reconciled.map((item) => {
   const { cabinet, replacedId } = generateCabinetFromDrawingItem(item, "imp-test", DEFAULT_SETTINGS, generatedCabs);
@@ -244,7 +276,9 @@ assert.equal(generatedCabs.length, 4);
 const c01Cab = generatedCabs.find((c) => c.name.startsWith("C01"))!;
 assert.equal(c01Cab.width, 600);
 assert.equal(c01Cab.height, 720);
-assert.equal(c01Cab.depth, 560);
+// CAD overall 560 with drawer fronts -> 560 - 19 - 5 = 536 carcass.
+assert.equal(c01Cab.depth, 536);
+assert.match(c01Cab.drawingRef?.translatedNotes ?? "", /CAD overall depth 560mm → carcass 536mm/);
 assert.equal(c01Cab.rows[0].columns[0].drawers.length, 3);
 assert.deepEqual(
   c01Cab.rows[0].columns[0].drawers.map((d) => d.frontHeight),
@@ -252,6 +286,8 @@ assert.deepEqual(
 );
 
 const w01Cab = generatedCabs.find((c) => c.name.startsWith("W01"))!;
+// CAD overall 350 with glass front -> 350 - 19 - 5 = 326 carcass.
+assert.equal(w01Cab.depth, 326);
 assert.equal(w01Cab.rows[0].columns[0].shelves, 2);
 assert.equal(w01Cab.rows[0].columns[0].shelfMode, "manual");
 assert.deepEqual(w01Cab.rows[0].columns[0].shelfPositions, [220, 460]);
@@ -259,6 +295,7 @@ assert.equal(w01Cab.rows[0].columns[0].door?.material, "glass");
 assert.equal(w01Cab.rows[0].columns[0].door?.blackFrameGlass?.enabled, true);
 
 const w02Cab = generatedCabs.find((c) => c.name.startsWith("W02"))!;
+assert.equal(w02Cab.depth, 326);
 assert.match(w02Cab.drawingRef?.translatedNotes ?? "", /Lift-up door/);
 
 // Regenerating updates in-place (NO duplicate!)
@@ -293,5 +330,342 @@ assert.ok(persisted);
 assert.equal(persisted.importId, "imp-test");
 assert.equal(persisted.cabinets.length, 4);
 assert.equal(sanitizeDrawingImportState(null), undefined);
+
+// 9. Send to Damo package + result round-trip
+const damoPkg = buildDamoPackage({
+  importState: proj.drawingImport!,
+  projectName: "Test Kitchen",
+  settings: DEFAULT_SETTINGS,
+  pageImages: {},
+});
+assert.equal(damoPkg.kind, "cnc-damo-drawing-package");
+assert.ok(damoPkg.instructions.some((line) => /OVERALL DEPTH/.test(line)));
+assert.equal(damoPkg.resultTemplate.kind, "cnc-damo-drawing-result");
+assert.equal(damoPkg.settings.mdfThk, 19);
+
+const damoResult = parseDamoResult(
+  JSON.stringify({
+    kind: "cnc-damo-drawing-result",
+    version: 1,
+    importId: "imp-test",
+    pages: [
+      {
+        pageId: "pg-1",
+        viewKind: "elevation",
+        wallLabel: "Island",
+        detectedUnit: "cm",
+        pageSummary: "Island with drawers",
+        cabinets: [
+          {
+            drawingId: "I01",
+            name: "Island Drawer Cabinet",
+            cabinetType: "base",
+            width: 90,
+            height: 72,
+            depth: 80,
+            unit: "cm",
+            isUpper: false,
+            drawerCount: 3,
+            shelfCount: 0,
+            dividerCount: 0,
+            doorKind: "none",
+            confidence: 0.95,
+            box: { x: 0.1, y: 0.3, w: 0.3, h: 0.4 },
+          },
+        ],
+        dimensionChains: [],
+      },
+    ],
+  }),
+);
+assert.equal(damoResult.pages[0].cabinets[0].drawingId, "I01");
+assert.equal(damoResult.pages[0].cabinets[0].depth, 80);
+// Bare cabinets array and single-page shapes are accepted too.
+assert.equal(parseDamoResult(JSON.stringify([{ drawingId: "C01" }])).pages[0].cabinets.length, 1);
+assert.equal(parseDamoResult(JSON.stringify({ cabinets: [{ drawingId: "C02" }] })).pages[0].cabinets.length, 1);
+// Sending the package back by mistake gives a clear error.
+assert.throws(() => parseDamoResult(JSON.stringify(damoPkg)), /send TO Damo/);
+
+// 10. Precise position reading: xPosition / elevation / stackLevel (cm -> mm, 0 preserved)
+const precise = normalizeAiAnalysisResult({
+  pageId: "pg-precise",
+  pageIndex: 0,
+  viewKind: "elevation",
+  defaultWallLabel: "A2 Window Wall",
+  detectedUnit: "cm",
+  rawCabinets: [
+    {
+      drawingId: "B01", name: "Base Drawers", cabinetType: "base",
+      width: 60, height: 87, depth: 60, unit: "cm", qty: 2,
+      wallLabel: "A2 Window Wall", orderIndex: 0, xPosition: 0, elevation: 0, stackLevel: 0,
+      isUpper: false, drawerCount: 3, shelfCount: 0, dividerCount: 0, doorKind: "none",
+      confidence: 0.95, box: { x: 0.1, y: 0.6, w: 0.15, h: 0.3 },
+    },
+    {
+      drawingId: "B02", name: "Sink Cabinet", cabinetType: "sinkBase",
+      width: 90, height: 87, depth: 60, unit: "cm",
+      wallLabel: "A2 Window Wall", orderIndex: 1, xPosition: 125, elevation: 0, stackLevel: 0,
+      isUpper: false, drawerCount: 0, shelfCount: 0, dividerCount: 0, doorKind: "double",
+      applianceNote: "Sink", confidence: 0.95, box: { x: 0.3, y: 0.6, w: 0.2, h: 0.3 },
+    },
+    {
+      drawingId: "F01", name: "Oak Flap", cabinetType: "wall",
+      width: 120, height: 50, depth: 35, unit: "cm",
+      wallLabel: "A2 Window Wall", orderIndex: 0, xPosition: 0, elevation: 142, stackLevel: 1,
+      isUpper: true, drawerCount: 0, shelfCount: 1, dividerCount: 0, doorKind: "lift-up",
+      confidence: 0.95, box: { x: 0.1, y: 0.3, w: 0.3, h: 0.18 },
+    },
+    {
+      drawingId: "F02", name: "FENIX Flap", cabinetType: "wall",
+      width: 120, height: 71, depth: 60, unit: "cm",
+      wallLabel: "A2 Window Wall", orderIndex: 0, xPosition: 0, elevation: 192, stackLevel: 2,
+      isUpper: true, drawerCount: 0, shelfCount: 1, dividerCount: 0, doorKind: "lift-up",
+      confidence: 0.95, box: { x: 0.1, y: 0.08, w: 0.3, h: 0.2 },
+    },
+    {
+      drawingId: "I01", name: "Island Cabinet", cabinetType: "base",
+      width: 80, height: 90, depth: 80, unit: "cm", qty: 3,
+      wallLabel: "Island", orderIndex: 0, xPosition: 5, elevation: 0, stackLevel: 0,
+      isUpper: false, drawerCount: 0, shelfCount: 1, dividerCount: 0, doorKind: "single",
+      confidence: 0.95, box: { x: 0.5, y: 0.7, w: 0.2, h: 0.25 },
+    },
+  ],
+  rawChains: [],
+});
+const [pB01, pB02, pF01, pF02] = precise.cabinets;
+assert.equal(pB01.xPositionMm, 0); // left edge of wall is a real 0, not missing
+assert.equal(pB01.elevationMm, 0);
+assert.equal(pB01.stackLevel, 0);
+assert.equal(pB02.xPositionMm, 1250);
+assert.equal(pF01.xPositionMm, 0);
+assert.equal(pF01.elevationMm, 1420);
+assert.equal(pF01.stackLevel, 1);
+assert.equal(pF02.elevationMm, 1920);
+assert.equal(pF02.stackLevel, 2);
+// Old results without position fields still import (backward compatible).
+assert.equal(page1.cabinets[0].xPositionMm, null);
+assert.equal(page1.cabinets[0].stackLevel, undefined);
+
+// 11. Method follows the ACTIVE USER (Izzat <-> Mohammad), never locked
+const izzatSettings = { ...DEFAULT_SETTINGS, activeMethodId: IZZAT_METHOD_ID };
+const mohammadSettings = { ...DEFAULT_SETTINGS, activeMethodId: QARNAWI_METHOD_ID };
+assert.equal(activeDrawingMethod(izzatSettings).id, IZZAT_METHOD_ID);
+assert.equal(activeDrawingMethod(mohammadSettings).id, QARNAWI_METHOD_ID);
+
+const { cabinet: methodCab } = generateCabinetFromDrawingItem(pB01, "imp-method", izzatSettings, []);
+assert.equal(methodCab.methodId ?? null, null); // not stamped/locked
+assert.equal(resolveCabinetMethod(methodCab, izzatSettings).id, IZZAT_METHOD_ID);
+assert.equal(resolveCabinetMethod(methodCab, mohammadSettings).id, QARNAWI_METHOD_ID); // follows user switch
+assert.match(methodCab.drawingRef?.translatedNotes ?? "", /Method: .*follows active user/);
+
+// Regenerating after a user switch clears a stale methodId pin.
+const staleCab: Cabinet = { ...methodCab, methodId: IZZAT_METHOD_ID };
+const regenMethod = generateCabinetFromDrawingItem(
+  { ...pB01, generatedCabinetId: staleCab.id },
+  "imp-method",
+  mohammadSettings,
+  [staleCab],
+);
+assert.equal(regenMethod.cabinet.id, staleCab.id);
+assert.equal(regenMethod.cabinet.methodId ?? null, null);
+assert.equal(resolveCabinetMethod(regenMethod.cabinet, mohammadSettings).id, QARNAWI_METHOD_ID);
+assert.equal(resolveCabinetMethod(regenMethod.cabinet, izzatSettings).id, IZZAT_METHOD_ID);
+
+// 12. Assembly: per-wall runs in drawing order, stack rows, x-aligned columns
+const preciseCabs: Cabinet[] = [];
+const preciseItems = precise.cabinets.map((item) => {
+  const { cabinet } = generateCabinetFromDrawingItem(item, "imp-precise", izzatSettings, preciseCabs);
+  preciseCabs.push(cabinet);
+  return { ...item, generatedCabinetId: cabinet.id, status: "generated" as const };
+});
+const preciseProj: ProjectInfo = {
+  name: "Precise Kitchen",
+  type: "Kitchen",
+  customerId: null,
+  status: "draft",
+  notes: "",
+  drawingImport: { importId: "imp-precise", pages: [], cabinets: preciseItems, dimensionChains: [] },
+};
+const runs = buildAssemblyRunsFromDrawing(preciseItems, preciseCabs, preciseProj);
+assert.equal(runs.length, 2);
+assert.equal(runs[0].name, "A2 Window Wall"); // first-seen wall order, not alphabetical
+assert.equal(runs[1].name, "Island"); // island gets its own exact view
+assert.equal(runs[0].shape, "straight");
+assert.equal(runs[1].shape, "straight");
+assert.equal(runs[0].expandQuantities, true);
+assert.equal(runs[1].expandQuantities, true);
+assert.equal(runs[1].cabinetIds.length, 1); // qty 3 expands visually, not duplicated records
+
+const cellOf = (runIdx: number, drawingId: string) => {
+  const item = preciseItems.find((i) => i.drawingId === drawingId)!;
+  return runs[runIdx].gridCells!.find((c) => c.cabinetId === item.generatedCabinetId)!;
+};
+// Two upper flap rows are rows 1 and 2 (never colliding on row 1).
+assert.equal(cellOf(0, "B01").row, 0);
+assert.equal(cellOf(0, "F01").row, 1);
+assert.equal(cellOf(0, "F02").row, 2);
+// Same x in different rows shares a column; sink starts at its own x column.
+assert.equal(cellOf(0, "B01").col, 0);
+assert.equal(cellOf(0, "F01").col, 0);
+assert.equal(cellOf(0, "F02").col, 0);
+assert.equal(cellOf(0, "B02").col, 1);
+// Backsplash gap row1: 1420 - 870 = 550; flap rows touch: 1920 - (1420+500) = 0.
+assert.equal(runs[0].rowGapsMm?.[1], 550);
+assert.equal(runs[0].rowGapsMm?.[2] ?? 0, 0);
+// Column gap: sink x 1250 - (60cm x qty2 = 1200) = 50 filler, keyed by left col.
+assert.equal(runs[0].colGapsMm?.[0], 50);
+assert.equal(runs[0].labelsByCabinetId?.[preciseItems[0].generatedCabinetId!], "B01");
+
+// Re-running reuses runs by name (no duplicates).
+const rerunProj: ProjectInfo = { ...preciseProj, cabinetRuns: runs };
+const runsAgain = buildAssemblyRunsFromDrawing(preciseItems, preciseCabs, rerunProj);
+assert.deepEqual(runsAgain.map((r) => r.id), runs.map((r) => r.id));
+
+// Older extraction without stackLevel/x: rows derived from elevation clusters.
+const legacyItems = updatedItems.map((i) => ({ ...i, xPositionMm: null, stackLevel: undefined }));
+const legacyRuns = buildAssemblyRunsFromDrawing(legacyItems, generatedCabs, proj);
+assert.equal(legacyRuns.length, 1);
+assert.equal(legacyRuns[0].gridCells?.filter((c) => c.row === 0).length, 2);
+assert.equal(legacyRuns[0].gridCells?.filter((c) => c.row === 1).length, 2);
+
+// 13. Fronts + slide depth: total depth must equal CAD overall depth
+// B01: CAD overall 600, carcass 576, drawer fronts -> 576 + 5 back + 19 MDF = 600.
+const b01Cab = preciseCabs[0];
+assert.equal(b01Cab.depth, 576);
+assert.equal(b01Cab.hasFronts, true);
+assert.ok(b01Cab.rows[0].columns[0].drawers.every((d) => d.frontMdf));
+assert.equal(totalCabinetDepth(b01Cab, DEFAULT_SETTINGS), 600);
+// Kitchen carcass 576 (>500) -> 50cm slides.
+assert.ok(b01Cab.rows[0].columns[0].drawers.every((d) => d.slideDepthCm === 50));
+// Door cabinet fronts on; total = overall too (sink 600).
+const sinkCab = preciseCabs[1];
+assert.equal(sinkCab.hasFronts, true);
+assert.equal(totalCabinetDepth(sinkCab, DEFAULT_SETTINGS), 600);
+// Shallow drawer cabinet: CAD overall 350 -> carcass 326 -> shorter slide, total 350.
+const shallow = normalizeAiAnalysisResult({
+  pageId: "pg-shallow",
+  pageIndex: 0,
+  viewKind: "elevation",
+  defaultWallLabel: "Wall A",
+  detectedUnit: "cm",
+  rawCabinets: [
+    {
+      drawingId: "S01", name: "Shallow Drawers", cabinetType: "base",
+      width: 60, height: 50, depth: 35, unit: "cm",
+      wallLabel: "Wall A", orderIndex: 0, xPosition: 0, elevation: 0, stackLevel: 0,
+      isUpper: false, drawerCount: 2, shelfCount: 0, dividerCount: 0, doorKind: "none",
+      confidence: 0.95, box: { x: 0.1, y: 0.4, w: 0.2, h: 0.3 },
+    },
+    {
+      drawingId: "S02", name: "Open Shelf", cabinetType: "openWall",
+      width: 60, height: 50, depth: 35, unit: "cm",
+      wallLabel: "Wall A", orderIndex: 1, xPosition: 60, elevation: 142, stackLevel: 1,
+      isUpper: true, drawerCount: 0, shelfCount: 1, dividerCount: 0, doorKind: "none",
+      confidence: 0.95, box: { x: 0.35, y: 0.1, w: 0.2, h: 0.3 },
+    },
+  ],
+  rawChains: [],
+});
+const { cabinet: shallowCab } = generateCabinetFromDrawingItem(shallow.cabinets[0], "imp-shallow", DEFAULT_SETTINGS, []);
+assert.equal(shallowCab.depth, 326);
+assert.equal(shallowCab.hasFronts, true);
+assert.equal(totalCabinetDepth(shallowCab, DEFAULT_SETTINGS), 350);
+assert.ok(shallowCab.rows[0].columns[0].drawers.every((d) => d.slideDepthCm < 50 && d.slideDepthCm >= 25));
+// No-front open shelf stays fronts OFF: carcass 345 + 5 back = 350 overall.
+const { cabinet: openCab } = generateCabinetFromDrawingItem(shallow.cabinets[1], "imp-shallow", DEFAULT_SETTINGS, []);
+assert.equal(openCab.depth, 345);
+assert.equal(openCab.hasFronts, false);
+assert.equal(totalCabinetDepth(openCab, DEFAULT_SETTINGS), 350);
+
+
+// 14. Regression: *Mm fields are already millimetres on a cm drawing.
+// Live bug: toeKickHeightMm 100 was converted as 100cm -> 1000mm kick,
+// generating 900 x -130 x 576 cabinets. It must stay 100, leaving a
+// 770mm body in an 870mm total height.
+const mmFields = normalizeAiAnalysisResult({
+  pageId: "pg-mm-fields",
+  pageIndex: 0,
+  viewKind: "elevation",
+  defaultWallLabel: "A1 Tall Wall",
+  detectedUnit: "cm",
+  rawCabinets: [
+    {
+      drawingId: "K01", name: "Base Cabinet", cabinetType: "cooktopBase",
+      width: 90, height: 87, depth: 60, unit: "cm",
+      wallLabel: "A1 Tall Wall", orderIndex: 0,
+      // Plain position fields absent: *Mm fallbacks are already mm.
+      xPositionMm: 900, elevationMm: 0, stackLevel: 0,
+      gapBeforeMm: 50,
+      isUpper: false, hasToeKick: true, toeKickHeightMm: 100,
+      drawerCount: 3, drawerHeightsMm: [160, 240, 320],
+      shelfCount: 2, shelfPositionsMm: [220, 460],
+      dividerCount: 0, doorKind: "single",
+      confidence: 0.95, box: { x: 0.1, y: 0.6, w: 0.15, h: 0.3 },
+    },
+    {
+      drawingId: "K02", name: "Plain Position Wins", cabinetType: "base",
+      width: 60, height: 87, depth: 60, unit: "cm",
+      wallLabel: "A1 Tall Wall", orderIndex: 1,
+      // Plain fields are drawing-unit (cm) and win over *Mm fallbacks.
+      xPosition: 90, xPositionMm: 9999, elevation: 0, elevationMm: 9999,
+      stackLevel: 0, isUpper: false, hasToeKick: true, toeKickHeightMm: 100,
+      drawerCount: 0, shelfCount: 1, dividerCount: 0, doorKind: "single",
+      confidence: 0.95, box: { x: 0.3, y: 0.6, w: 0.1, h: 0.3 },
+    },
+    {
+      drawingId: "K03", name: "Arched Niche Unit", cabinetType: "tall",
+      width: 86, height: 248, depth: 60, unit: "cm",
+      wallLabel: "A2 Window Wall", orderIndex: 0,
+      xPosition: 0, elevation: 87, stackLevel: 1,
+      // Sits on top of a base cabinet: extraction wrongly kept a kick.
+      isUpper: false, hasToeKick: true, toeKickHeightMm: 100,
+      drawerCount: 0, shelfCount: 3, dividerCount: 0, doorKind: "none",
+      confidence: 0.9, box: { x: 0.5, y: 0.1, w: 0.14, h: 0.5 },
+    },
+  ],
+  rawChains: [],
+});
+const [k01, k02, k03] = mmFields.cabinets;
+assert.equal(k01.toeKickHeightMm, 100);
+assert.deepEqual(k01.drawerHeightsMm, [160, 240, 320]);
+assert.deepEqual(k01.shelfPositionsMm, [220, 460]);
+assert.equal(k01.gapBeforeMm, 50);
+assert.equal(k01.xPositionMm, 900); // Mm-only fallback, not 9000
+assert.equal(k01.elevationMm, 0);
+assert.equal(k02.xPositionMm, 900); // plain 90cm wins over fallback
+assert.equal(k02.elevationMm, 0);
+assert.equal(k03.elevationMm, 870);
+
+const { cabinet: k01Cab } = generateCabinetFromDrawingItem(k01, "imp-mm-fields", DEFAULT_SETTINGS, []);
+assert.equal(k01Cab.width, 900);
+assert.equal(k01Cab.height, 870);
+assert.equal(k01Cab.depth, 576);
+assert.equal(k01Cab.hasToeKick, true);
+assert.equal(k01Cab.kickHeight, 100);
+assert.equal(k01Cab.rows.reduce((sum, row) => sum + row.h, 0), 770); // box/body height
+
+// Generation guard: an absurd stored kick can never eat the body.
+const { cabinet: absurdKickCab } = generateCabinetFromDrawingItem(
+  { ...k01, toeKickHeightMm: 1000 },
+  "imp-mm-fields",
+  DEFAULT_SETTINGS,
+  [],
+);
+assert.equal(absurdKickCab.kickHeight, 300);
+assert.equal(absurdKickCab.rows.reduce((sum, row) => sum + row.h, 0), 570);
+const { cabinet: shortCab } = generateCabinetFromDrawingItem(
+  { ...k01, heightMm: 200, toeKickHeightMm: 300, drawerCount: 0, drawerHeightsMm: undefined },
+  "imp-mm-fields",
+  DEFAULT_SETTINGS,
+  [],
+);
+assert.equal(shortCab.kickHeight, 120);
+assert.equal(shortCab.rows.reduce((sum, row) => sum + row.h, 0), 80);
+
+// Elevated cabinets never get a toe kick (C12 arched niche at 870mm).
+const { cabinet: k03Cab } = generateCabinetFromDrawingItem(k03, "imp-mm-fields", DEFAULT_SETTINGS, []);
+assert.equal(k03Cab.hasToeKick, false);
+assert.equal(k03Cab.kickHeight, 0);
+assert.equal(k03Cab.rows.reduce((sum, row) => sum + row.h, 0), 2480);
 
 console.log("PASS: drawingImport.test.ts — all AI Drawing Import checks passed.");

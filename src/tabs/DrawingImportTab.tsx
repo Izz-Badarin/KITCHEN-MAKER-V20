@@ -8,12 +8,14 @@ import {
   Columns2,
   Eye,
   FileUp,
+  KeyRound,
   Layers2,
   Loader2,
   Maximize2,
   Plus,
   RefreshCw,
   ScanLine,
+  Send,
   Sparkles,
   Trash2,
   Upload,
@@ -37,11 +39,13 @@ import type {
 } from "../types";
 import { TYPE_META, plyMaterialsOf, uid } from "../lib/defaults";
 import {
-  buildAssemblyRunFromDrawing,
+  activeDrawingMethod,
+  buildAssemblyRunsFromDrawing,
   canGenerateCabinet,
   createEmptyDrawingImportState,
   deleteDrawingPageImage,
   deriveInitialCabinetStatus,
+  drawingDepthConversion,
   generateCabinetFromDrawingItem,
   getDrawingImportCounters,
   hasNonLatinScript,
@@ -52,10 +56,17 @@ import {
   saveDrawingPageImage,
   translateDrawingTextToEnglish,
   validateDimensionChains,
-  type RawAiCabinetPayload,
-  type RawAiChainPayload,
 } from "../lib/drawingImport";
-import { cropImageRegion, rasterizeDrawingFile } from "../lib/pdfRaster";
+import { cropImageRegion, friendlyImportError, rasterizeDrawingFile, type RasterizedDrawingPage } from "../lib/pdfRaster";
+import { buildDamoPackage, parseDamoResult } from "../lib/damoPackage";
+import {
+  analyzeDrawingPage,
+  isDesktopAiAvailable,
+  loadDrawingAiConfig,
+  saveDrawingAiConfig,
+} from "../lib/drawingAi";
+import { decodeDxfBytes, dxfExtractedTextLines, parseDxfDrawing, renderDxfToDataUrl } from "../lib/dxfImport";
+import { defaultManufacturingMethods } from "../lib/polyboard";
 import { ThreeCanvas } from "../components/ThreeCanvas";
 
 export interface DrawingImportTabProps {
@@ -64,6 +75,8 @@ export interface DrawingImportTabProps {
   project: ProjectInfo;
   setProject: (updater: ProjectInfo | ((prev: ProjectInfo) => ProjectInfo)) => void;
   settings: Settings;
+  /** Sets app settings (used by the active user/method selector). */
+  onSetSettings?: (action: Settings | ((prev: Settings) => Settings)) => void;
   onEditCabinet?: (cabId: string) => void;
   onOpenAssembly?: () => void;
 }
@@ -136,16 +149,28 @@ function parseNumberList(raw: string): number[] | undefined {
   return nums.length > 0 ? nums.map((n) => Math.round(n)) : undefined;
 }
 
+function downloadTextFile(filename: string, content: string) {
+  const blob = new Blob([content], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 export function DrawingImportTab({
   cabinets,
   setCabinets,
   project,
   setProject,
   settings,
+  onSetSettings,
   onEditCabinet,
   onOpenAssembly,
 }: DrawingImportTabProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const damoResultInputRef = useRef<HTMLInputElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
 
   const importState: DrawingImportState = useMemo(
@@ -204,6 +229,31 @@ export function DrawingImportTab({
     importState.approvedDefaultDepths?.tall ?? 600,
   );
 
+  // AI Connection bar (desktop key vault / server URL / model)
+  const [showAiBar, setShowAiBar] = useState(false);
+  const [aiKeyInput, setAiKeyInput] = useState("");
+  const [aiModelInput, setAiModelInput] = useState(() => loadDrawingAiConfig().model);
+  const [aiServerUrlInput, setAiServerUrlInput] = useState(() => loadDrawingAiConfig().serverUrl);
+  const [aiDesktopStatus, setAiDesktopStatus] = useState<{ configured: boolean; model: string } | null>(null);
+
+  const refreshAiDesktopStatus = useCallback(async () => {
+    const desktop = window.cncDesktop?.aiDrawing;
+    if (!desktop?.status) {
+      setAiDesktopStatus(null);
+      return;
+    }
+    try {
+      const st = await desktop.status();
+      setAiDesktopStatus({ configured: Boolean(st.configured), model: st.model || "" });
+    } catch {
+      setAiDesktopStatus(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAiDesktopStatus();
+  }, [refreshAiDesktopStatus]);
+
   // Inspector text inputs for comma-separated lists
   const [drawerHeightsInput, setDrawerHeightsInput] = useState("");
   const [shelfPositionsInput, setShelfPositionsInput] = useState("");
@@ -247,6 +297,8 @@ export function DrawingImportTab({
     if (importState.cabinets.length === 0) return null;
     return importState.cabinets.find((c) => c.id === importState.activeCabinetId) ?? importState.cabinets[0];
   }, [importState.cabinets, importState.activeCabinetId]);
+
+  const activeDepthConversion = activeCab ? drawingDepthConversion(activeCab, settings) : null;
 
   useEffect(() => {
     setDrawerHeightsInput(activeCab?.drawerHeightsMm?.join(", ") ?? "");
@@ -324,7 +376,7 @@ export function DrawingImportTab({
 
   const plyMaterials = useMemo(() => plyMaterialsOf(settings), [settings]);
 
-  // Step 1: Upload PDF/PNG/JPG
+  // Step 1: Upload PDF/DXF/PNG/JPG
   const handleFilesSelected = useCallback(
     async (files: FileList | null) => {
       if (!files || files.length === 0) return;
@@ -333,15 +385,50 @@ export function DrawingImportTab({
       const newImgMap: Record<string, string> = {};
       const importId = importState.importId;
 
+      const failures: string[] = [];
       try {
         for (let i = 0; i < files.length; i++) {
           const file = files[i];
+          try {
           setBusyLabel(`Reading ${file.name}...`);
           setBusyRatio(0.05);
-          const rendered = await rasterizeDrawingFile(file, (msg, ratio) => {
-            setBusyLabel(msg);
-            setBusyRatio(ratio);
-          });
+          const lowerName = file.name.toLowerCase();
+          if (lowerName.endsWith(".dwg")) {
+            throw new Error(
+              `${file.name}: DWG cannot be read here. In AutoCAD, save/export the drawing as DXF or PDF, then upload that file.`,
+            );
+          }
+          let rendered: RasterizedDrawingPage[];
+          if (lowerName.endsWith(".dxf")) {
+            // DXF is read locally: exact texts/dimensions + a rendered view.
+            setBusyLabel(`Reading DXF ${file.name}...`);
+            const text = decodeDxfBytes(await file.arrayBuffer());
+            const parsed = parseDxfDrawing(text, file.name);
+            const img = renderDxfToDataUrl(parsed);
+            rendered = [
+              {
+                pageIndex: 0,
+                pageCount: 1,
+                widthPx: img.widthPx,
+                heightPx: img.heightPx,
+                mimeType: "image/png",
+                dataUrl: img.dataUrl,
+                sourceKind: "dxf",
+                extractedTexts: [
+                  ...dxfExtractedTextLines(parsed),
+                  ...parsed.warnings.map((w) => `DXF warning: ${w}`),
+                ],
+              },
+            ];
+            if (parsed.warnings.length > 0) {
+              showToast(`DXF read with notes: ${parsed.warnings[0]}`);
+            }
+          } else {
+            rendered = await rasterizeDrawingFile(file, (msg, ratio) => {
+              setBusyLabel(msg);
+              setBusyRatio(ratio);
+            });
+          }
 
           for (const page of rendered) {
             const pageId = `pg-${uid()}`;
@@ -362,7 +449,13 @@ export function DrawingImportTab({
               analyzed: false,
               analyzedAt: null,
               detectedUnit: "unknown",
+              sourceKind: page.sourceKind,
+              extractedTexts: page.extractedTexts,
             });
+          }
+          } catch (err) {
+            // One bad file must not lose the others.
+            failures.push(friendlyImportError(err, file.name));
           }
         }
 
@@ -375,9 +468,16 @@ export function DrawingImportTab({
         setZoom(1);
         setPan({ x: 0, y: 0 });
         setCenterMode("drawing");
-        showToast(`Imported ${newPages.length} drawing page${newPages.length === 1 ? "" : "s"}.`);
+        if (newPages.length > 0) {
+          showToast(`Imported ${newPages.length} drawing page${newPages.length === 1 ? "" : "s"}.`);
+        }
+        if (failures.length > 0) {
+          setErrorBanner(
+            (newPages.length > 0 ? "Some files could not be read:\n" : "") + failures.join("\n"),
+          );
+        }
       } catch (err) {
-        setErrorBanner(err instanceof Error ? err.message : "Failed to import drawing file.");
+        setErrorBanner(friendlyImportError(err, "Drawing import"));
       } finally {
         setBusyLabel(null);
         setBusyRatio(0);
@@ -387,7 +487,7 @@ export function DrawingImportTab({
     [importState.importId, importState.pages.length, showToast, updateImportState],
   );
 
-  // Step 2: Analyze single page or all unanalyzed pages via server-side Gemini endpoint
+  // Step 2: Analyze via desktop AI key, configured server, or same-origin API
   const analyzePages = useCallback(
     async (pagesToAnalyze: DrawingPageMeta[]) => {
       if (pagesToAnalyze.length === 0) return;
@@ -412,10 +512,9 @@ export function DrawingImportTab({
           }
 
           const knownDrawingIds = Array.from(new Set(runningCabinets.map((c) => c.drawingId)));
-          const response = await fetch("/api/v1/drawing/analyze", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
+          let payload;
+          try {
+            payload = await analyzeDrawingPage({
               imageDataUrl: dataUrl,
               mimeType: pg.mimeType,
               fileName: pg.fileName,
@@ -423,28 +522,16 @@ export function DrawingImportTab({
               viewHint: pg.viewKind,
               wallHint: pg.wallLabel,
               knownDrawingIds,
-            }),
-          });
-
-          const payload = (await response.json().catch(() => ({}))) as {
-            ok?: boolean;
-            error?: string;
-            viewKind?: DrawingViewKind;
-            wallLabel?: string;
-            detectedUnit?: "mm" | "cm" | "m" | "unknown";
-            pageSummary?: string;
-            cabinets?: RawAiCabinetPayload[];
-            dimensionChains?: RawAiChainPayload[];
-          };
-
-          if (!response.ok || !payload.ok) {
-            const msg = payload.error || `Drawing analysis failed (HTTP ${response.status}).`;
-            runningPages = runningPages.map((p) => (p.id === pg.id ? { ...p, error: msg } : p));
+              extractedTexts: pg.extractedTexts ?? [],
+            });
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : "Drawing analysis failed.";
+            runningPages = runningPages.map((pp) => (pp.id === pg.id ? { ...pp, error: msg } : pp));
             throw new Error(msg);
           }
 
           const resolvedView: DrawingViewKind =
-            pg.viewKind !== "unknown" ? pg.viewKind : (payload.viewKind ?? "unknown");
+            pg.viewKind !== "unknown" ? pg.viewKind : ((payload.viewKind as DrawingViewKind) ?? "unknown");
           const resolvedWall = payload.wallLabel || pg.wallLabel || "Wall A";
 
           const normalized = normalizeAiAnalysisResult({
@@ -467,7 +554,7 @@ export function DrawingImportTab({
                   ...p,
                   viewKind: resolvedView,
                   wallLabel: resolvedWall,
-                  detectedUnit: payload.detectedUnit ?? "unknown",
+                  detectedUnit: (payload.detectedUnit as DrawingPageMeta["detectedUnit"]) ?? "unknown",
                   pageSummary: payload.pageSummary ? translateDrawingTextToEnglish(payload.pageSummary) : "",
                   analyzed: true,
                   analyzedAt: Date.now(),
@@ -499,6 +586,177 @@ export function DrawingImportTab({
     },
     [importState.cabinets, importState.dimensionChains, importState.pages, pageImages, showToast, updateImportState],
   );
+
+  // ===== Way 1: Send to Damo (Muse) — no API key, no server =====
+  const handleSendToDamo = useCallback(async () => {
+    if (importState.pages.length === 0) {
+      setErrorBanner("Upload a PDF or DXF drawing first, then press Send to Damo.");
+      return;
+    }
+    setErrorBanner(null);
+    setBusyLabel("Making the file for Damo...");
+    try {
+      const images: Record<string, string> = { ...pageImages };
+      for (const pg of importState.pages) {
+        if (!images[pg.imageKey]) {
+          const url = await loadDrawingPageImage(pg.imageKey);
+          if (url) images[pg.imageKey] = url;
+        }
+      }
+      const pkg = buildDamoPackage({
+        importState,
+        projectName: project.name,
+        settings,
+        pageImages: images,
+      });
+      const safeName = (project.name || "kitchen").replace(/[^A-Za-z0-9_-]+/g, "-").slice(0, 60);
+      downloadTextFile(`send-to-damo-${safeName}.json`, JSON.stringify(pkg, null, 2));
+      showToast(
+        "File ready. Send it to Damo in chat. Damo will read the drawing and send back a result file — then press Import Damo Result.",
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : "Could not make the Damo file.");
+    } finally {
+      setBusyLabel(null);
+      setBusyRatio(0);
+    }
+  }, [importState, pageImages, project.name, settings, showToast]);
+
+  const handleImportDamoResult = useCallback(
+    async (files: FileList | null) => {
+      const file = files?.[0];
+      if (!file) return;
+      setErrorBanner(null);
+      setBusyLabel("Reading Damo result...");
+      try {
+        const result = parseDamoResult(await file.text());
+        let runningCabinets = [...importState.cabinets];
+        let runningChains = [...importState.dimensionChains];
+        let runningPages = [...importState.pages];
+        let matched = 0;
+
+        for (const resultPage of result.pages) {
+          const pg =
+            runningPages.find((pp) => resultPage.pageId && pp.id === resultPage.pageId) ??
+            runningPages.find(
+              (pp) =>
+                resultPage.fileName &&
+                pp.fileName === resultPage.fileName &&
+                (resultPage.pageIndex == null || pp.pageIndex === resultPage.pageIndex),
+            ) ??
+            runningPages[matched] ??
+            null;
+          if (!pg) continue;
+          matched++;
+          const resolvedView: DrawingViewKind =
+            pg.viewKind !== "unknown"
+              ? pg.viewKind
+              : ((resultPage.viewKind as DrawingViewKind) ?? "unknown");
+          const resolvedWall = resultPage.wallLabel || pg.wallLabel || "Wall A";
+          const normalized = normalizeAiAnalysisResult({
+            pageId: pg.id,
+            pageIndex: pg.pageIndex,
+            viewKind: resolvedView,
+            defaultWallLabel: resolvedWall,
+            detectedUnit: resultPage.detectedUnit,
+            rawCabinets: resultPage.cabinets ?? [],
+            rawChains: resultPage.dimensionChains ?? [],
+          });
+          runningCabinets = reconcileDrawingCabinets(runningCabinets, normalized.cabinets);
+          const otherChains = runningChains.filter((ch) => ch.pageId !== pg.id);
+          runningChains = validateDimensionChains([...otherChains, ...normalized.chains], runningCabinets);
+          runningPages = runningPages.map((pp) =>
+            pp.id === pg.id
+              ? {
+                  ...pp,
+                  viewKind: resolvedView,
+                  wallLabel: resolvedWall,
+                  detectedUnit:
+                    (resultPage.detectedUnit as DrawingPageMeta["detectedUnit"]) ?? pp.detectedUnit,
+                  pageSummary: resultPage.pageSummary
+                    ? translateDrawingTextToEnglish(resultPage.pageSummary)
+                    : pp.pageSummary,
+                  analyzed: true,
+                  analyzedAt: Date.now(),
+                  error: null,
+                }
+              : pp,
+          );
+        }
+
+        if (matched === 0) {
+          throw new Error(
+            "Damo result does not match the uploaded pages. Upload the same PDF/DXF first, then import Damo's result.",
+          );
+        }
+        updateImportState((prev) => ({
+          ...prev,
+          pages: runningPages,
+          cabinets: runningCabinets,
+          dimensionChains: runningChains,
+          lastRunAt: Date.now(),
+          activeCabinetId: runningCabinets[0]?.id ?? prev.activeCabinetId,
+        }));
+        showToast(
+          `Damo result loaded — ${runningCabinets.length} cabinet${runningCabinets.length === 1 ? "" : "s"}. Check sizes, then Generate.`,
+        );
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : "Could not import Damo result.");
+      } finally {
+        setBusyLabel(null);
+        setBusyRatio(0);
+        if (damoResultInputRef.current) damoResultInputRef.current.value = "";
+      }
+    },
+    [importState.cabinets, importState.dimensionChains, importState.pages, showToast, updateImportState],
+  );
+
+  // ===== Way 2: AI inside the app (desktop key vault / server URL) =====
+  const handleSaveAiConnection = useCallback(async () => {
+    saveDrawingAiConfig({ serverUrl: aiServerUrlInput, model: aiModelInput });
+    const desktop = window.cncDesktop?.aiDrawing;
+    if (desktop?.setKey && aiKeyInput.trim()) {
+      const res = await desktop.setKey({ apiKey: aiKeyInput.trim(), model: aiModelInput.trim() });
+      if (!res.ok) {
+        setErrorBanner(res.error || "Could not save the AI key.");
+        return;
+      }
+      setAiKeyInput("");
+      await refreshAiDesktopStatus();
+      showToast("AI key saved safely in this app. Analyze Page will work now.");
+      return;
+    }
+    showToast("AI connection settings saved.");
+  }, [aiKeyInput, aiModelInput, aiServerUrlInput, refreshAiDesktopStatus, showToast]);
+
+  const handleTestAiConnection = useCallback(async () => {
+    saveDrawingAiConfig({ serverUrl: aiServerUrlInput, model: aiModelInput });
+    const desktop = window.cncDesktop?.aiDrawing;
+    if (!desktop?.test) {
+      showToast("Test is available in the Windows app. Here, Analyze Page uses the server.");
+      return;
+    }
+    setBusyLabel("Testing AI connection...");
+    try {
+      const res = await desktop.test();
+      if (res.ok) showToast(`AI connection OK (${res.model || aiModelInput}).`);
+      else setErrorBanner(res.error || "AI connection test failed.");
+    } finally {
+      setBusyLabel(null);
+    }
+  }, [aiModelInput, aiServerUrlInput, showToast]);
+
+  const handleClearAiKey = useCallback(async () => {
+    const desktop = window.cncDesktop?.aiDrawing;
+    if (!desktop?.clearKey) {
+      setErrorBanner("Removing the AI key is only available in the Windows app.");
+      return;
+    }
+    const res = await desktop.clearKey();
+    await refreshAiDesktopStatus();
+    if (res?.ok) showToast("AI key removed from this app.");
+    else setErrorBanner(res?.error || "Could not remove the AI key.");
+  }, [refreshAiDesktopStatus, showToast]);
 
   // Manual cabinet editing helper
   const updateCabinetItem = useCallback(
@@ -684,7 +942,7 @@ export function DrawingImportTab({
       let skippedCount = 0;
 
       for (const item of targets) {
-        const check = canGenerateCabinet(item);
+        const check = canGenerateCabinet(item, settings);
         if (!check.ok) {
           skippedCount++;
           updatedMap.set(item.id, {
@@ -736,7 +994,7 @@ export function DrawingImportTab({
         setErrorBanner(`Could not generate ${skippedCount} cabinet(s) — fill in missing width, height, and depth first.`);
       } else {
         showToast(
-          `Generated ${generatedCount} parametric cabinet${generatedCount === 1 ? "" : "s"}${
+          `Made ${generatedCount} cabinet${generatedCount === 1 ? "" : "s"} with method ${activeDrawingMethod(settings).name} (follows active user)${
             skippedCount > 0 ? ` (${skippedCount} skipped — review errors)` : ""
           }.`,
         );
@@ -745,27 +1003,28 @@ export function DrawingImportTab({
     [cabinets, importState.importId, setCabinets, settings, showToast, updateImportState],
   );
 
-  // Step 6: Create Assembly Run from generated cabinets
+  // Step 6: Create Assembly Runs from generated cabinets — one run per
+  // wall/island in drawing order, so Assembly Studio matches the drawing.
   const handleCreateAssembly = useCallback(() => {
     setErrorBanner(null);
     try {
-      const run = buildAssemblyRunFromDrawing(importState.cabinets, cabinets, project);
+      const runs = buildAssemblyRunsFromDrawing(importState.cabinets, cabinets, project);
       setProject((prev) => {
-        const currentRuns = prev.cabinetRuns ?? [];
-        const exists = currentRuns.some((r) => r.id === run.id);
-        const nextRuns = exists
-          ? currentRuns.map((r) => (r.id === run.id ? run : r))
-          : [...currentRuns, run];
+        const byId = new Map((prev.cabinetRuns ?? []).map((r) => [r.id, r]));
+        for (const run of runs) byId.set(run.id, run);
         return {
           ...prev,
-          cabinetRuns: nextRuns,
+          cabinetRuns: [...byId.values()],
           drawingImport: {
             ...(prev.drawingImport ?? createEmptyDrawingImportState()),
-            lastAssemblyRunId: run.id,
+            lastAssemblyRunId: runs[0].id,
           },
         };
       });
-      showToast(`Assembly "${run.name}" ready with ${run.cabinetIds.length} cabinets.`);
+      const total = runs.reduce((sum, r) => sum + r.cabinetIds.length, 0);
+      showToast(
+        `Assembly ready: ${runs.map((r) => `"${r.name}"`).join(", ")} — ${total} cabinets in drawing order.`,
+      );
       onOpenAssembly?.();
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Could not build assembly.");
@@ -835,6 +1094,12 @@ export function DrawingImportTab({
   ];
 
   const selectedItems = importState.cabinets.filter((c) => c.selected);
+  // Active user/method: generated cabinets are built with this method and
+  // keep following it — change user and the method changes with them.
+  const drawingMethods = settings.manufacturingMethods?.length
+    ? settings.manufacturingMethods
+    : defaultManufacturingMethods();
+  const activeMethod = activeDrawingMethod(settings);
   const allFilteredSelected =
     filteredCabinets.length > 0 && filteredCabinets.every((c) => c.selected);
 
@@ -888,7 +1153,43 @@ export function DrawingImportTab({
         </div>
 
         {/* Primary Action Buttons */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            disabled={importState.pages.length === 0 || !!busyLabel}
+            onClick={() => void handleSendToDamo()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-bold bg-violet-600 hover:bg-violet-500 disabled:opacity-45 text-white transition"
+            title="Make one file with the drawing pages. Send it to Damo (Muse) in chat — Damo reads Hebrew/English and sends cabinets back. No API key needed."
+          >
+            <Send size={12} />
+            <span>Send to Damo</span>
+          </button>
+          <button
+            type="button"
+            disabled={!!busyLabel}
+            onClick={() => damoResultInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-semibold bg-violet-500/15 hover:bg-violet-500/25 border border-violet-400/40 text-violet-200 disabled:opacity-45 transition"
+            title="Load the result file Damo sent back — cabinets appear in the list"
+          >
+            <FileUp size={12} />
+            <span>Import Damo Result</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAiBar((v) => !v)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition"
+            title="Connect the built-in AI: save your Gemini key in the Windows app, or set your AI server address"
+          >
+            <KeyRound size={12} />
+            <span>
+              AI Connection
+              {isDesktopAiAvailable()
+                ? aiDesktopStatus?.configured
+                  ? " ✓"
+                  : " (no key)"
+                : ""}
+            </span>
+          </button>
           <button
             type="button"
             onClick={() => setShowDefaultsBar((v) => !v)}
@@ -906,6 +1207,30 @@ export function DrawingImportTab({
             {busyLabel ? <Loader2 size={12} className="animate-spin" /> : <ScanLine size={12} />}
             <span>Analyze Page</span>
           </button>
+          <label
+            className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-800 border border-slate-700 text-[11px] text-slate-300"
+            title="Cabinets are made with the active user's method. Change user (Izzat / Mohammad) and the method changes with them — cabinets are not locked to one user."
+          >
+            <span className="font-semibold">Method (active user):</span>
+            <select
+              value={activeMethod.id ?? ""}
+              disabled={!onSetSettings}
+              onChange={(e) =>
+                onSetSettings?.((prev) => ({ ...prev, activeMethodId: e.target.value }))
+              }
+              className="bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-slate-100 max-w-[180px]"
+            >
+              {drawingMethods.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.id === "method-izzat-abu-rayash"
+                    ? `Izzat — ${m.name}`
+                    : m.id === "method-mohammad-qarnawi"
+                      ? `Mohammad — ${m.name}`
+                      : m.name}
+                </option>
+              ))}
+            </select>
+          </label>
           <button
             type="button"
             disabled={selectedItems.length === 0 || !!busyLabel}
@@ -981,6 +1306,86 @@ export function DrawingImportTab({
         </div>
       )}
 
+      {/* AI Connection Bar */}
+      {showAiBar && (
+        <div className="flex flex-wrap items-center gap-3 px-3 py-2 bg-[#1a2230] border-b border-violet-500/30 text-xs shrink-0">
+          <span className="text-violet-200 font-semibold">AI Connection</span>
+          {isDesktopAiAvailable() ? (
+            <>
+              <span className={aiDesktopStatus?.configured ? "text-emerald-300" : "text-amber-300"}>
+                {aiDesktopStatus?.configured
+                  ? `Key saved in this app${aiDesktopStatus.model ? ` · ${aiDesktopStatus.model}` : ""}`
+                  : "No key saved yet — Analyze needs a key, or use Send to Damo (no key)"}
+              </span>
+              <label className="flex items-center gap-1.5 text-slate-300">
+                Gemini key
+                <input
+                  type="password"
+                  autoComplete="off"
+                  placeholder={aiDesktopStatus?.configured ? "Saved — paste to replace" : "Paste key once"}
+                  value={aiKeyInput}
+                  onChange={(e) => setAiKeyInput(e.target.value)}
+                  className="w-52 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
+                />
+              </label>
+            </>
+          ) : (
+            <label className="flex items-center gap-1.5 text-slate-300">
+              AI server address
+              <input
+                type="text"
+                placeholder="https://your-server.example (empty = this website)"
+                value={aiServerUrlInput}
+                onChange={(e) => setAiServerUrlInput(e.target.value)}
+                className="w-72 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
+              />
+            </label>
+          )}
+          <label className="flex items-center gap-1.5 text-slate-300">
+            Model
+            <input
+              type="text"
+              value={aiModelInput}
+              onChange={(e) => setAiModelInput(e.target.value)}
+              className="w-44 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => void handleSaveAiConnection()}
+            className="px-2.5 py-1 rounded bg-violet-600 hover:bg-violet-500 text-white font-semibold"
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleTestAiConnection()}
+            className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium"
+          >
+            Test
+          </button>
+          {isDesktopAiAvailable() && aiDesktopStatus?.configured && (
+            <button
+              type="button"
+              onClick={() => void handleClearAiKey()}
+              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 font-medium"
+            >
+              Remove key
+            </button>
+          )}
+          <span className="text-slate-400">
+            Key is encrypted on this PC only — never in the project file. Analyze sends the drawing page to Google AI. Send to Damo sends it to Damo in chat.
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowAiBar(false)}
+            className="ml-auto text-slate-400 hover:text-slate-200"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
       {/* Progress / Error / Toast Bars */}
       {busyLabel && (
         <div className="px-3 py-1.5 bg-sky-950/80 border-b border-sky-500/30 flex items-center gap-3 text-xs text-sky-200 shrink-0">
@@ -995,10 +1400,10 @@ export function DrawingImportTab({
         </div>
       )}
       {errorBanner && (
-        <div className="px-3 py-1.5 bg-rose-950/90 border-b border-rose-500/40 flex items-center justify-between gap-2 text-xs text-rose-200 shrink-0">
+        <div className="px-3 py-1.5 bg-rose-950/90 border-b border-rose-500/40 flex items-start justify-between gap-2 text-xs text-rose-200 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle size={13} className="shrink-0 text-rose-400" />
-            <span className="truncate">{errorBanner}</span>
+            <span className="whitespace-pre-wrap break-words">{errorBanner}</span>
           </div>
           <button type="button" onClick={() => setErrorBanner(null)} className="text-rose-300 hover:text-white shrink-0">
             <X size={13} />
@@ -1021,10 +1426,17 @@ export function DrawingImportTab({
       <input
         ref={fileInputRef}
         type="file"
-        accept="application/pdf,image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp"
+        accept="application/pdf,image/png,image/jpeg,image/webp,.pdf,.dxf,.dwg,.png,.jpg,.jpeg,.webp"
         multiple
         className="hidden"
         onChange={(e) => void handleFilesSelected(e.target.files)}
+      />
+      <input
+        ref={damoResultInputRef}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        onChange={(e) => void handleImportDamoResult(e.target.files)}
       />
 
       {/* ===== Main Three-Pane Studio Workspace ===== */}
@@ -1048,9 +1460,9 @@ export function DrawingImportTab({
               className="w-full flex flex-col items-center justify-center gap-1 py-3 px-2 rounded-lg border border-dashed border-slate-600 hover:border-sky-400 bg-slate-900/60 hover:bg-sky-500/5 text-center transition"
             >
               <Upload size={16} className="text-sky-400" />
-              <span className="text-xs font-semibold text-slate-200">Upload PDF, PNG, or JPG</span>
+              <span className="text-xs font-semibold text-slate-200">Upload PDF, DXF, PNG, or JPG</span>
               <span className="text-[10px] text-slate-400">
-                Hebrew, Arabic &amp; English labels auto-translated to English
+                Then Send to Damo, or Analyze with AI. Hebrew labels become English.
               </span>
             </button>
             {importState.pages.filter((p) => !p.analyzed).length > 1 && (
@@ -1073,7 +1485,7 @@ export function DrawingImportTab({
             </div>
             {importState.pages.length === 0 ? (
               <div className="px-3 pb-3 text-[11px] text-slate-500">
-                No drawings imported yet. Upload a kitchen or wardrobe PDF/image above.
+                No drawings imported yet. Upload a kitchen or wardrobe PDF/DXF above, then Send to Damo or Analyze.
               </div>
             ) : (
               <div className="px-2 pb-2 space-y-1">
@@ -1124,7 +1536,7 @@ export function DrawingImportTab({
                           e.stopPropagation();
                           void handleDeletePage(pg);
                         }}
-                        className="opacity-0 group-hover:opacity-100 p-1 text-slate-500 hover:text-rose-400 transition"
+                        className="opacity-40 group-hover:opacity-100 focus:opacity-100 p-2 min-h-[32px] min-w-[32px] inline-flex items-center justify-center text-slate-500 hover:text-rose-400 transition"
                         title="Remove page"
                       >
                         <Trash2 size={12} />
@@ -1211,6 +1623,7 @@ export function DrawingImportTab({
                   const selected = activeCab?.id === item.id;
                   const badge = STATUS_BADGE_MAP[item.status];
                   const multiView = item.sourceRefs.length > 1;
+                  const depthConversion = drawingDepthConversion(item, settings);
                   return (
                     <div
                       key={item.id}
@@ -1249,7 +1662,8 @@ export function DrawingImportTab({
                           )}
                         </div>
                         <div className="text-[10px] text-slate-400 mt-0.5 tabular-nums">
-                          {item.widthMm ?? "?"} × {item.heightMm ?? "?"} × {item.depthMm ?? "?"} mm
+                          {item.widthMm ?? "?"} × {item.heightMm ?? "?"} × {item.depthMm ?? "?"} mm overall
+                          {depthConversion ? ` → carcass ${depthConversion.carcassDepthMm} mm` : ""}
                           {item.qty > 1 ? ` · ×${item.qty}` : ""}
                         </div>
                         <div className="flex flex-wrap items-center gap-1 mt-1">
@@ -1258,6 +1672,9 @@ export function DrawingImportTab({
                           </span>
                           <span className="text-[9px] text-slate-500">
                             {item.isUpper ? "Upper" : "Lower"} · {item.wallLabel}
+                            {item.stackLevel !== undefined ? ` · row ${item.stackLevel}` : ""}
+                            {item.xPositionMm != null ? ` · X ${item.xPositionMm}` : ""}
+                            {item.elevationMm ? ` · elev ${item.elevationMm}` : ""}
                           </span>
                           {item.drawerCount > 0 && (
                             <span className="text-[9px] text-slate-400">{item.drawerCount}D</span>
@@ -1453,7 +1870,7 @@ export function DrawingImportTab({
                   </div>
                   <h3 className="text-sm font-semibold text-slate-100">Import an Architectural Drawing</h3>
                   <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                    Upload a kitchen or wardrobe elevation or floor plan (PDF, PNG, JPG). Hebrew and Arabic annotations are automatically translated into English, and every generated unit uses the real parametric cabinet engine.
+                    Upload a kitchen or wardrobe elevation or floor plan (PDF, PNG, JPG). Hebrew and Arabic annotations are automatically translated into English, and every cabinet is made with the real cabinet engine.
                   </p>
                   <button
                     type="button"
@@ -1755,7 +2172,7 @@ export function DrawingImportTab({
                     [
                       ["widthMm", "Width", activeCab.widthMm, activeCab.fieldStatus.widthMm],
                       ["heightMm", "Height", activeCab.heightMm, activeCab.fieldStatus.heightMm],
-                      ["depthMm", "Depth", activeCab.depthMm, activeCab.fieldStatus.depthMm],
+                      ["depthMm", "Overall Depth (CAD)", activeCab.depthMm, activeCab.fieldStatus.depthMm],
                     ] as const
                   ).map(([key, label, value, fStatus]) => (
                     <label key={key} className="space-y-1">
@@ -1782,6 +2199,15 @@ export function DrawingImportTab({
                     </label>
                   ))}
                 </div>
+                {activeDepthConversion && (
+                  <div className="rounded border border-sky-400/25 bg-sky-500/10 px-2 py-1.5 text-[10px] leading-snug text-sky-100 tabular-nums">
+                    CAD overall {activeDepthConversion.overallDepthMm} mm →{" "}
+                    <strong>carcass {activeDepthConversion.carcassDepthMm} mm</strong>{" "}
+                    {activeDepthConversion.hasFront
+                      ? `(−${activeDepthConversion.frontThicknessMm} front −${activeDepthConversion.backThicknessMm} back)`
+                      : `(no front, −${activeDepthConversion.backThicknessMm} back)`}
+                  </div>
+                )}
                 <div className="grid grid-cols-3 gap-2">
                   <label className="space-y-1">
                     <span className="text-[10px] text-slate-400">Qty</span>
@@ -1853,7 +2279,7 @@ export function DrawingImportTab({
                         min={0}
                         max={300}
                         value={activeCab.toeKickHeightMm ?? settings.kickHeight}
-                        onChange={(e) => updateCabinetItem(activeCab.id, { toeKickHeightMm: Math.max(0, Math.round(Number(e.target.value) || 0)) })}
+                        onChange={(e) => updateCabinetItem(activeCab.id, { toeKickHeightMm: Math.min(300, Math.max(0, Math.round(Number(e.target.value) || 0))) })}
                         className="w-16 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
                       />
                     </label>

@@ -62,7 +62,10 @@
     "test:drawerGrooveZip": "esbuild tests/drawerGrooveAndQarnawiZip.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/drawerGrooveZip.cjs --log-level=warning && node .tmp/drawerGrooveZip.cjs",
     "test:assembly": "esbuild tests/assemblyModel.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/assemblyModel.cjs --log-level=warning && node .tmp/assemblyModel.cjs",
     "test:criticalUpgrade": "esbuild tests/studioCriticalUpgrade.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/criticalUpgrade.cjs --log-level=warning && node .tmp/criticalUpgrade.cjs",
-    "test:assemblyQa": "esbuild tests/assemblyQa.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/assemblyQa.cjs --log-level=warning && node .tmp/assemblyQa.cjs"
+    "test:assemblyQa": "esbuild tests/assemblyQa.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/assemblyQa.cjs --log-level=warning && node .tmp/assemblyQa.cjs",
+    "test:drawingImport": "esbuild tests/drawingImport.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/drawingImport.cjs --log-level=warning && node .tmp/drawingImport.cjs",
+    "test:dxfImport": "esbuild tests/dxfImport.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/dxfImport.cjs --log-level=warning && node .tmp/dxfImport.cjs",
+    "test:roomAssembly": "esbuild tests/roomAssembly.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/roomAssembly.cjs --log-level=warning && node .tmp/roomAssembly.cjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
