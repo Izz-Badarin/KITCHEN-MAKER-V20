@@ -3,7 +3,9 @@
  * import (AI Drawing Import tab -> "Create Assembly").
  *
  * The drawing builder creates one CabinetRun per wall/island in drawing
- * order ("A1 Tall Wall", "A2 Window Wall", "Island", "B1 Glass Cabinet").
+ * order (friendly names keep the classification keywords, e.g.
+ * "A2 Sink Wall — Window Back", "A1 Appliance + Pantry Wall (Tall)",
+ * "Island", "B1 Glass Cabinet").
  * Classic Studio shows one run at a time; this module places ALL drawing
  * runs together in one room, like the unrendered 3D view in the drawing
  * PDF: window wall at the back, tall wall on the LEFT side (L-shape with
@@ -26,13 +28,21 @@
  * Cabinet x position, elevation (layout.y) and stack row come from the
  * solved run, which preserves the drawing's xPositionMm/elevationMm.
  *
- * Display-decor limitations (not faked): filler strips only support an
- * oak/white MDF finish, so the oven/microwave dark appliance fronts and
- * the island's red patterned-tile stool side cannot be represented as
- * decor panels — no oak/white panel is substituted for them. Oven-tower
- * drawer/door splits come from the cabinet's generated rows as-is.
+ * Render-fidelity decor (all displayOnly filler strips, overlap-guarded
+ * against placed cabinets, never manufacturing parts): geometric arched
+ * oak frame + patterned-tile back + stone shelves for the arch niche
+ * (radius approx from the drawing notes), B1 oak middle band, dark
+ * oven/microwave appliance fronts sized from the tower rows/notes,
+ * island patterned-tile stool-side back panel, stone splashback on the
+ * wall edge of the back run (split around arch/window/tall unit) and
+ * above the hob, and closure + gypsum strips above the top rows from
+ * the drawing dimensions. Front splits (drawer fronts, door pairs,
+ * flap lines, tall doors) come from the generated rows; display clones
+ * additionally repair known old-generation shapes (oven tower with the
+ * door dropped, pantry door not full-height, wide fridge single door)
+ * on deep-cloned rows only — manufacturing cabinets are never mutated.
  */
-import type { Cabinet, CabinetRun, RoomConfig, Settings } from "../types";
+import type { Cabinet, CabinetRun, FillerStrip, RoomConfig, Settings } from "../types";
 import { solveMultiWallAssembly, type SolvedAssemblyUnit } from "./assemblyModel";
 
 export type RoomRunPlacement = "back" | "right" | "left" | "front" | "island";
@@ -166,32 +176,151 @@ function cabinetText(cabinet: Cabinet): string {
 
 /**
  * Clean unrendered front colour from the drawing material words.
- * Glass first (a glass arch/display stays pale glass), then arch: in the
- * render the arch surround/frame is oak (material E) — only its shelves
- * are stone and its back is patterned tile (B), neither is the front
- * colour, so an arch cabinet must not take a stone tint.
+ * Glass only when the cabinet actually has glass doors (or is named for
+ * glass) — an oven tower whose notes mention dark glass appliance fronts
+ * is FENIX, not glass. Arch surround/frame is oak (material E); only its
+ * shelves are stone and its back is patterned tile (B), neither is the
+ * front colour. Oak/FENIX exact drawing materials: oak = warm
+ * honey-caramel veneer (E), FENIX Bianco Male = warm white (D).
  */
 export function drawingFrontColor(cabinet: Cabinet): string {
+  const name = cabinet.name.toLowerCase();
   const text = cabinetText(cabinet);
-  if (/glass/.test(text)) return "#b9cdd6"; // pale glass blue-grey
-  if (/arch/.test(text)) return "#a9743f"; // oak arch frame/surround
-  if (/oak|veneer|walnut|timber/.test(text)) return "#a9743f"; // warm honey-caramel oak
-  if (/fenix|bianco|white/.test(text)) return "#f4f1ea"; // FENIX warm white
+  const glassDoor = (cabinet.rows ?? []).some((r) =>
+    r.columns.some((c) => c.door?.material === "glass"),
+  );
+  if (glassDoor || /glass/.test(name)) return "#b9cdd6"; // pale glass blue-grey
+  if (/arch/.test(name)) return "#a9743f"; // oak arch frame/surround + oak drawer fronts
+  if (/oak|veneer|walnut|timber/.test(name)) return "#a9743f"; // warm honey-caramel oak (E)
+  if (/fenix|bianco|white/.test(text)) return "#f4f1ea"; // FENIX warm white (D)
+  if (/oak|veneer|walnut|timber/.test(text)) return "#a9743f";
   return "#e9e4da";
 }
 
 /**
  * Display-only handle style for a placed clone: lift-up/flap uppers get a
  * bottom rail, glass fronts a bar; everything else keeps its own style.
- * Drawer/door front splits already come from the generated rows — a
- * cabinet named for drawers whose rows have none is a data fix in the
- * import result, never invented here.
+ * Matched on the cabinet NAME so an oven tower whose notes mention a
+ * flap above the microwave does not get a flap handle on the whole tower.
  */
 function displayHandleStyle(cabinet: Cabinet): Cabinet["handleStyle"] {
-  const text = cabinetText(cabinet);
-  if (/lift[- ]?up|flap/.test(text)) return "rail";
-  if (/glass/.test(text)) return "bar";
+  const name = cabinet.name.toLowerCase();
+  if (/lift[- ]?up|flap/.test(name)) return "rail";
+  if (/glass/.test(name)) return "bar";
   return cabinet.handleStyle;
+}
+
+function kickOf(cabinet: Cabinet): number {
+  return cabinet.hasToeKick ? Math.max(0, cabinet.kickHeight || 100) : 0;
+}
+
+function cmFromText(text: string, pattern: RegExp): number | null {
+  const m = pattern.exec(text);
+  return m ? Math.round(parseFloat(m[1]) * 10) : null;
+}
+
+/**
+ * Display-row repairs for cabinets generated before the drawing-import
+ * front mapping was fixed, applied to a DEEP CLONE of the rows on the
+ * placed display clone only (the manufacturing cabinet keeps its rows):
+ * - oven/microwave tower generated as one full-height internal drawer
+ *   (door dropped) -> drawer + open oven/microwave rows + flap row,
+ *   heights from the notes (oven ~60cm, microwave ~43cm, flap ~57cm);
+ * - pantry internal drawers + shelves with a split door -> one tall
+ *   full-height door (body <= 2200, as in generation);
+ * - wide fridge housing with a single door -> 60+60 door pair.
+ * Returns undefined when the generated rows already read correctly
+ * (drawer fronts, C24/C26-style door pairs, flaps, fridge pair).
+ */
+function displayRows(cabinet: Cabinet): Cabinet["rows"] | undefined {
+  const rows = cabinet.rows ?? [];
+  const text = cabinetText(cabinet);
+  const bodyH = cabinet.height - kickOf(cabinet);
+  const cloneRows = (): Cabinet["rows"] => JSON.parse(JSON.stringify(rows)) as Cabinet["rows"];
+
+  const onlyColumn = rows.length === 1 && rows[0].columns.length === 1 ? rows[0].columns[0] : null;
+  if (
+    /oven/.test(text) &&
+    onlyColumn &&
+    onlyColumn.drawers.length > 0 &&
+    !onlyColumn.door &&
+    bodyH >= 1200
+  ) {
+    const ovenH = cmFromText(text, /oven opening approx\s*(\d+(?:\.\d+)?)\s*cm/) ?? 600;
+    const microwaveH = /microwave/.test(text)
+      ? (cmFromText(text, /microwave opening approx\s*(\d+(?:\.\d+)?)\s*cm/) ?? 450)
+      : 0;
+    let flapH =
+      cmFromText(text, /(?:door\/flap|flap|door) above approx\s*(\d+(?:\.\d+)?)\s*cm/) ??
+      Math.max(300, bodyH - ovenH - microwaveH - 340);
+    let drawerZoneH = bodyH - ovenH - microwaveH - flapH;
+    if (drawerZoneH < 120) {
+      flapH = Math.max(200, flapH - (120 - drawerZoneH));
+      drawerZoneH = bodyH - ovenH - microwaveH - flapH;
+    }
+    if (drawerZoneH >= 80 && flapH >= 120) {
+      const drawer = { ...onlyColumn.drawers[0], frontHeight: drawerZoneH, frontMdf: true };
+      const open = (h: number, id: string): Cabinet["rows"][number] => ({
+        id,
+        h,
+        columns: [{ id: `${id}-col`, width: 0, shelves: 0, door: null, drawers: [] }],
+      });
+      const display: Cabinet["rows"] = [
+        {
+          id: "display-oven-drawer",
+          h: drawerZoneH,
+          columns: [{ id: "display-oven-drawer-col", width: 0, shelves: 0, door: null, drawers: [drawer] }],
+        },
+        open(ovenH, "display-oven-opening"),
+      ];
+      if (microwaveH > 0) display.push(open(microwaveH, "display-microwave-opening"));
+      display.push({
+        id: "display-oven-flap",
+        h: flapH,
+        columns: [
+          {
+            id: "display-oven-flap-col",
+            width: 0,
+            shelves: 0,
+            drawers: [],
+            door: {
+              type: "single",
+              style: "overlay",
+              swing: "left",
+              material: "mdf",
+              mdfThk: 19,
+              hingeBrand: "Universal 35mm",
+              hasHandle: true,
+              handlePos: "bottom",
+            },
+          },
+        ],
+      });
+      return display;
+    }
+  }
+
+  if (rows.length >= 2 && bodyH <= 2200 && /pantry|internal drawer/.test(text)) {
+    const lowerHasDrawers = rows[0].columns.some((c) => c.drawers.length > 0);
+    const upperDoor = rows[rows.length - 1].columns.find((c) => c.door)?.door;
+    if (lowerHasDrawers && upperDoor && !upperDoor.full && upperDoor.material === "mdf") {
+      const cloned = cloneRows();
+      for (const row of cloned) {
+        for (const col of row.columns) {
+          if (col.door) col.door = { ...col.door, full: true };
+        }
+      }
+      return cloned;
+    }
+  }
+
+  if (/fridge/.test(text) && cabinet.width >= 1000 && onlyColumn?.door?.type === "single") {
+    const cloned = cloneRows();
+    cloned[0].columns[0].door = { ...cloned[0].columns[0].door!, type: "double" };
+    return cloned;
+  }
+
+  return undefined;
 }
 
 /**
@@ -240,7 +369,7 @@ export function buildDrawingRoomLayout(
     backDepth + (islands.length ? ISLAND_GAP_MM + islandDepth + FRONT_CLEAR_MM : FRONT_CLEAR_MM),
     2400,
   );
-  const roomHeightMm = Math.max(2400, ...solved.map((s) => s.topMm)) + 150;
+  let roomHeightMm = Math.max(2400, ...solved.map((s) => s.topMm)) + 150;
 
   const positioned: Cabinet[] = [];
   const placedMeta: Array<{ cab: Cabinet; placement: RoomRunPlacement }> = [];
@@ -253,8 +382,10 @@ export function buildDrawingRoomLayout(
   ) => {
     for (const u of s.units) {
       const { x, z } = footprint(u, exactX(u));
+      const rows = displayRows(u.cabinet);
       const clone: Cabinet = {
         ...u.cabinet,
+        ...(rows ? { rows } : {}),
         id: u.instanceKey,
         qty: 1,
         layout: { x: Math.round(x), y: exactY(u) },
@@ -307,8 +438,10 @@ export function buildDrawingRoomLayout(
     place(s, "front", 0, (u, ex) => ({ x: off + ex, z: u.z }));
     frontOffsetX += s.lengthMm + 100;
   }
-  // Island(s): free-standing, parallel to the back wall, centred on it,
-  // fronts facing the front/open side like the drawing render.
+  // Island(s): free-standing, parallel to the back wall, centred on it.
+  // Rot 0 puts the door fronts on the max-z face (toward the kitchen /
+  // back run) and the stool-side back panel on the min-z face toward
+  // the front/open side, like the drawing render.
   let islandZ = roomDepthMm - backDepth - ISLAND_GAP_MM - islandDepth;
   for (const island of islands) {
     // End fillers matching the drawing's first x offset (e.g. 50 + 50):
@@ -328,7 +461,7 @@ export function buildDrawingRoomLayout(
       for (const side of [0, 1]) {
         fillers.push({
           id: `drawing-island-filler-${island.run.id}-${side}`,
-          label: "Island end filler",
+          label: `Island end filler ${firstX}mm (display)`,
           x: side === 0 ? offsetX : offsetX + island.lengthMm,
           y: 0,
           z: islandZ,
@@ -336,22 +469,46 @@ export function buildDrawingRoomLayout(
           height: top,
           depth: island.depthMm,
           mat: "mdf",
+          // End fillers match the island fronts (FENIX white in the drawing).
+          finish: "white",
+          decor: "fenix",
+          displayOnly: true,
         });
       }
+    }
+    // Patterned-tile (B) stool-side back panel: one decor panel across
+    // the island back (min-z face, opposite the door fronts), spanning
+    // cabinets + end fillers, floor to worktop underside. Separate from
+    // the structural island cabinets; pattern is a colour hint only.
+    if (island.units.some((u) => /tile/.test(cabinetText(u.cabinet)))) {
+      fillers.push({
+        id: `drawing-island-tile-back-${island.run.id}`,
+        label: "Island tile back panel, stool side (display, pattern approx)",
+        x: offsetX,
+        y: 0,
+        z: islandZ - 20,
+        width: totalLength,
+        height: top,
+        depth: 18,
+        mat: "mdf",
+        decor: "tile",
+        displayOnly: true,
+      });
     }
     islandZ -= islandDepth + ISLAND_GAP_MM;
   }
 
-  // Display-only decor panels derived from placed clones (filler strips,
-  // MDF, oak finish): thin panels in the cabinet's front plane, offset
-  // 2mm clear of the front face, 18mm deep. A panel is only added when it
-  // overlaps no placed cabinet in 3D. Dark oven/microwave fronts and the
-  // island patterned-tile side have no oak/white representation and are
-  // deliberately not faked (see header note).
+  // Display-only decor derived from placed clones: thin panels in the
+  // cabinet's front plane, 2mm clear of the front face, 18mm deep. A
+  // panel is only added when it overlaps no placed cabinet in 3D (the
+  // arch tile back / stone shelves sit inside the open niche, so they
+  // are guarded against every cabinet EXCEPT their host). Every decor
+  // strip is displayOnly: rendered, never a manufacturing part.
   const DECOR_DEPTH_MM = 18;
   const DECOR_FRONT_OFFSET_MM = 2;
-  const overlapsCabinet = (f: RoomConfig["fillers"][number]): boolean =>
+  const overlapsCabinet = (f: FillerStrip, exceptId?: string): boolean =>
     positioned.some((c) => {
+      if (exceptId && c.id === exceptId) return false;
       const side = c.plan!.rotDeg === 90 || c.plan!.rotDeg === 270;
       const x1 = c.plan!.x;
       const x2 = x1 + (side ? c.depth : c.width);
@@ -365,73 +522,436 @@ export function buildDrawingRoomLayout(
         f.y < y2 && y1 < f.y + f.height
       );
     });
-  const addDecor = (f: RoomConfig["fillers"][number]) => {
-    if (f.width > 0 && f.height > 0 && !overlapsCabinet(f)) fillers.push(f);
+  const addDecor = (f: FillerStrip, exceptId?: string) => {
+    if (f.width > 0 && f.height > 0 && f.depth > 0 && !overlapsCabinet(f, exceptId)) {
+      fillers.push({ ...f, displayOnly: true });
+    }
   };
 
-  // Arch oak frame: left/right/top strips on the arch cabinet's front
-  // face (back run, rot 180, so the front face is plan.z and the room is
-  // toward smaller z). The arch surround is oak in the render.
-  const arch = placedMeta.find(
-    (m) => m.placement === "back" && /arch/.test(cabinetText(m.cab)),
-  )?.cab;
+  /**
+   * Panel in a placed cabinet's front plane. `dx`/`panelWidth` run along
+   * the cabinet width (drawing left-to-right; on the left wall that maps
+   * to decreasing z, which only matters for asymmetric panels), `proudMm`
+   * pushes the panel further out from the front face (handles).
+   */
+  const frontPanel = (
+    cab: Cabinet,
+    placement: RoomRunPlacement,
+    opts: {
+      id: string;
+      label: string;
+      y: number;
+      height: number;
+      dx?: number;
+      panelWidth?: number;
+      inset?: number;
+      proudMm?: number;
+      decor?: FillerStrip["decor"];
+      decorColor?: string;
+      finish?: FillerStrip["finish"];
+    },
+  ): FillerStrip => {
+    const inset = opts.inset ?? 0;
+    const dx = opts.dx ?? inset;
+    const panelWidth = opts.panelWidth ?? cab.width - 2 * inset;
+    const proud = DECOR_FRONT_OFFSET_MM + (opts.proudMm ?? 0);
+    const base: FillerStrip = {
+      id: opts.id,
+      label: opts.label,
+      x: 0,
+      y: opts.y,
+      z: 0,
+      width: panelWidth,
+      height: opts.height,
+      depth: DECOR_DEPTH_MM,
+      mat: "mdf",
+      decor: opts.decor,
+      decorColor: opts.decorColor,
+      finish: opts.finish,
+      displayOnly: true,
+    };
+    switch (placement) {
+      case "back":
+        return { ...base, x: cab.plan!.x + dx, z: cab.plan!.z - proud - DECOR_DEPTH_MM };
+      case "left":
+        return {
+          ...base,
+          x: cab.plan!.x + cab.depth + proud,
+          width: DECOR_DEPTH_MM,
+          z: cab.plan!.z + cab.width - dx - panelWidth,
+          depth: panelWidth,
+        };
+      case "right":
+        return {
+          ...base,
+          x: cab.plan!.x - proud - DECOR_DEPTH_MM,
+          width: DECOR_DEPTH_MM,
+          z: cab.plan!.z + dx,
+          depth: panelWidth,
+        };
+      default: // front / island: front face at plan.z + depth
+        return { ...base, x: cab.plan!.x + dx, z: cab.plan!.z + cab.depth + proud };
+    }
+  };
+
+  // Window range on the back wall (also used to split the splashback).
+  // Drawing sheet: 269cm wide, left edge approx 186cm from the A2 left
+  // (arch 86 + oak 40 + 60), sill approx 95cm, head below the oak row
+  // bottom at 214cm (950 + 1190 = 2140). Clamped to the room width.
+  const windowRange =
+    back && /window/.test(back.run.name.toLowerCase())
+      ? (() => {
+          const widthMm = Math.min(2690, roomWidthMm);
+          return {
+            x: Math.max(0, Math.min(1860, roomWidthMm - widthMm)),
+            widthMm,
+            sillMm: 950,
+            heightMm: 1190,
+          };
+        })()
+      : null;
+
+  // --- Arched niche (C12): geometric oak arch frame + tile back + stone
+  // shelves. The arch cabinet is the open-front/elevated arch unit on
+  // the back run — NOT the arched-niche drawer base below it (matching
+  // plain /arch/ text picked the drawer base and the frame vanished
+  // into the overlap guard). Inner width / radius approx from the
+  // drawing notes (inner ~76cm, radius ~38cm), else width − 100.
+  const archMeta = placedMeta
+    .filter(
+      (m) =>
+        m.placement === "back" &&
+        /arch/.test(m.cab.name.toLowerCase()) &&
+        (m.cab.hasFronts === false || (m.cab.layout?.y ?? 0) > 0),
+    )
+    .sort((a, b) => b.cab.height - a.cab.height)[0];
+  const arch = archMeta?.cab;
   if (arch?.plan && arch.layout) {
-    const FRAME_MM = 40;
-    const z = arch.plan.z - DECOR_FRONT_OFFSET_MM - DECOR_DEPTH_MM;
-    const base = { z, depth: DECOR_DEPTH_MM, mat: "mdf" as const, finish: "oak" as const };
+    const text = cabinetText(arch);
+    const innerWidthMm = Math.min(
+      arch.width - 40,
+      cmFromText(text, /inner width approx\s*(\d+(?:\.\d+)?)\s*cm/) ?? arch.width - 100,
+    );
+    const radiusMm = Math.min(
+      innerWidthMm / 2,
+      cmFromText(text, /arch radius approx\s*(\d+(?:\.\d+)?)\s*cm/) ?? innerWidthMm / 2,
+    );
+    const frameInsetMm = (arch.width - innerWidthMm) / 2;
+    // Curved-top oak surround (arc segments in the scene), driven by the
+    // cabinet width/height; radius approx flagged in the label.
     addDecor({
-      ...base,
-      id: "drawing-arch-frame-left",
-      label: "Arch oak frame left (display)",
+      id: "drawing-arch-frame",
+      label: `Arch oak frame (display, radius approx ${radiusMm}mm)`,
       x: arch.plan.x,
       y: arch.layout.y,
-      width: FRAME_MM,
+      z: arch.plan.z - DECOR_FRONT_OFFSET_MM - DECOR_DEPTH_MM,
+      width: arch.width,
       height: arch.height,
+      depth: DECOR_DEPTH_MM,
+      mat: "mdf",
+      finish: "oak",
+      decor: "oak",
+      shape: "archFrame",
+      archInnerWidthMm: innerWidthMm,
+      archRadiusMm: radiusMm,
     });
-    addDecor({
-      ...base,
-      id: "drawing-arch-frame-right",
-      label: "Arch oak frame right (display)",
-      x: arch.plan.x + arch.width - FRAME_MM,
-      y: arch.layout.y,
-      width: FRAME_MM,
-      height: arch.height,
-    });
-    addDecor({
-      ...base,
-      id: "drawing-arch-frame-top",
-      label: "Arch oak frame top (display)",
-      x: arch.plan.x + FRAME_MM,
-      y: arch.layout.y + arch.height - FRAME_MM,
-      width: arch.width - 2 * FRAME_MM,
-      height: FRAME_MM,
-    });
+    // Patterned-tile (B) back inside the opening, arched top to match.
+    if (/tile/.test(text)) {
+      addDecor(
+        {
+          id: "drawing-arch-tile-back",
+          label: "Arch patterned tile back (display, pattern approx)",
+          x: arch.plan.x + frameInsetMm,
+          y: arch.layout.y,
+          z: arch.plan.z + arch.depth - 15,
+          width: innerWidthMm,
+          height: arch.height - frameInsetMm,
+          depth: 10,
+          mat: "mdf",
+          decor: "tile",
+          shape: "archPanel",
+          archRadiusMm: radiusMm,
+        },
+        arch.id,
+      );
+    }
+    // Stone shelves (A) inside the niche: count from the generated rows,
+    // heights evenly spaced (shelf heights not dimensioned — approx).
+    const shelfCount = (arch.rows ?? []).reduce(
+      (sum, r) => sum + r.columns.reduce((s, c) => s + c.shelves, 0),
+      0,
+    );
+    for (let i = 0; i < shelfCount; i++) {
+      const shelfY = Math.round(arch.layout.y + (arch.height * (i + 1)) / (shelfCount + 1));
+      addDecor(
+        {
+          id: `drawing-arch-stone-shelf-${i}`,
+          label: "Arch stone shelf (display, height approx)",
+          x: arch.plan.x + frameInsetMm,
+          y: shelfY,
+          z: arch.plan.z + 30,
+          width: innerWidthMm,
+          height: 30,
+          depth: Math.max(40, arch.depth - 60),
+          mat: "mdf",
+          decor: "stone",
+        },
+        arch.id,
+      );
+    }
   }
 
-  // B1 glass cabinet oak middle band: 390 high at y=1400 (100 kick +
-  // 1300 lower section) across the cabinet width, in its front plane
-  // (front placement, rot 0, front face at plan.z + depth).
-  const glassFront = placedMeta.find(
-    (m) => m.placement === "front" && /glass/.test(cabinetText(m.cab)),
-  )?.cab;
+  // --- B1 glass cabinet: oak middle band 390 high at y=1400 (100 kick +
+  // 1300 lower glass section; upper glass above the band), across the
+  // cabinet width in its front plane, plus oak side panels when the
+  // drawing body/band is oak. Glass pair split comes from the door spec.
+  const glassMeta = placedMeta.find(
+    (m) => m.placement === "front" && /glass/.test(m.cab.name.toLowerCase()),
+  );
+  const glassFront = glassMeta?.cab;
   if (
     glassFront?.plan &&
     glassFront.layout &&
     glassFront.layout.y <= 1400 &&
     glassFront.layout.y + glassFront.height >= 1400 + 390
   ) {
-    addDecor({
-      id: "drawing-b1-oak-band",
-      label: "B1 glass oak middle band (display)",
-      x: glassFront.plan.x,
-      y: 1400,
-      z: glassFront.plan.z + glassFront.depth + DECOR_FRONT_OFFSET_MM,
-      width: glassFront.width,
-      height: 390,
-      depth: DECOR_DEPTH_MM,
-      mat: "mdf",
-      finish: "oak",
+    addDecor(
+      frontPanel(glassFront, "front", {
+        id: "drawing-b1-oak-band",
+        label: "B1 glass oak middle band 390mm (display)",
+        y: 1400,
+        height: 390,
+        decor: "oak",
+        finish: "oak",
+      }),
+    );
+    if (/oak/.test(cabinetText(glassFront))) {
+      for (const side of [0, 1]) {
+        addDecor({
+          id: `drawing-b1-oak-side-${side}`,
+          label: "B1 glass oak side panel (display)",
+          x: side === 0 ? glassFront.plan.x - DECOR_DEPTH_MM : glassFront.plan.x + glassFront.width,
+          y: glassFront.layout.y,
+          z: glassFront.plan.z,
+          width: DECOR_DEPTH_MM,
+          height: glassFront.height,
+          depth: glassFront.depth,
+          mat: "mdf",
+          finish: "oak",
+          decor: "oak",
+        });
+      }
+    }
+  }
+
+  // --- Dark appliance fronts (oven / microwave): display decor sized
+  // from the tower's open rows (generated rows, or the display-row
+  // repair for older cabinets), with a steel handle strip. Never a
+  // manufacturing part; the cabinet rows keep the openings open.
+  for (const m of placedMeta) {
+    const cab = m.cab;
+    if (!cab.plan || !cab.layout || !/oven/.test(cabinetText(cab))) continue;
+    let rowY = cab.layout.y + kickOf(cab);
+    let applianceIdx = 0;
+    for (const row of cab.rows ?? []) {
+      const isOpen = row.columns.every((c) => !c.door && c.drawers.length === 0 && c.shelves === 0);
+      if (isOpen && row.h >= 200) {
+        const kind = applianceIdx === 0 ? "oven" : "microwave";
+        addDecor(
+          frontPanel(cab, m.placement, {
+            id: `drawing-appliance-${kind}-${cab.id}`,
+            label: `${kind === "oven" ? "Built-in oven" : "Microwave"} dark front (display, opening approx ${row.h}mm)`,
+            y: rowY + 3,
+            height: row.h - 6,
+            inset: 12,
+            decor: "appliance",
+          }),
+        );
+        addDecor(
+          frontPanel(cab, m.placement, {
+            id: `drawing-appliance-${kind}-handle-${cab.id}`,
+            label: `${kind} handle (display)`,
+            y: rowY + row.h - 70,
+            height: 24,
+            inset: 40,
+            proudMm: 14,
+            decor: "steel",
+          }),
+        );
+        applianceIdx++;
+      }
+      rowY += row.h;
+    }
+  }
+
+  // --- Stone splashback (A) on the WALL edge of the back run: behind
+  // the base cabinets against the back wall, from worktop top to the
+  // upper-row underside, split around the arch niche / tall unit
+  // (cabinets standing in that band) and around the window (only a low
+  // strip under the sill there). The auto-countertop backsplash is off
+  // for the drawing room (backsplashH: 0) so no splashback appears on
+  // the island stool side or the front edge of the back run.
+  const subtractRanges = (
+    ranges: Array<[number, number]>,
+    cut: [number, number],
+  ): Array<[number, number]> =>
+    ranges.flatMap(([a, b]) => {
+      if (cut[1] <= a || cut[0] >= b) return [[a, b] as [number, number]];
+      const out: Array<[number, number]> = [];
+      if (cut[0] > a) out.push([a, cut[0]]);
+      if (cut[1] < b) out.push([cut[1], b]);
+      return out;
     });
+  const backMeta = placedMeta.filter((m) => m.placement === "back");
+  const backBases = backMeta.filter((m) => (m.cab.layout?.y ?? 0) === 0 && m.cab.height <= 1050);
+  if (backBases.length > 0) {
+    const baseTop = Math.max(...backBases.map((m) => m.cab.height));
+    const worktopTop = baseTop + 30;
+    const upperBottoms = backMeta
+      .map((m) => m.cab.layout?.y ?? 0)
+      .filter((y) => y > baseTop + 300);
+    const splashTop = upperBottoms.length ? Math.min(...upperBottoms) : worktopTop + 600;
+    let ranges: Array<[number, number]> = [
+      [
+        Math.min(...backBases.map((m) => m.cab.plan!.x)),
+        Math.max(...backBases.map((m) => m.cab.plan!.x + m.cab.width)),
+      ],
+    ];
+    // Cabinets standing in the splashback band (arch niche, tall unit).
+    for (const m of backMeta) {
+      const y = m.cab.layout?.y ?? 0;
+      if (y < splashTop && y + m.cab.height > worktopTop && m.cab.height > 1050) {
+        ranges = subtractRanges(ranges, [m.cab.plan!.x, m.cab.plan!.x + m.cab.width]);
+      }
+    }
+    const z = roomDepthMm - DECOR_DEPTH_MM;
+    const addSplash = (x1: number, x2: number, top: number, id: string) => {
+      if (x2 - x1 < 40 || top <= worktopTop) return;
+      addDecor({
+        id,
+        label: "Stone splashback, back wall (display)",
+        x: x1,
+        y: worktopTop,
+        z,
+        width: x2 - x1,
+        height: top - worktopTop,
+        depth: DECOR_DEPTH_MM,
+        mat: "mdf",
+        decor: "stone",
+      });
+    };
+    let splashIdx = 0;
+    for (const [x1, x2] of ranges) {
+      if (windowRange) {
+        const win: [number, number] = [windowRange.x, windowRange.x + windowRange.widthMm];
+        for (const [a, b] of subtractRanges([[x1, x2]], win)) {
+          addSplash(a, b, splashTop, `drawing-splashback-back-${splashIdx++}`);
+        }
+        // Low stone strip under the window sill, over the sink run.
+        const low1 = Math.max(x1, win[0]);
+        const low2 = Math.min(x2, win[1]);
+        addSplash(low1, low2, windowRange.sillMm, `drawing-splashback-window-sill-${splashIdx++}`);
+      } else {
+        addSplash(x1, x2, splashTop, `drawing-splashback-back-${splashIdx++}`);
+      }
+    }
+  }
+  // Stone splashback above the hob on a side run, against its wall.
+  for (const m of placedMeta) {
+    const cab = m.cab;
+    if (!cab.plan || !cab.layout) continue;
+    if (m.placement !== "left" && m.placement !== "right") continue;
+    if (!/cooktop|hob/.test(cabinetText(cab)) || cab.height > 1050) continue;
+    const worktopTop = cab.height + 30;
+    const upperBottoms = placedMeta
+      .filter((o) => o.placement === m.placement)
+      .map((o) => o.cab.layout?.y ?? 0)
+      .filter((y) => y > cab.height + 300);
+    const splashTop = upperBottoms.length ? Math.min(...upperBottoms) : worktopTop + 600;
+    addDecor({
+      id: `drawing-splashback-hob-${cab.id}`,
+      label: "Stone splashback above hob (display)",
+      x: m.placement === "left" ? 0 : roomWidthMm - DECOR_DEPTH_MM,
+      y: worktopTop,
+      z: cab.plan.z,
+      width: DECOR_DEPTH_MM,
+      height: splashTop - worktopTop,
+      depth: cab.width,
+      mat: "mdf",
+      decor: "stone",
+    });
+  }
+
+  // --- Closures + gypsum above the top rows, from the drawing notes
+  // (A1: 25cm cabinet closure + 15cm gypsum; A2 FENIX row: closure
+  // approx 40cm to ceiling/gypsum — read as 25 closure + 15 gypsum so
+  // both walls meet the same ceiling). Only cabinets at the run top
+  // whose notes mention a closure get a strip, front-flush, coloured
+  // like their fronts; one gypsum strip spans the run above them.
+  for (const placementKind of ["back", "left", "right", "front"] as const) {
+    const mentioning = placedMeta.filter(
+      (m) => m.placement === placementKind && /closure/.test(cabinetText(m.cab)),
+    );
+    if (mentioning.length === 0) continue;
+    const topY = Math.max(...mentioning.map((m) => (m.cab.layout?.y ?? 0) + m.cab.height));
+    const topCabs = mentioning.filter(
+      (m) => Math.abs((m.cab.layout?.y ?? 0) + m.cab.height - topY) <= 10,
+    );
+    let gypsumH = 0;
+    let closureTop = topY;
+    for (const m of topCabs) {
+      const cab = m.cab;
+      if (!cab.plan) continue;
+      const text = cabinetText(cab);
+      const closureH =
+        cmFromText(text, /(\d+(?:\.\d+)?)\s*cm cabinet closure/) ??
+        cmFromText(text, /closure above approx\s*(\d+(?:\.\d+)?)\s*cm/) ??
+        cmFromText(text, /closure above:?\s*(\d+(?:\.\d+)?)\s*cm/);
+      if (!closureH) continue;
+      const gypsumParsed = cmFromText(text, /(\d+(?:\.\d+)?)\s*cm gypsum/);
+      const gypsumForCab = gypsumParsed ?? (closureH >= 350 ? 150 : 0);
+      const panelH = gypsumParsed ? closureH : closureH - gypsumForCab;
+      gypsumH = Math.max(gypsumH, gypsumForCab);
+      closureTop = Math.max(closureTop, topY + panelH);
+      const side = placementKind === "left" || placementKind === "right";
+      addDecor({
+        id: `drawing-closure-${placementKind}-${cab.id}`,
+        label: `Cabinet closure ${panelH}mm above top row (display, drawing)`,
+        x: cab.plan.x,
+        y: topY,
+        z: cab.plan.z,
+        width: side ? cab.depth : cab.width,
+        height: panelH,
+        depth: side ? cab.width : cab.depth,
+        mat: "mdf",
+        decor: "fenix",
+        decorColor: cab.roomFinishColor,
+      });
+    }
+    if (gypsumH > 0 && closureTop > topY) {
+      const side = placementKind === "left" || placementKind === "right";
+      const x1 = Math.min(...topCabs.map((m) => m.cab.plan!.x));
+      const x2 = Math.max(
+        ...topCabs.map((m) => m.cab.plan!.x + (side ? m.cab.depth : m.cab.width)),
+      );
+      const z1 = Math.min(...topCabs.map((m) => m.cab.plan!.z));
+      const z2 = Math.max(
+        ...topCabs.map((m) => m.cab.plan!.z + (side ? m.cab.width : m.cab.depth)),
+      );
+      addDecor({
+        id: `drawing-gypsum-${placementKind}`,
+        label: `Gypsum bulkhead ${gypsumH}mm above closure (display, drawing)`,
+        x: x1,
+        y: closureTop,
+        z: z1,
+        width: x2 - x1,
+        height: gypsumH,
+        depth: z2 - z1,
+        mat: "mdf",
+        decor: "gypsum",
+      });
+      roomHeightMm = Math.max(roomHeightMm, closureTop + gypsumH);
+    }
   }
 
   const walls: RoomConfig["walls"] = [
@@ -467,22 +987,18 @@ export function buildDrawingRoomLayout(
     },
   ];
 
-  // Window on the back (A2) wall from the drawing sheet: 269cm wide ×
-  // 124cm high, left edge approx 186cm from the A2 left (arch 86 + oak
-  // 40 + 60), sill approx 95cm, head below the oak row bottom at 214cm
-  // (950 + 1190 = 2140). Width/offset clamp to the room when narrower.
+  // Window opening on the back (A2) wall (range computed with decor).
   const openings: RoomConfig["openings"] = [];
-  if (back && /window/.test(back.run.name.toLowerCase())) {
-    const widthMm = Math.min(2690, roomWidthMm);
+  if (windowRange) {
     openings.push({
       id: "drawing-room-window",
       wallId: "drawing-room-back",
       kind: "window",
       // Wall segment runs x=0 -> roomWidthMm at the back; offset from x1.
-      offsetMm: Math.max(0, Math.min(1860, roomWidthMm - widthMm)),
-      widthMm,
-      heightMm: 1190,
-      sillMm: 950,
+      offsetMm: windowRange.x,
+      widthMm: windowRange.widthMm,
+      heightMm: windowRange.heightMm,
+      sillMm: windowRange.sillMm,
       label: "Window 2690×1240 (drawing, sill approx)",
     });
   }
@@ -498,10 +1014,10 @@ export function buildDrawingRoomLayout(
       thickness: 30,
       frontOverhang: 20,
       sideOverhang: 10,
-      // Stone splashback hint behind the A2 base run + worktop (worktop
-      // top ~900 toward the oak underside ~2140 is the window zone, so
-      // this is a hint height, not a measured panel).
-      backsplashH: 600,
+      // No auto splashback: explicit stone splashback decor sits on the
+      // wall edge of the back run / above the hob (see decor above), so
+      // nothing appears on the island stool side or a run's front edge.
+      backsplashH: 0,
       materialName: "Stone worktop (drawing)",
       color: "#e8e2d6",
     },

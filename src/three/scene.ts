@@ -9,6 +9,7 @@ import type {
   CoverPanel,
   DecorativeEngravingConfig,
   DoorSpec,
+  FillerStrip,
   IntegratedHandleFinish,
   PanelItem,
   PlywoodMaterial,
@@ -3548,6 +3549,22 @@ export class CabinetViewer {
   /** Compute bounding box across both cabinet meshes AND visible Studio presentation elements. */
   private sceneBoundsForFraming(): THREE.Box3 {
     const bbox = modelBounds(this.builtWrap);
+    // Display decor (arch frame, closures/gypsum above the top rows,
+    // island tile back) can extend beyond the cabinet bounds — frame it
+    // too, without pulling in the floor/walls helper geometry.
+    if (this.roomGroup.children.length > 0) {
+      this.roomGroup.updateWorldMatrix(true, true);
+      const t = new THREE.Box3();
+      this.roomGroup.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh || !m.geometry || !m.userData?.displayOnly) return;
+        if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+        if (m.geometry.boundingBox) {
+          t.copy(m.geometry.boundingBox).applyMatrix4(m.matrixWorld);
+          bbox.union(t);
+        }
+      });
+    }
     if (this.studioElementsGroup.children.length > 0) {
       this.studioElementsGroup.updateWorldMatrix(true, true);
       const t = new THREE.Box3();
@@ -5050,6 +5067,179 @@ export class CabinetViewer {
   }
 }
 
+/* ---- room filler / display-decor rendering (arch, tile, appliances) ---- */
+
+let tileTex: THREE.CanvasTexture | null = null;
+/** Patterned-tile hint texture (drawing material B): cream ground with a
+ *  terracotta diamond motif. A colour/pattern hint only — not a measured
+ *  tile layout. */
+function getTileTexture(): THREE.CanvasTexture {
+  if (tileTex) return tileTex;
+  const c = document.createElement("canvas");
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#e9ddc8";
+  ctx.fillRect(0, 0, 256, 256);
+  const cell = 64;
+  for (let gy = 0; gy < 4; gy++) {
+    for (let gx = 0; gx < 4; gx++) {
+      const cx = gx * cell + cell / 2;
+      const cy = gy * cell + cell / 2;
+      ctx.strokeStyle = "rgba(146,84,52,0.85)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 24);
+      ctx.lineTo(cx + 24, cy);
+      ctx.lineTo(cx, cy + 24);
+      ctx.lineTo(cx - 24, cy);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.fillStyle = (gx + gy) % 2 === 0 ? "#a8552f" : "#7d8a6a";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(146,84,52,0.55)";
+      for (const [dx, dy] of [[-24, -24], [24, -24], [-24, 24], [24, 24]] as const) {
+        ctx.beginPath();
+        ctx.arc(cx + dx, cy + dy, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.strokeStyle = "rgba(120,96,70,0.5)";
+  ctx.lineWidth = 2;
+  for (let i = 0; i <= 4; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * cell, 0);
+    ctx.lineTo(i * cell, 256);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, i * cell);
+    ctx.lineTo(256, i * cell);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  tex.userData.__shared = true;
+  tileTex = tex;
+  return tex;
+}
+
+/**
+ * Material for a room filler strip. Honours the strip's own finish/decor:
+ * oak finish (or decor "oak") renders warm oak with grain, white/FENIX
+ * renders warm white, and display decor kinds (tile, dark appliance
+ * glass, stone, gypsum, steel, glass) render as themselves. Previously
+ * every MDF filler took the global MDF colour, so an oak arch frame /
+ * oak band rendered the same colour as a white filler.
+ */
+function fillerMaterial(
+  f: FillerStrip,
+  S: Settings,
+  isCategoryColor: boolean,
+  arch: ReturnType<typeof getArchitecturalPalette>,
+): THREE.Material {
+  if (isCategoryColor && !f.displayOnly && !f.decor) {
+    return new THREE.MeshStandardMaterial({ color: arch.filler3D, roughness: 0.55 });
+  }
+  const decor = f.decor ?? (f.finish === "oak" ? "oak" : f.finish === "white" ? "fenix" : undefined);
+  const extruded = f.shape === "archPanel" || f.shape === "archFrame";
+  // ExtrudeGeometry UVs are in shape millimetres; box UVs are 0..1.
+  const repeatX = extruded ? 1 / 600 : Math.max(0.25, f.width / 600);
+  const repeatY = extruded ? 1 / 600 : Math.max(0.25, f.height / 600);
+  switch (decor) {
+    case "oak":
+      return new THREE.MeshStandardMaterial({
+        map: getWoodTextureVariant(repeatX, repeatY, true),
+        color: f.decorColor ?? "#a9743f",
+        roughness: 0.62,
+        metalness: 0.04,
+      });
+    case "fenix":
+      return new THREE.MeshStandardMaterial({ color: f.decorColor ?? "#f4f1ea", roughness: 0.5, metalness: 0.02 });
+    case "tile": {
+      const map = getTileTexture().clone();
+      map.needsUpdate = true;
+      map.repeat.set(extruded ? 1 / 300 : Math.max(0.5, f.width / 300), extruded ? 1 / 300 : Math.max(0.5, f.height / 300));
+      return new THREE.MeshStandardMaterial({ map, color: f.decorColor ?? "#ffffff", roughness: 0.35, metalness: 0.02 });
+    }
+    case "appliance":
+      // Dark glass oven/microwave front (display decor only).
+      return new THREE.MeshStandardMaterial({ color: f.decorColor ?? "#17191d", roughness: 0.16, metalness: 0.35 });
+    case "steel":
+      return new THREE.MeshStandardMaterial({ color: f.decorColor ?? "#c9ccd4", roughness: 0.3, metalness: 0.85 });
+    case "stone":
+      return new THREE.MeshStandardMaterial({ color: f.decorColor ?? "#e8e2d6", roughness: 0.28, metalness: 0.08 });
+    case "gypsum":
+      return new THREE.MeshStandardMaterial({ color: f.decorColor ?? "#efece6", roughness: 0.95, metalness: 0 });
+    case "glass":
+      return new THREE.MeshStandardMaterial({
+        color: f.decorColor ?? "#b9cdd6",
+        roughness: 0.08,
+        metalness: 0.1,
+        transparent: true,
+        opacity: 0.45,
+        depthWrite: false,
+      });
+    default:
+      return f.mat === "mdf"
+        ? new THREE.MeshStandardMaterial({ color: f.decorColor ?? S.colorMdf, roughness: 0.6 })
+        : new THREE.MeshStandardMaterial({ color: f.decorColor ?? plyMaterialById(S, f.matId ?? null).color, roughness: 0.72 });
+  }
+}
+
+/**
+ * Geometric arch decor: an extruded shape whose top is a true semicircular
+ * arc (48 curve segments), not a flat image. "archPanel" is a solid
+ * arched panel (tile back); "archFrame" is the arched surround ring
+ * around an opening of archInnerWidthMm (oak frame). Radius is approx
+ * from the drawing (inner width / 2, e.g. ~380mm for a ~760mm opening).
+ * Geometry is centred so rotDeg rotates about the strip centre.
+ */
+function archDecorGeometry(f: FillerStrip): THREE.ExtrudeGeometry {
+  const w = Math.max(40, f.width);
+  const h = Math.max(40, f.height);
+  const shape = new THREE.Shape();
+  if (f.shape === "archFrame") {
+    const rOut = w / 2;
+    const centreY = h - rOut;
+    shape.moveTo(0, 0);
+    shape.lineTo(w, 0);
+    shape.lineTo(w, centreY);
+    shape.absarc(w / 2, centreY, rOut, 0, Math.PI, false);
+    shape.lineTo(0, 0);
+    const innerW = Math.max(40, Math.min(w - 20, f.archInnerWidthMm ?? w - 100));
+    const rIn = Math.max(20, Math.min(innerW / 2, f.archRadiusMm ?? innerW / 2));
+    const inset = (w - innerW) / 2;
+    const hole = new THREE.Path();
+    hole.moveTo(inset, 0);
+    hole.lineTo(inset, centreY);
+    hole.absarc(w / 2, centreY, rIn, Math.PI, 0, true);
+    hole.lineTo(w - inset, 0);
+    hole.lineTo(inset, 0);
+    shape.holes.push(hole);
+  } else {
+    const r = Math.max(20, Math.min(w / 2, f.archRadiusMm ?? w / 2));
+    const springY = h - r;
+    shape.moveTo(0, 0);
+    shape.lineTo(w, 0);
+    shape.lineTo(w, springY);
+    shape.absarc(w / 2, springY, r, 0, Math.PI, false);
+    shape.lineTo(0, 0);
+  }
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: Math.max(2, f.depth),
+    bevelEnabled: false,
+    curveSegments: 48,
+  });
+  geo.translate(-w / 2, -h / 2, -Math.max(2, f.depth) / 2);
+  return geo;
+}
+
 function buildRoom3D(
   room: RoomConfig,
   cabs: Cabinet[],
@@ -5248,15 +5438,17 @@ function buildRoom3D(
   }
 
   for (const f of room.fillers ?? []) {
-    const mat = isCategoryColor
-      ? new THREE.MeshStandardMaterial({ color: arch.filler3D, roughness: 0.55 })
-      : f.mat === "mdf"
-        ? new THREE.MeshStandardMaterial({ color: S.colorMdf, roughness: 0.6 })
-        : new THREE.MeshStandardMaterial({ color: plyMaterialById(S, f.matId ?? null).color, roughness: 0.72 });
-    const fm = new THREE.Mesh(new THREE.BoxGeometry(f.width, f.height, f.depth), mat);
+    const mat = fillerMaterial(f, S, isCategoryColor, arch);
+    const isArch = f.shape === "archPanel" || f.shape === "archFrame";
+    const fm = new THREE.Mesh(
+      isArch ? archDecorGeometry(f) : new THREE.BoxGeometry(f.width, f.height, f.depth),
+      mat,
+    );
     fm.position.set(f.x + f.width / 2, f.y + f.height / 2, f.z + f.depth / 2);
+    if (f.rotDeg) fm.rotation.y = THREE.MathUtils.degToRad(f.rotDeg);
     fm.castShadow = true;
     fm.receiveShadow = true;
+    fm.userData = { fillerId: f.id, displayOnly: !!f.displayOnly };
     grp.add(fm);
   }
 
@@ -5302,9 +5494,52 @@ function buildRoom3D(
       }
 
       if (slab.backsplashH > 0) {
-        const bs = new THREE.Mesh(new THREE.BoxGeometry(slab.width, slab.backsplashH, 18), ctMat);
-        bs.position.set(slab.x + slab.width / 2, slab.y + slab.thickness + slab.backsplashH / 2, slab.z + 9);
-        grp.add(bs);
+        // Splashback belongs on the slab edge against a wall — not always
+        // the min-z edge (that put it on the FRONT edge of a back-wall run
+        // and on the stool side of an island). Pick the slab edge closest
+        // to an axis-aligned wall line; a slab near no wall (island) gets
+        // no splashback. With no walls at all, keep the legacy min-z edge.
+        const bsY = slab.y + slab.thickness + slab.backsplashH / 2;
+        let best: { dist: number; edge: "zMin" | "zMax" | "xMin" | "xMax" } | null = null;
+        for (const w of walls) {
+          if (Math.abs(w.y1 - w.y2) < 1) {
+            // Horizontal wall (constant z = w.y1), spanning x w.x1..w.x2.
+            const lo = Math.min(w.x1, w.x2);
+            const hi = Math.max(w.x1, w.x2);
+            if (slab.x + slab.width < lo || slab.x > hi) continue;
+            for (const [edge, z] of [["zMin", slab.z], ["zMax", slab.z + slab.depth]] as const) {
+              const dist = Math.abs(z - w.y1);
+              if (!best || dist < best.dist) best = { dist, edge };
+            }
+          } else if (Math.abs(w.x1 - w.x2) < 1) {
+            // Vertical wall (constant x = w.x1), spanning z w.y1..w.y2.
+            const lo = Math.min(w.y1, w.y2);
+            const hi = Math.max(w.y1, w.y2);
+            if (slab.z + slab.depth < lo || slab.z > hi) continue;
+            for (const [edge, x] of [["xMin", slab.x], ["xMax", slab.x + slab.width]] as const) {
+              const dist = Math.abs(x - w.x1);
+              if (!best || dist < best.dist) best = { dist, edge };
+            }
+          }
+        }
+        const edge = walls.length === 0 ? "zMin" : best && best.dist <= 300 ? best.edge : null;
+        if (edge === "zMin" || edge === "zMax") {
+          const bs = new THREE.Mesh(new THREE.BoxGeometry(slab.width, slab.backsplashH, 18), ctMat);
+          bs.position.set(
+            slab.x + slab.width / 2,
+            bsY,
+            edge === "zMin" ? slab.z + 9 : slab.z + slab.depth - 9,
+          );
+          grp.add(bs);
+        } else if (edge === "xMin" || edge === "xMax") {
+          const bs = new THREE.Mesh(new THREE.BoxGeometry(18, slab.backsplashH, slab.depth), ctMat);
+          bs.position.set(
+            edge === "xMin" ? slab.x + 9 : slab.x + slab.width - 9,
+            bsY,
+            slab.z + slab.depth / 2,
+          );
+          grp.add(bs);
+        }
       }
 
       for (const co of slab.cutouts) {

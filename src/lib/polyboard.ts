@@ -1464,6 +1464,10 @@ export function generateRoomParts(project: ProjectInfo | undefined | null, cabs:
   const parts: Part[] = [];
 
   for (const f of room.fillers ?? []) {
+    // Display-only decor (arch frame, tile back, appliance fronts, stone
+    // splashback, closures from the drawing room view) is never a
+    // manufacturing part, even if persisted into a project room config.
+    if (f.displayOnly) continue;
     const mat = f.mat ?? "mdf";
     const thk = mat === "mdf" ? S.mdfThk : S.bodyThk;
     const isOak = mat === "mdf" ? (f.finish ?? S.mdfFinish) === "oak" : false;

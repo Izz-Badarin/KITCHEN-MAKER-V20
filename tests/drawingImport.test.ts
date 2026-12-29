@@ -5,6 +5,7 @@ import {
   buildAssemblyRunFromDrawing,
   buildAssemblyRunsFromDrawing,
   convertMeasurementToMm,
+  drawingRunDisplayName,
   drawingDepthConversion,
   generateCabinetFromDrawingItem,
   inferCabinetTypeFromText,
@@ -489,7 +490,7 @@ const preciseProj: ProjectInfo = {
 };
 const runs = buildAssemblyRunsFromDrawing(preciseItems, preciseCabs, preciseProj);
 assert.equal(runs.length, 2);
-assert.equal(runs[0].name, "A2 Window Wall"); // first-seen wall order, not alphabetical
+assert.equal(runs[0].name, "A2 Sink Wall — Window Back"); // friendly name, keywords kept, first-seen order
 assert.equal(runs[1].name, "Island"); // island gets its own exact view
 assert.equal(runs[0].shape, "straight");
 assert.equal(runs[1].shape, "straight");
@@ -521,6 +522,15 @@ assert.equal(runs[0].labelsByCabinetId?.[preciseItems[0].generatedCabinetId!], "
 const rerunProj: ProjectInfo = { ...preciseProj, cabinetRuns: runs };
 const runsAgain = buildAssemblyRunsFromDrawing(preciseItems, preciseCabs, rerunProj);
 assert.deepEqual(runsAgain.map((r) => r.id), runs.map((r) => r.id));
+// Runs created before friendly naming (plain drawing label) are renamed
+// in place, not duplicated.
+const oldNameProj: ProjectInfo = {
+  ...preciseProj,
+  cabinetRuns: runs.map((r, i) => ({ ...r, name: i === 0 ? "A2 Window Wall" : r.name })),
+};
+const renamedRuns = buildAssemblyRunsFromDrawing(preciseItems, preciseCabs, oldNameProj);
+assert.deepEqual(renamedRuns.map((r) => r.id), runs.map((r) => r.id));
+assert.equal(renamedRuns[0].name, "A2 Sink Wall — Window Back");
 
 // Older extraction without stackLevel/x: rows derived from elevation clusters.
 const legacyItems = updatedItems.map((i) => ({ ...i, xPositionMm: null, stackLevel: undefined }));
@@ -732,5 +742,105 @@ assert.equal(mapState.find((c) => c.drawingId === "G01"), otherPageItems[0]);
 // Third import still stable.
 mapState = replacePageDrawingCabinets(mapState, "pg-map", makeMapPage());
 assert.equal(mapState.length, 41);
+
+
+// 16. Front splits from the drawing: oven tower, pantry, fridge, door pairs
+const frontSplitItems = normalizeAiAnalysisResult({
+  pageId: "pg-fronts",
+  pageIndex: 0,
+  viewKind: "elevation",
+  defaultWallLabel: "A1 Tall Wall",
+  detectedUnit: "cm",
+  rawCabinets: [
+    {
+      drawingId: "C03", name: "Oven & microwave tower — 60 wide", cabinetType: "tall",
+      width: 60, height: 204, depth: 60, unit: "cm",
+      wallLabel: "A1 Tall Wall", orderIndex: 0, xPosition: 210, elevation: 0, stackLevel: 0,
+      isUpper: false, hasToeKick: true, toeKickHeightMm: 100,
+      drawerCount: 1, shelfCount: 0, dividerCount: 0, doorKind: "single",
+      applianceNote: "Microwave + Built-in Oven",
+      notes: "INSIDE: drawer below, built-in oven opening approx 60cm high, microwave opening approx 43cm high, FENIX door/flap above approx 57cm.",
+      confidence: 0.9, box: { x: 0.1, y: 0.1, w: 0.1, h: 0.8 },
+    },
+    {
+      drawingId: "C02", name: "Pantry cabinet — 60 wide", cabinetType: "tall",
+      width: 60, height: 204, depth: 60, unit: "cm",
+      wallLabel: "A1 Tall Wall", orderIndex: 1, xPosition: 90, elevation: 0, stackLevel: 0,
+      isUpper: false, hasToeKick: true, toeKickHeightMm: 100,
+      drawerCount: 3, drawerHeightsMm: [240, 290, 290], shelfCount: 3, dividerCount: 0, doorKind: "single",
+      notes: "INSIDE: 3 internal drawers lower, shelves upper, one tall FENIX door front 60x204.",
+      confidence: 0.9, box: { x: 0.2, y: 0.1, w: 0.1, h: 0.8 },
+    },
+    {
+      drawingId: "C04", name: "Flush fridge housing — 120 wide", cabinetType: "fridgeHousing",
+      width: 120, height: 204, depth: 65, unit: "cm",
+      wallLabel: "A1 Tall Wall", orderIndex: 2, xPosition: 270, elevation: 0, stackLevel: 0,
+      isUpper: false, hasToeKick: true, toeKickHeightMm: 100,
+      drawerCount: 0, shelfCount: 0, dividerCount: 0, doorKind: "double",
+      applianceNote: "Fridge",
+      notes: "INSIDE: flush fridge, two tall FENIX front panels 60+60.",
+      confidence: 0.9, box: { x: 0.3, y: 0.1, w: 0.2, h: 0.8 },
+    },
+    {
+      drawingId: "C24", name: "Base door cabinet — 100 wide", cabinetType: "base",
+      width: 100, height: 87, depth: 60, unit: "cm",
+      wallLabel: "A2 Window Wall", orderIndex: 0, xPosition: 81, elevation: 0, stackLevel: 0,
+      isUpper: false, hasToeKick: true, toeKickHeightMm: 100,
+      drawerCount: 0, shelfCount: 1, dividerCount: 0, doorKind: "double",
+      confidence: 0.9, box: { x: 0.4, y: 0.6, w: 0.15, h: 0.3 },
+    },
+    {
+      drawingId: "C26", name: "Sink cabinet — 90 wide", cabinetType: "sinkBase",
+      width: 90, height: 87, depth: 60, unit: "cm",
+      wallLabel: "A2 Window Wall", orderIndex: 1, xPosition: 241, elevation: 0, stackLevel: 0,
+      isUpper: false, hasToeKick: true, toeKickHeightMm: 100,
+      drawerCount: 0, shelfCount: 0, dividerCount: 0, doorKind: "double",
+      applianceNote: "Sink",
+      confidence: 0.9, box: { x: 0.5, y: 0.6, w: 0.15, h: 0.3 },
+    },
+  ],
+  rawChains: [],
+}).cabinets;
+const frontCabs = frontSplitItems.map(
+  (item) => generateCabinetFromDrawingItem(item, "imp-fronts", izzatSettings, []).cabinet,
+);
+const [ovenCab, pantryCab, fridgeCab, doorPairCab, sinkPairCab] = frontCabs;
+// Oven tower: drawer 340 + oven 600 + microwave 430 + flap 570 = body 1940,
+// drawer front visible MDF, appliance rows open (no door/shelves), flap on top.
+assert.deepEqual(ovenCab.rows.map((r) => r.h), [340, 600, 430, 570]);
+assert.equal(ovenCab.rows[0].columns[0].drawers.length, 1);
+assert.equal(ovenCab.rows[0].columns[0].drawers[0].frontMdf, true);
+assert.equal(ovenCab.rows[1].columns[0].door, null);
+assert.equal(ovenCab.rows[2].columns[0].door, null);
+assert.equal(ovenCab.rows[3].columns[0].door?.type, "single");
+assert.equal(ovenCab.depth, 576); // carcass, overall 600 − 19 front − 5 back
+assert.equal(ovenCab.methodId ?? null, null);
+// Pantry: internal drawer zone = explicit heights sum, one tall full door.
+assert.deepEqual(pantryCab.rows.map((r) => r.h), [820, 1120]);
+assert.deepEqual(
+  pantryCab.rows[0].columns[0].drawers.map((d) => d.frontHeight),
+  [240, 290, 290],
+);
+assert.ok(pantryCab.rows[0].columns[0].drawers.every((d) => !d.frontMdf), "internal drawers");
+assert.equal(pantryCab.rows[1].columns[0].door?.full, true, "one tall door front");
+assert.equal(pantryCab.rows[1].columns[0].shelves, 3);
+// Fridge 60+60 pair, base/sink door pairs.
+assert.equal(fridgeCab.rows[0].columns[0].door?.type, "double");
+assert.equal(fridgeCab.depth, 626); // 650 overall − 19 − 5
+assert.equal(doorPairCab.rows[0].columns[0].door?.type, "double");
+assert.equal(sinkPairCab.rows[0].columns[0].door?.type, "double");
+
+// 17. Friendly run names keep room-classification keywords
+assert.equal(
+  drawingRunDisplayName("A2 Window Wall", frontSplitItems.filter((i) => i.wallLabel === "A2 Window Wall")),
+  "A2 Sink Wall — Window Back",
+);
+assert.equal(
+  drawingRunDisplayName("A1 Tall Wall", frontSplitItems.filter((i) => i.wallLabel === "A1 Tall Wall")),
+  "A1 Appliance + Pantry Wall (Tall)",
+);
+assert.equal(drawingRunDisplayName("Island", []), "Island");
+assert.equal(drawingRunDisplayName("B1 Glass Cabinet", []), "B1 Glass Cabinet");
+assert.equal(drawingRunDisplayName("Wardrobe Wall", []), "Wardrobe Wall");
 
 console.log("PASS: drawingImport.test.ts — all AI Drawing Import checks passed.");

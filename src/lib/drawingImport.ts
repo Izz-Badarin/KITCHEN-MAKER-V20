@@ -1018,22 +1018,73 @@ function buildRowsFromDrawingItem(
   const slideDepthCm = slideDepthForCabinet(carcassDepthMm, TYPE_META[item.cabinetType].kitchen);
   // Visible drawer fronts are MDF fronts; drawers behind a door are internal.
   const drawerFrontMdf = item.doorKind === "none";
-  const buildDrawers = (count: number, zoneH: number) => {
+  const explicitDrawerHeights = (item.drawerHeightsMm ?? []).filter(
+    (v) => Number.isFinite(v) && v >= 50,
+  );
+  const buildDrawers = (count: number, zoneH: number, frontMdf = drawerFrontMdf) => {
     if (count <= 0) return [];
-    const explicitHeights = (item.drawerHeightsMm ?? []).filter((v) => Number.isFinite(v) && v >= 50);
-    if (explicitHeights.length === count) {
-      return explicitHeights.map((fh) =>
-        mkDrawer(Math.round(fh), { frontMdf: drawerFrontMdf, slideDepthCm }),
+    if (explicitDrawerHeights.length === count) {
+      return explicitDrawerHeights.map((fh) =>
+        mkDrawer(Math.round(fh), { frontMdf, slideDepthCm }),
       );
     }
     const baseEach = Math.floor(zoneH / count);
     return Array.from({ length: count }, (_, i) =>
       mkDrawer(i === count - 1 ? zoneH - baseEach * (count - 1) : baseEach, {
-        frontMdf: drawerFrontMdf,
+        frontMdf,
         slideDepthCm,
       }),
     );
   };
+
+  // Oven / microwave tower: drawer below, open appliance opening(s), door
+  // or flap above (e.g. drawer + oven ~60cm + microwave ~43cm + flap
+  // ~57cm). Previously this fell into the drawer-only branch and the door
+  // was dropped, leaving one full-height internal drawer. Opening heights
+  // come from the drawing notes when read (approx — confirm appliance
+  // models before cutting); the drawer takes the remainder so the rows
+  // sum to the body height. The drawer front is a visible MDF front here,
+  // unlike internal pantry drawers behind a door.
+  const applianceText = `${item.applianceNote ?? ""} ${item.name} ${item.notes ?? ""}`.toLowerCase();
+  if (drawerCount > 0 && shelfCount === 0 && door && /oven/.test(applianceText) && safeH >= 1200) {
+    const cmFromNotes = (pattern: RegExp): number | null => {
+      const m = pattern.exec(applianceText);
+      return m ? Math.round(parseFloat(m[1]) * 10) : null;
+    };
+    const ovenH = cmFromNotes(/oven opening approx\s*(\d+(?:\.\d+)?)\s*cm/) ?? 600;
+    const microwaveH = /microwave/.test(applianceText)
+      ? (cmFromNotes(/microwave opening approx\s*(\d+(?:\.\d+)?)\s*cm/) ?? 450)
+      : 0;
+    let flapH =
+      cmFromNotes(/(?:door\/flap|flap|door) above approx\s*(\d+(?:\.\d+)?)\s*cm/) ??
+      Math.max(300, safeH - ovenH - microwaveH - 340);
+    let drawerZoneH = safeH - ovenH - microwaveH - flapH;
+    if (drawerZoneH < 120) {
+      flapH = Math.max(200, flapH - (120 - drawerZoneH));
+      drawerZoneH = safeH - ovenH - microwaveH - flapH;
+    }
+    if (drawerZoneH >= 80 && flapH >= 120) {
+      const rows: RowSpec[] = [
+        {
+          id: uid(),
+          h: drawerZoneH,
+          columns: [mkColumn({ drawers: buildDrawers(drawerCount, drawerZoneH, true) })],
+        },
+        // Open appliance openings: no door, no shelves — the dark appliance
+        // fronts are display decor in the room view, not cabinet parts.
+        { id: uid(), h: ovenH, columns: [mkColumn({ shelves: 0, door: null })] },
+      ];
+      if (microwaveH > 0) {
+        rows.push({ id: uid(), h: microwaveH, columns: [mkColumn({ shelves: 0, door: null })] });
+      }
+      rows.push({
+        id: uid(),
+        h: flapH,
+        columns: [mkColumn({ shelves: 0, door: { ...door, handlePos: "bottom" } })],
+      });
+      return rows;
+    }
+  }
 
   // Vertical dividers -> split column into sub-compartments (preserving shelves inside each compartment)
   const dividerCount = Math.max(0, Math.round(item.dividerCount));
@@ -1051,10 +1102,28 @@ function buildRowsFromDrawingItem(
     return [{ id: uid(), h: safeH, columns: cols }];
   }
 
-  // Tall / oven / pantry cabinet with both drawers AND shelves or appliance opening
+  // Tall / pantry cabinet with both drawers AND shelves: the drawers are
+  // internal (behind the door), so a single/double door covers the WHOLE
+  // front as one tall door (full-height), e.g. pantry 3 internal drawers
+  // 240/290/290 + shelves behind one 60-wide tall door. Explicit drawer
+  // front heights size the drawer zone (their sum), not a % guess — the
+  // zone must contain the drawers it holds. Very tall units (>2200 body)
+  // keep a split door: one leaf that tall is not assumed from the drawing.
   if (drawerCount > 0 && shelfCount > 0) {
-    const drawerZoneH = Math.min(Math.round(safeH * 0.45), Math.max(drawerCount * 160, 240));
+    const explicitZoneH =
+      explicitDrawerHeights.length === drawerCount
+        ? explicitDrawerHeights.reduce((sum, v) => sum + Math.round(v), 0)
+        : null;
+    const drawerZoneH = Math.min(
+      safeH - 120,
+      explicitZoneH ??
+        Math.min(Math.round(safeH * 0.45), Math.max(drawerCount * 160, 240)),
+    );
     const upperZoneH = Math.max(120, safeH - drawerZoneH);
+    const frontDoor =
+      door && (item.doorKind === "single" || item.doorKind === "double") && safeH <= 2200
+        ? { ...door, full: true }
+        : door;
     return [
       {
         id: uid(),
@@ -1080,7 +1149,7 @@ function buildRowsFromDrawingItem(
                     .map((p) => Math.round(p)),
                 }
               : {}),
-            door,
+            door: frontDoor,
           }),
         ],
       },
@@ -1522,9 +1591,44 @@ function buildWallRun(
 }
 
 /**
+ * Friendly Assembly Studio run name for a drawing wall, e.g.
+ * "A2 Window Wall" -> "A2 Sink Wall — Window Back",
+ * "A1 Tall Wall" -> "A1 Appliance + Pantry Wall (Tall)".
+ * The room-layout classification keywords are deliberately kept
+ * (window/back, tall, island, glass) so L-shape placement is unchanged:
+ * sink wall = back, appliance+pantry wall = left, island free-standing,
+ * glass cabinet on the front/open side. Walls that don't match a known
+ * pattern keep their drawing label exactly.
+ */
+export function drawingRunDisplayName(
+  wallLabel: string,
+  items: DrawingExtractedCabinet[],
+): string {
+  const label = wallLabel.trim() || "Wall A";
+  const lower = label.toLowerCase();
+  const code = /^[A-Za-z]\d+/.exec(label)?.[0].toUpperCase();
+  const prefix = code ? `${code} ` : "";
+  const text = items
+    .map((i) => `${i.name} ${i.cabinetType} ${i.applianceNote ?? ""}`)
+    .join(" ")
+    .toLowerCase();
+  if (/island/.test(lower)) return label;
+  if (/glass|display|vitrine/.test(lower)) return label;
+  if (/window|back/.test(lower) && /sink/.test(text)) {
+    return `${prefix}Sink Wall — Window Back`;
+  }
+  if (/tall/.test(lower) && /pantry/.test(text) && /oven|fridge|cooktop|hob/.test(text)) {
+    return `${prefix}Appliance + Pantry Wall (Tall)`;
+  }
+  return label;
+}
+
+/**
  * Builds one assembly run per wall/run (first-seen wall order), so every
  * wall and the island appear in Assembly Studio exactly as drawn.
- * Re-running reuses existing runs matched by name instead of duplicating.
+ * Re-running reuses existing runs matched by name (including the old
+ * drawing-label name from before friendly run naming) instead of
+ * duplicating.
  */
 export function buildAssemblyRunsFromDrawing(
   items: DrawingExtractedCabinet[],
@@ -1555,14 +1659,23 @@ export function buildAssemblyRunsFromDrawing(
     : undefined;
 
   return walls.map((wall, idx) => {
+    const displayName = drawingRunDisplayName(wall.label, wall.items);
     const name =
       walls.length === 1 && runName?.trim()
         ? runName.trim()
         : runName?.trim()
-          ? `${runName.trim()} — ${wall.label}`
-          : wall.label;
+          ? `${runName.trim()} — ${displayName}`
+          : displayName;
     const existing =
       existingRuns.find((r) => r.name.trim().toLowerCase() === name.toLowerCase()) ??
+      // Run created before friendly naming (or with a run-name prefix):
+      // match the plain drawing label / its drawingNotes so re-running
+      // Create Assembly renames that run instead of duplicating it.
+      existingRuns.find(
+        (r) =>
+          r.name.trim().toLowerCase() === wall.label.trim().toLowerCase() ||
+          (r.drawingNotes ?? "").includes(`— ${wall.label} (`),
+      ) ??
       // First transition from the old single combined run: reuse its id for
       // the first wall so Assembly Studio selection/settings carry over.
       (idx === 0 &&

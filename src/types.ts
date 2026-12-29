@@ -2103,6 +2103,22 @@ export interface WallSegment {
   thickness: number;
 }
 
+/**
+ * Display-decor colour/pattern hint for a FillerStrip. Decor strips are
+ * presentation only (arch frame, tile back, appliance fronts, stone
+ * splashback, closures): they render in 3D but are never manufacturing
+ * parts — see `displayOnly`.
+ */
+export type FillerDecorKind =
+  | "oak"
+  | "fenix"
+  | "tile"
+  | "appliance"
+  | "steel"
+  | "stone"
+  | "gypsum"
+  | "glass";
+
 export interface FillerStrip {
   id: string;
   label: string;
@@ -2117,6 +2133,26 @@ export interface FillerStrip {
   mat: "mdf" | "plywood";
   finish?: MdfFinish;
   matId?: string | null;
+  /**
+   * True for display-only decor (drawing-import room view): rendered in
+   * 3D, but excluded from cut lists / CNC / nesting even if the room
+   * config is ever persisted into a project.
+   */
+  displayOnly?: boolean;
+  /** Decor colour/pattern hint; overrides `finish` colour in 3D. */
+  decor?: FillerDecorKind;
+  /** Explicit decor colour (hex); wins over `decor`/`finish` in 3D. */
+  decorColor?: string;
+  /**
+   * Curved-top decor shape, extruded in the strip's front plane:
+   * "archPanel" = panel with a semicircular top (tile back),
+   * "archFrame" = arched frame ring around an opening of
+   * `archInnerWidthMm` (oak arch surround). Radius is approx from the
+   * drawing (inner width / 2 unless `archRadiusMm` is set).
+   */
+  shape?: "rect" | "archPanel" | "archFrame";
+  archInnerWidthMm?: number;
+  archRadiusMm?: number;
 }
 
 export interface CountertopCutout {
