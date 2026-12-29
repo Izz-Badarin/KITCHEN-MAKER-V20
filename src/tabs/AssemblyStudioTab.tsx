@@ -252,6 +252,7 @@ export function AssemblyStudioTab({
   const [renameDraft, setRenameDraft] = useState("");
   const [doorsOpen, setDoorsOpen] = useState(false);
   const [drawersOpen, setDrawersOpen] = useState(false);
+  const [frontsHidden, setFrontsHidden] = useState(false);
   const [showDims3d, setShowDims3d] = useState(true);
   const [view3dMode, setView3dMode] = useState<"solid" | "xray" | "exploded">("solid");
   const [xrayOpacity, setXrayOpacity] = useState(0.14);
@@ -1490,6 +1491,14 @@ export function AssemblyStudioTab({
                     <Btn size="sm" variant={drawersOpen ? "primary" : "ghost"} onClick={() => setDrawersOpen((v) => !v)}>
                       Drawers
                     </Btn>
+                    <Btn
+                      size="sm"
+                      variant={frontsHidden ? "primary" : "ghost"}
+                      onClick={() => setFrontsHidden((v) => !v)}
+                      title="Hide all door/drawer/flap/glass fronts to see inside"
+                    >
+                      {frontsHidden ? "Show Fronts" : "Hide Fronts"}
+                    </Btn>
                     <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.fitToView()} title="Fit whole room inside viewport">
                       <Maximize2 size={11} /> Fit
                     </Btn>
@@ -1755,6 +1764,7 @@ export function AssemblyStudioTab({
                   showDims={false}
                   doorsOpen={doorsOpen}
                   drawersOpen={drawersOpen}
+                  frontsHidden={frontsHidden}
                   constructionColorMode={false}
                   selectedCabinetId={activeCabId}
                   onCabinetClick={(cab) => {
@@ -2074,6 +2084,7 @@ export function AssemblyStudioTab({
                           : null
                       }
                       hideStudioDoors={Boolean(activeRun.hideStudioDoors)}
+                      frontsHidden={frontsHidden}
                       assemblyExplode={view3dMode === "exploded" ? explodeSpread : 0}
                       assemblyBadges={showBadges ? assemblyBadges : null}
                       selectedCabinetId={activeCabId}

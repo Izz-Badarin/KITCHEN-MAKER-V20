@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Cabinet, PanelItem, RoomConfig, Settings, ShowroomFloorMaterial, ShowroomLightingMood } from "../types";
 import type { SolvedStudioElement } from "../lib/assemblyModel";
 import { CabinetViewer } from "../three/scene";
+import type { EasyGridSceneState } from "../lib/easyLayers";
 import { useDebounced } from "../lib/useDebounced";
 import { useUiTheme } from "../lib/theme";
 import { appearanceSignature } from "../lib/colorResolve";
@@ -54,6 +55,8 @@ export function ThreeCanvas({
   hideStudioDoors = false,
   assemblyExplode = 0,
   assemblyBadges = null,
+  easyGridLayers = null,
+  frontsHidden = false,
   onReady,
   onCabinetClick,
   onWallClick,
@@ -100,6 +103,10 @@ export function ThreeCanvas({
   hideStudioDoors?: boolean;
   assemblyExplode?: number;
   assemblyBadges?: { cabId: string; label: string }[] | null;
+  /** Easy Mode 3D grid layers state (null = off). */
+  easyGridLayers?: EasyGridSceneState | null;
+  /** Hide door/drawer/flap/glass fronts + handles to see inside. */
+  frontsHidden?: boolean;
   onReady?: (v: CabinetViewer) => void;
   onCabinetClick?: (cab: Cabinet | null) => void;
   onWallClick?: (wallId: string) => void;
@@ -326,6 +333,14 @@ export function ThreeCanvas({
   useEffect(() => {
     viewerRef.current?.setExplodedLabels(showExplodedLabels !== false);
   }, [showExplodedLabels]);
+
+  useEffect(() => {
+    viewerRef.current?.setEasyGridLayers(easyGridLayers ?? null);
+  }, [easyGridLayers]);
+
+  useEffect(() => {
+    viewerRef.current?.setFrontsHidden(!!frontsHidden);
+  }, [frontsHidden]);
 
   const sceneLabel = cabinets.length
     ? `3D preview showing ${cabinets.length} cabinet${cabinets.length === 1 ? "" : "s"}${panels.length ? ` and ${panels.length} raw panel${panels.length === 1 ? "" : "s"}` : ""}. Use the camera controls to change the view.${onCabinetClick || onSelectZone ? " Click a cabinet to select it." : ""}`

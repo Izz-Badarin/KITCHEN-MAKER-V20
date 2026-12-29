@@ -55,6 +55,7 @@ import { detectClosedRoomLoop, wallUnitAndNormal } from "../lib/roomPlanner";
 import { getArchitecturalPalette, resolveCabinetColorCategory, ROOM_CATEGORY_PALETTE } from "../lib/roomPalette";
 import { findCabinetFinishPreset } from "../lib/cabinetFinishes";
 import { normalizeHexColor, resolvePanelAppearance } from "../lib/colorResolve";
+import type { EasyGridSceneState } from "../lib/easyLayers";
 import { buildCornerCoverOutline, offsetPolygonEdgesInward, resolveCornerGeometry } from "../lib/cornerGeometry";
 import {
   CONSTRUCTION_COLORS,
@@ -609,6 +610,68 @@ export interface BuiltCabinet {
   explodeEntries?: ExplodeEntry[];
   /** current component-explode amount applied to this cabinet (0..1) */
   explodeK?: number;
+}
+
+/* ================= Hide Fronts (see inside) ================= */
+
+/**
+ * True for a FRONT object: door / flap / fixed panel, glass door, drawer
+ * front, handle, studio door, or the room-decor oven/microwave front.
+ * Carcass, shelves, drawer BOXES, dividers, backs and worktop/stone/tile
+ * decor are NOT fronts and stay visible. Exported for tests.
+ */
+export function isFrontObject(o: THREE.Object3D): boolean {
+  const u = o.userData ?? {};
+  if (u.isMdfDoor || u.isGlassDoor || u.isMdfDoorVisual || u.isStudioDoor) return true;
+  if (u.tag === "door" || u.tag === "handle") return true;
+  if (u.panelKey === "drawer-front") return true;
+  if (u.decor === "appliance" || u.decor === "steel") return true;
+  return false;
+}
+
+/** Topmost front objects under a root (never a child of another front). */
+export function collectFrontObjects(root: THREE.Object3D): THREE.Object3D[] {
+  const out: THREE.Object3D[] = [];
+  const walk = (o: THREE.Object3D) => {
+    if (o !== root && isFrontObject(o)) {
+      out.push(o);
+      return;
+    }
+    for (const child of o.children) walk(child);
+  };
+  walk(root);
+  return out;
+}
+
+export interface FrontVisibilityEntry {
+  obj: THREE.Object3D;
+  vis: boolean;
+}
+
+/**
+ * Hide/show all fronts under the roots, restoring the EXACT previous
+ * visibility first (so toggling off returns doors/drawers to whatever
+ * open/closed/hidden state they had). Returns the new backup entries.
+ * Exported for tests; the viewer keeps the entries across rebuilds.
+ */
+export function applyFrontsHidden(
+  roots: THREE.Object3D[],
+  hidden: boolean,
+  backups: FrontVisibilityEntry[],
+): FrontVisibilityEntry[] {
+  for (const entry of backups) entry.obj.visible = entry.vis;
+  if (!hidden) return [];
+  const seen = new Set<THREE.Object3D>();
+  const entries: FrontVisibilityEntry[] = [];
+  for (const root of roots) {
+    for (const obj of collectFrontObjects(root)) {
+      if (seen.has(obj)) continue;
+      seen.add(obj);
+      entries.push({ obj, vis: obj.visible });
+      obj.visible = false;
+    }
+  }
+  return entries;
 }
 
 /** Drawer-box explode travel (fronts travel further — see collectExplodeEntries). */
@@ -2726,6 +2789,14 @@ export class CabinetViewer {
   private assemblyBadgesGroup = new THREE.Group();
   private assemblyBadgeEntries: { sp: THREE.Sprite; b: BuiltCabinet }[] = [];
   private lastBadges: { cabId: string; label: string }[] | null = null;
+  /** Easy Mode 3D grid layers (planes/ghosts/colour/isolation/separation). */
+  private easyGridGroup = new THREE.Group();
+  private easyGridState: EasyGridSceneState | null = null;
+  private easyGridBackups: { mesh: THREE.Mesh; mat: THREE.Material | THREE.Material[] }[] = [];
+  private easyGridMats: THREE.Material[] = [];
+  /** Hide Fronts: door/drawer/flap/glass fronts + handles hidden, inside visible. */
+  private frontsHiddenFlag = false;
+  private hiddenFrontEntries: FrontVisibilityEntry[] = [];
   private disposed = false;
   private visible = true;
   private contextLost = false;
@@ -2875,6 +2946,8 @@ export class CabinetViewer {
     this.scene.add(this.roomGroup);
     this.scene.add(this.selectionGroup);
     this.scene.add(this.assemblyBadgesGroup);
+    this.easyGridGroup.name = "easyGridLayers";
+    this.scene.add(this.easyGridGroup);
     this.explodedLabelsGroup.name = "explodedPanelLabels";
     this.scene.add(this.explodedLabelsGroup);
 
@@ -3236,6 +3309,8 @@ export class CabinetViewer {
     this.clearXrayVisuals();
     this.clearConstructionColors();
     this.clearHideMdfDoors();
+    this.clearEasyGridVisuals();
+    this.hiddenFrontEntries = [];
     this.clearAssemblyBadges();
     this.clearExplodedLabels();
     this.explodedK = 0;
@@ -3306,6 +3381,7 @@ export class CabinetViewer {
             bc.group.rotation.y = -THREE.MathUtils.degToRad(rotDeg);
           }
         }
+        bc.group.userData.easyBasePos = bc.group.position.clone();
         bc.dims.visible = opts.showDims;
         applyBuiltOpenState(bc, this.doorsOpen, this.drawersOpen, true);
         this.builtWrap.add(bc.group);
@@ -3376,6 +3452,9 @@ export class CabinetViewer {
     this.applyConstructionColorsInternal();
     this.applyXrayInternal();
     this.applyHideMdfDoorsInternal();
+    // Easy grid layers + Hide Fronts survive rebuilds like explode/open state.
+    this.applyEasyGridInternal();
+    this.applyFrontsHiddenInternal();
     this.refreshAssemblyBadges();
     if (this.explodedTarget > 0.001) {
       // Re-apply the preserved explode amount to the fresh meshes now.
@@ -3726,6 +3805,8 @@ export class CabinetViewer {
     this.xrayTransparentOuterPanels = nextTransparentOuterPanels;
     this.xrayShowInternals = nextShowInternals;
     this.applyXrayInternal();
+    // Grid layer colours sit on top of X-ray as a translucent tint.
+    if (this.easyGridState) this.applyEasyGridInternal();
     this.requestRender();
   }
 
@@ -3850,6 +3931,7 @@ export class CabinetViewer {
     if (prevXray) this.clearXrayVisuals();
     this.applyConstructionColorsInternal();
     if (prevXray) this.applyXrayInternal();
+    if (this.easyGridState) this.applyEasyGridInternal();
     this.requestRender();
   }
 
@@ -3946,6 +4028,230 @@ export class CabinetViewer {
     if (next === this.hideMdfDoorsFlag) return;
     this.hideMdfDoorsFlag = next;
     this.applyHideMdfDoorsInternal();
+    this.requestRender();
+  }
+
+
+  /* ================= Easy Mode 3D grid layers + Hide Fronts ================= */
+
+  private easyLayerOf(b: BuiltCabinet): number | null {
+    if (!this.easyGridState) return null;
+    const cabId = b.group.userData?.cabId as string | undefined;
+    if (!cabId) return null;
+    const baseId = cabId.includes("#") ? cabId.split("#")[0] : cabId;
+    return this.easyGridState.layerByCabId[cabId] ?? this.easyGridState.layerByCabId[baseId] ?? null;
+  }
+
+  private easyLayerOffsetMm(b: BuiltCabinet): number {
+    const layer = this.easyLayerOf(b);
+    if (!layer || !this.easyGridState) return 0;
+    return (layer - 1) * Math.max(0, this.easyGridState.separationMm || 0);
+  }
+
+  /** Reset cabinet Y to its assembled base + layer separation offset. */
+  private applyEasyLayerOffsets() {
+    for (const b of this.built) {
+      const base =
+        (b.group.userData.asmBasePos as THREE.Vector3 | undefined) ??
+        (b.group.userData.easyBasePos as THREE.Vector3 | undefined);
+      if (!base) continue;
+      if (this.assemblyExplode > 0.001) continue; // assembly explode adds the offset itself
+      b.group.position.y = base.y + this.easyLayerOffsetMm(b) / 1000;
+    }
+  }
+
+  private clearEasyGridVisuals() {
+    for (const bk of this.easyGridBackups) bk.mesh.material = bk.mat;
+    this.easyGridBackups = [];
+    for (const mat of this.easyGridMats) mat.dispose();
+    this.easyGridMats = [];
+    this.easyGridGroup.children.forEach((c) => disposeObject(c));
+    this.easyGridGroup.clear();
+    // Positions back to assembled base (offset re-added by apply when on).
+    for (const b of this.built) {
+      const base =
+        (b.group.userData.asmBasePos as THREE.Vector3 | undefined) ??
+        (b.group.userData.easyBasePos as THREE.Vector3 | undefined);
+      if (base && this.assemblyExplode <= 0.001) b.group.position.y = base.y;
+    }
+  }
+
+  private applyEasyGridInternal() {
+    this.clearEasyGridVisuals();
+    const state = this.easyGridState;
+    if (!state || this.built.length === 0) return;
+    const sep = Math.max(0, state.separationMm || 0);
+    const colorOf = new Map(state.planes.map((pl) => [pl.layer, pl.color]));
+
+    // Cabinet colour by layer; non-active layers ghost when isolating.
+    // With X-ray on the layer colour becomes a translucent tint so the
+    // inside (shelves/drawers) still shows through.
+    const layerMats = new Map<number, THREE.Material>();
+    for (const pl of state.planes) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: pl.color,
+        roughness: 0.55,
+        metalness: 0.03,
+        transparent: this.xrayEnabled,
+        opacity: this.xrayEnabled ? 0.38 : 1,
+        depthWrite: !this.xrayEnabled,
+      });
+      layerMats.set(pl.layer, mat);
+      this.easyGridMats.push(mat);
+    }
+    const ghostMat = new THREE.MeshStandardMaterial({
+      color: "#94a3b8",
+      roughness: 0.8,
+      metalness: 0,
+      transparent: true,
+      opacity: 0.13,
+      depthWrite: false,
+    });
+    this.easyGridMats.push(ghostMat);
+
+    for (const b of this.built) {
+      const layer = this.easyLayerOf(b);
+      if (!layer) continue;
+      const isolated = state.activeLayer !== 0 && state.activeLayer !== layer;
+      const dimsMeshes = new Set<THREE.Object3D>();
+      b.dims.traverse((o) => dimsMeshes.add(o));
+      b.group.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh || dimsMeshes.has(o)) return;
+        if (mesh.userData?.tag === "handle") return; // handles stay metal
+        this.easyGridBackups.push({ mesh, mat: mesh.material });
+        mesh.material = isolated ? ghostMat : (layerMats.get(layer) ?? ghostMat);
+      });
+    }
+    this.applyEasyLayerOffsets();
+    if (this.assemblyExplode > 0.001) this.applyAssemblyExplodeInternal();
+
+    // Coloured translucent grid shelf planes with labels.
+    const bbox = new THREE.Box3().setFromObject(this.builtWrap);
+    let minX = -3, maxX = 3, minZ = -2, maxZ = 2;
+    if (!bbox.isEmpty()) {
+      minX = bbox.min.x - 0.35; maxX = bbox.max.x + 0.35;
+      minZ = bbox.min.z - 0.35; maxZ = bbox.max.z + 0.35;
+    }
+    const noRay = (o: THREE.Object3D) => { o.raycast = () => {}; };
+    for (const pl of state.planes) {
+      if (state.activeLayer !== 0 && state.activeLayer !== pl.layer) continue;
+      const y = (pl.yMm + (pl.layer - 1) * sep) / 1000 + 0.004;
+      const w = Math.max(0.1, maxX - minX);
+      const d = Math.max(0.1, maxZ - minZ);
+      const planeMat = new THREE.MeshBasicMaterial({
+        color: pl.color, transparent: true,
+        opacity: state.activeLayer === pl.layer ? 0.18 : 0.1,
+        depthWrite: false, side: THREE.DoubleSide,
+      });
+      this.easyGridMats.push(planeMat);
+      const plane = new THREE.Mesh(new THREE.PlaneGeometry(w, d), planeMat);
+      plane.rotation.x = -Math.PI / 2;
+      plane.position.set((minX + maxX) / 2, y, (minZ + maxZ) / 2);
+      plane.renderOrder = 1;
+      noRay(plane);
+      this.easyGridGroup.add(plane);
+
+      const pts: THREE.Vector3[] = [];
+      for (let x = Math.ceil(minX * 2) / 2; x <= maxX; x += 0.5) {
+        pts.push(new THREE.Vector3(x, y, minZ), new THREE.Vector3(x, y, maxZ));
+      }
+      for (let z = Math.ceil(minZ * 2) / 2; z <= maxZ; z += 0.5) {
+        pts.push(new THREE.Vector3(minX, y, z), new THREE.Vector3(maxX, y, z));
+      }
+      const lineMat = new THREE.LineBasicMaterial({ color: pl.color, transparent: true, opacity: 0.55, depthWrite: false });
+      this.easyGridMats.push(lineMat);
+      const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
+      lines.renderOrder = 2;
+      noRay(lines);
+      this.easyGridGroup.add(lines);
+
+      const label = textSprite(pl.label, colorOf.get(pl.layer));
+      label.scale.multiplyScalar(1.6 / 1000);
+      label.position.set(minX + label.scale.x / 2, y + 0.2, minZ + 0.1);
+      label.renderOrder = 26;
+      noRay(label);
+      this.easyGridGroup.add(label);
+    }
+
+    // Empty extension ghost cells ("NOTHING / EMPTY" above a bottom cabinet).
+    if (state.activeLayer === 0 || state.activeLayer === 2) {
+      const ghostFill = new THREE.MeshBasicMaterial({
+        color: "#f97316", transparent: true, opacity: 0.07, depthWrite: false,
+      });
+      const ghostEdge = new THREE.LineDashedMaterial({
+        color: "#ea580c", transparent: true, opacity: 0.9, dashSize: 0.09, gapSize: 0.06, depthWrite: false,
+      });
+      this.easyGridMats.push(ghostFill, ghostEdge);
+      for (const cell of state.emptyCells) {
+        const w = Math.max(0.05, cell.widthMm / 1000);
+        const h = Math.max(0.05, cell.heightMm / 1000);
+        const d = Math.max(0.05, cell.depthMm / 1000);
+        const cx = (cell.xMm + cell.widthMm / 2) / 1000;
+        const cy = (cell.yMm + sep + cell.heightMm / 2) / 1000;
+        const cz = (cell.zMm + cell.depthMm / 2) / 1000;
+        const geo = new THREE.BoxGeometry(w, h, d);
+        const fill = new THREE.Mesh(geo, ghostFill);
+        fill.position.set(cx, cy, cz);
+        fill.renderOrder = 1;
+        noRay(fill);
+        this.easyGridGroup.add(fill);
+        const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geo), ghostEdge);
+        edges.position.copy(fill.position);
+        edges.computeLineDistances();
+        edges.renderOrder = 3;
+        noRay(edges);
+        this.easyGridGroup.add(edges);
+        const label = textSprite(cell.label, "#ea580c");
+        label.scale.multiplyScalar(0.85 / 1000);
+        label.position.set(cx, cy + h / 2 + 0.14, cz);
+        label.renderOrder = 26;
+        noRay(label);
+        this.easyGridGroup.add(label);
+      }
+    }
+    this.refreshSelectionHighlight();
+  }
+
+  /**
+   * Easy Mode 3D GRID LAYERS: coloured layer planes + labels, cabinets
+   * coloured by layer, isolate one layer (others ghost), empty-extension
+   * ghost cells, and vertical layer separation. Null turns it off and
+   * restores exact previous materials/positions. Display only.
+   */
+  setEasyGridLayers(state: EasyGridSceneState | null) {
+    this.easyGridState = state;
+    this.applyEasyGridInternal();
+    if (!state && this.xrayEnabled) {
+      // Rebuild X-ray from the restored materials.
+      this.clearXrayVisuals();
+      this.applyXrayInternal();
+    }
+    this.refreshSelectionHighlight();
+    this.requestRender();
+  }
+
+  private applyFrontsHiddenInternal() {
+    this.hiddenFrontEntries = applyFrontsHidden(
+      [...this.built.map((b) => b.group), this.studioElementsGroup, this.roomGroup],
+      this.frontsHiddenFlag,
+      this.hiddenFrontEntries,
+    );
+  }
+
+  /**
+   * Hide Fronts / Show Fronts: hide every door, drawer, flap and glass
+   * front plus handles (and oven/microwave decor fronts) so the inside —
+   * shelves, drawer boxes, dividers, sink/oven space — is visible.
+   * Carcass, backs and worktop/stone/tile decor stay. Restoring returns
+   * the exact previous visibility; the flag survives scene rebuilds and
+   * composes with layer isolation, X-ray and doors/drawers open state.
+   */
+  setFrontsHidden(hidden: boolean) {
+    const next = !!hidden;
+    if (next === this.frontsHiddenFlag) return;
+    this.frontsHiddenFlag = next;
+    this.applyFrontsHiddenInternal();
     this.requestRender();
   }
 
@@ -4199,6 +4505,7 @@ export class CabinetViewer {
     }
     this.applyReplacedCabinetDoors();
     this.applyHideMdfDoorsInternal();
+    this.applyFrontsHiddenInternal();
     if (this.assemblyExplode > 0.01) {
       this.applyAssemblyExplodeInternal();
     }
@@ -4323,6 +4630,13 @@ export class CabinetViewer {
           grp.userData.asmDelta = new THREE.Vector3(0, 0, 0);
           grp.position.copy(bp);
         }
+      }
+    }
+    // Easy grid layer separation composes on top of the assembly spread
+    // (positions above are recomputed from base, so this stays idempotent).
+    if (this.easyGridState && this.easyGridState.separationMm > 0) {
+      for (const b of this.built) {
+        b.group.position.y += this.easyLayerOffsetMm(b) / 1000;
       }
     }
     // Component explode composes on top of the assembly spread (Studio
@@ -5383,6 +5697,8 @@ export class CabinetViewer {
     this.clearXrayVisuals();
     this.clearConstructionColors();
     this.clearHideMdfDoors();
+    this.clearEasyGridVisuals();
+    this.hiddenFrontEntries = applyFrontsHidden([], false, this.hiddenFrontEntries);
     this.clearAssemblyBadges();
     this.clearExplodedLabels();
     this.built.forEach((b) => disposeObject(b.group));
@@ -5785,7 +6101,7 @@ function buildRoom3D(
     if (f.rotDeg) fm.rotation.y = THREE.MathUtils.degToRad(f.rotDeg);
     fm.castShadow = true;
     fm.receiveShadow = true;
-    fm.userData = { fillerId: f.id, displayOnly: !!f.displayOnly };
+    fm.userData = { fillerId: f.id, displayOnly: !!f.displayOnly, decor: f.decor };
     grp.add(fm);
   }
 

@@ -18,6 +18,7 @@ import {
   FolderPlus,
   Home,
   Image as ImageIcon,
+  Layers,
   Link2,
   Maximize2,
   Moon,
@@ -106,6 +107,16 @@ import {
   type EasyImageOverlayState,
 } from "./easy/EasyStageOverlays";
 import { EasyDocsView } from "./easy/EasyDocsView";
+import {
+  EASY_LAYER_META,
+  assignEasyLayers,
+  easyInsideText,
+  easyLayerInputsFromCabinets,
+  easyLayerMeta,
+  type EasyGridSceneState,
+  type EasyLayerSelection,
+} from "../lib/easyLayers";
+import { buildDrawingRoomLayout } from "../lib/roomAssembly";
 
 type DockTab = "build" | "style" | "render" | "share";
 type BuildSection = "rooms" | "cabinet" | "room" | "groups";
@@ -241,6 +252,12 @@ export function EasyModeWorkspace({
   const [drawersOpen, setDrawersOpen] = useState(false);
   const [showDims, setShowDims] = useState(false);
   const [explodeAmount, setExplodeAmount] = useState(0);
+  // 3D GRID LAYERS: 1 Bottom / 2 Extension (tall or NOTHING) / 3 Mid / 4 Top.
+  const [gridOn, setGridOn] = useState(false);
+  const [gridLayer, setGridLayer] = useState<EasyLayerSelection>(0);
+  const [gridSeparate, setGridSeparate] = useState(0);
+  const [gridXray, setGridXray] = useState(false);
+  const [frontsHidden, setFrontsHidden] = useState(false);
   const [presenting360, setPresenting360] = useState(false);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [shareCopied, setShareCopied] = useState(false);
@@ -342,6 +359,74 @@ export function EasyModeWorkspace({
     () => EASY_CABINET_CHOICES.filter((c) => (projectKind === "dressing" ? isDressingCabinetChoice(c.presetId) : isKitchenCabinetChoice(c.presetId))),
     [projectKind],
   );
+
+  // --- 3D GRID LAYERS -----------------------------------------------------
+  // When the project came from a drawing, grid mode shows the full room
+  // (same placements as Assembly Studio Room: A2 back, A1 right, B1 left,
+  // island front). Otherwise it layers the cabinets as placed in Easy Mode.
+  const drawingRoom = useMemo(
+    () => (gridOn ? buildDrawingRoomLayout(project.cabinetRuns ?? [], visibleCabinets, settings) : null),
+    [gridOn, project.cabinetRuns, visibleCabinets, settings],
+  );
+  const stageCabinets = gridOn && drawingRoom ? drawingRoom.cabinets : visibleCabinets;
+  const stageRoom = gridOn && drawingRoom ? drawingRoom.room : room;
+  const layerResult = useMemo(
+    () => (gridOn ? assignEasyLayers(easyLayerInputsFromCabinets(stageCabinets)) : null),
+    [gridOn, stageCabinets],
+  );
+  const easyGridState = useMemo<EasyGridSceneState | null>(() => {
+    if (!gridOn || !layerResult) return null;
+    const cabById = new Map(stageCabinets.map((c) => [c.id, c]));
+    return {
+      activeLayer: gridLayer,
+      separationMm: Math.round(gridSeparate * 450),
+      layerByCabId: Object.fromEntries(layerResult.assignments.map((a) => [a.id, a.layer])),
+      planes: layerResult.layerInfo.map((info) => ({
+        layer: info.layer,
+        label: `${info.label} · ${info.rangeLabel}`,
+        color: info.color,
+        yMm: info.planeMm,
+      })),
+      emptyCells: layerResult.emptyExtensionCells.flatMap((cell) => {
+        const cab = cabById.get(cell.baseCabinetId);
+        if (!cab) return [];
+        const rot = cab.plan?.rotDeg ?? 0;
+        const side = rot === 90 || rot === 270;
+        return [
+          {
+            id: cell.id,
+            label: cell.label,
+            xMm: cab.plan?.x ?? cab.layout?.x ?? cell.xMm,
+            yMm: cell.yBottomMm,
+            zMm: cab.plan?.z ?? 0,
+            widthMm: side ? cab.depth : cell.widthMm,
+            heightMm: cell.yTopMm - cell.yBottomMm,
+            depthMm: side ? cell.widthMm : cab.depth,
+          },
+        ];
+      }),
+    };
+  }, [gridOn, layerResult, stageCabinets, gridLayer, gridSeparate]);
+  const selectedStageId = useMemo(() => {
+    if (!selectedCab) return null;
+    return (
+      stageCabinets.find((c) => c.id === selectedCab.id || c.id.startsWith(`${selectedCab.id}#`))?.id ??
+      selectedCab.id
+    );
+  }, [stageCabinets, selectedCab]);
+  const selectedAssignment = useMemo(
+    () => layerResult?.assignments.find((a) => a.id === selectedStageId) ?? null,
+    [layerResult, selectedStageId],
+  );
+  const toggleGrid = () => {
+    setGridOn((on) => {
+      if (!on) {
+        setStageView("design");
+        window.setTimeout(() => viewerRef.current?.setView("iso"), 220);
+      }
+      return !on;
+    });
+  };
 
   const handleNewEasyProject = () => {
     const freshRoom = createRectangularRoom(room, { width: 3600, depth: 2800, height: 2600 });
@@ -898,16 +983,20 @@ export function EasyModeWorkspace({
     <div className="relative h-[100dvh] w-screen overflow-hidden select-none bg-[#e8ecf1]">
       {/* FULL-SCREEN 3D SHOWROOM */}
       <ThreeCanvas
-        cabinets={visibleCabinets}
+        cabinets={stageCabinets}
         settings={settings}
-        room={room}
+        room={stageRoom}
         spacing={0}
         followLayout
-        showDims={showDims}
+        showDims={showDims && !gridOn}
         doorsOpen={doorsOpen}
         drawersOpen={drawersOpen}
         explodeAmount={explodeAmount}
-        selectedCabinetId={presenting360 ? null : selectedCab?.id ?? null}
+        xray={gridOn && gridXray}
+        constructionColorMode={!gridOn}
+        easyGridLayers={easyGridState}
+        frontsHidden={frontsHidden}
+        selectedCabinetId={presenting360 ? null : selectedStageId}
         lightingMood={lightingMood}
         floorMaterial={floorMaterial}
         showGrid={presenting360 ? false : showGrid}
@@ -919,7 +1008,7 @@ export function EasyModeWorkspace({
         onCabinetClick={(cab) => {
           if (presenting360) return;
           if (cab) {
-            onSelectCabinet(cab.id);
+            onSelectCabinet(cab.id.includes("#") ? cab.id.split("#")[0] : cab.id);
             setBuildSection("cabinet");
             if (dockTab !== "build" && dockTab !== "style") setDockTab("build");
           }
@@ -1133,6 +1222,21 @@ export function EasyModeWorkspace({
                         <Package className="h-3.5 w-3.5 text-sky-500" /> {isAr ? "حزمة الورشة" : "Export workshop pack"}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => { setMoreMenuOpen(false); toggleGrid(); }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
+                    >
+                      <Layers className="h-3.5 w-3.5 text-orange-500" /> {gridOn ? "Hide 3D Grid Layers" : "3D Grid Layers"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setMoreMenuOpen(false); setFrontsHidden((v) => !v); }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
+                    >
+                      {frontsHidden ? <Eye className="h-3.5 w-3.5 text-emerald-500" /> : <EyeOff className="h-3.5 w-3.5 text-emerald-500" />}
+                      {frontsHidden ? "Show Fronts" : "Hide Fronts (see inside)"}
+                    </button>
                     <button
                       type="button"
                       onClick={() => { setMoreMenuOpen(false); setStageView("design"); setOverlaysOpen((v) => !v); }}
@@ -2233,6 +2337,137 @@ export function EasyModeWorkspace({
             </>
           )}
 
+
+          {/* 3D GRID LAYERS PANEL */}
+          {stageView === "design" && gridOn && layerResult && (
+            <div
+              className={`fixed bottom-[76px] left-1/2 z-30 w-[min(860px,calc(100vw-24px))] -translate-x-1/2 rounded-2xl border px-3.5 py-3 backdrop-blur-xl ${glassPanel}`}
+              aria-label="3D grid layers"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-sm font-bold tracking-tight">
+                  <Layers className="h-4 w-4 text-orange-500" /> 3D GRID LAYERS
+                </span>
+                <span className={`text-[11px] ${subtleText}`}>
+                  {drawingRoom ? "Full room from drawing · " : ""}
+                  {layerResult.assignments.length} cabinets · {layerResult.emptyExtensionCells.length} empty
+                  extension (NOTHING above bottom cabinet)
+                </span>
+                <button
+                  type="button"
+                  onClick={toggleGrid}
+                  className={`ms-auto inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${chipIdle}`}
+                >
+                  <X className="h-3.5 w-3.5" /> Close
+                </button>
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap gap-1.5" role="tablist" aria-label="Choose layer">
+                <button
+                  type="button"
+                  onClick={() => setGridLayer(0)}
+                  className={`rounded-xl border-2 px-3.5 py-2.5 text-[13px] font-bold cursor-pointer transition ${
+                    gridLayer === 0 ? "bg-slate-900 text-white border-slate-900" : chipIdle
+                  }`}
+                >
+                  ALL layers
+                </button>
+                {EASY_LAYER_META.map((meta) => {
+                  const info = layerResult.layerInfo[meta.id - 1];
+                  const active = gridLayer === meta.id;
+                  return (
+                    <button
+                      key={meta.id}
+                      type="button"
+                      onClick={() => setGridLayer(active ? 0 : meta.id)}
+                      title={`${meta.help} · ${info.rangeLabel}`}
+                      className="rounded-xl border-2 px-3.5 py-2 text-start cursor-pointer transition"
+                      style={{
+                        borderColor: meta.color,
+                        backgroundColor: active ? meta.color : "transparent",
+                        color: active ? "#ffffff" : undefined,
+                      }}
+                    >
+                      <span className="block text-[13px] font-bold leading-tight">
+                        {meta.label} · {info.count}
+                      </span>
+                      <span className={`block text-[10px] leading-tight ${active ? "text-white/85" : subtleText}`}>
+                        {info.rangeLabel}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2">
+                <label className="flex min-w-[220px] flex-1 items-center gap-2 text-[12px] font-semibold">
+                  Separate layers
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={gridSeparate}
+                    onChange={(e) => setGridSeparate(Number(e.target.value))}
+                    className="flex-1 accent-orange-500"
+                    aria-label="Separate layers up and down"
+                  />
+                  <span className="tabular-nums">{Math.round(gridSeparate * 100)}%</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setGridSeparate(gridSeparate > 0.05 ? 0 : 0.85)}
+                  className={`rounded-lg border px-3 py-2 text-[12px] font-bold cursor-pointer ${chipIdle}`}
+                >
+                  {gridSeparate > 0.05 ? "Put together" : "Separate"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFrontsHidden((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[12px] font-bold cursor-pointer ${
+                    frontsHidden ? "bg-emerald-500 text-white border-emerald-400" : chipIdle
+                  }`}
+                >
+                  {frontsHidden ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+                  {frontsHidden ? "Show Fronts" : "Hide Fronts"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGridXray((v) => !v)}
+                  className={`rounded-lg border px-3 py-2 text-[12px] font-bold cursor-pointer ${
+                    gridXray ? chipActive : chipIdle
+                  }`}
+                >
+                  X-ray {gridXray ? "ON" : "OFF"}
+                </button>
+              </div>
+
+              <div className={`mt-2 text-[12px] leading-snug ${subtleText}`}>
+                {gridLayer === 0
+                  ? "All 4 layers together. Click a layer button to see only that layer. Orange dashed box = NOTHING / EMPTY above a bottom cabinet."
+                  : `${easyLayerMeta(gridLayer).help}. Other layers are ghost (light grey). Click ALL to see everything again.`}
+              </div>
+              {selectedCab && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12.5px] font-semibold">
+                  <span className="truncate">{selectedCab.name}</span>
+                  {selectedAssignment && (
+                    <span
+                      className="rounded-md px-2 py-0.5 text-[11px] font-bold text-white"
+                      style={{ backgroundColor: easyLayerMeta(selectedAssignment.layer).color }}
+                    >
+                      {easyLayerMeta(selectedAssignment.layer).label}
+                      {selectedAssignment.isTallSpan ? " (tall: bottom → extension)" : ""}
+                    </span>
+                  )}
+                  <span>{easyInsideText(selectedCab)}</span>
+                  <span className={`font-normal ${subtleText}`}>
+                    {selectedCab.width} × {selectedCab.height} × {selectedCab.depth} mm
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* END-SIDE FLOATING CAMERA & PRESENTATION HUD */}
           {stageView === "design" && (
           <div className={`fixed end-3 top-1/2 z-20 -translate-y-1/2 hidden sm:flex flex-col gap-1 rounded-2xl border p-1.5 backdrop-blur-xl ${glassPanel}`}>
@@ -2270,6 +2505,25 @@ export function EasyModeWorkspace({
               className={`rounded-lg px-2 py-1.5 text-[10px] font-semibold transition cursor-pointer ${drawersOpen ? chipActive : chipIdle}`}
             >
               Drawers
+            </button>
+            <div className={`my-0.5 border-t ${dividerClass}`} />
+            <button
+              type="button"
+              onClick={toggleGrid}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[10px] font-bold transition cursor-pointer ${gridOn ? "bg-orange-500 text-white border border-orange-400" : chipIdle}`}
+              title="3D grid layers: 1 Bottom, 2 Extension, 3 Mid, 4 Top"
+            >
+              <Layers className="h-3.5 w-3.5" />
+              3D GRID
+            </button>
+            <button
+              type="button"
+              onClick={() => setFrontsHidden((v) => !v)}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[10px] font-bold transition cursor-pointer ${frontsHidden ? "bg-emerald-500 text-white border border-emerald-400" : chipIdle}`}
+              title="Hide all fronts to see inside the cabinets"
+            >
+              {frontsHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              {frontsHidden ? "Show Fronts" : "Hide Fronts"}
             </button>
             <button
               type="button"
