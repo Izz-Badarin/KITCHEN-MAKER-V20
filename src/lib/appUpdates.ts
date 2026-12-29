@@ -300,12 +300,16 @@ export function evaluateUpdateStatus(result: DesktopReleaseCheckResult): UpdateC
       }
       // Strictly higher semver release is always an update.
       if (cmp > 0) return "update_available";
-      // Release matches latest main commit (even when local bump made currentVersion > repo version, e.g., 12.0.1 local vs 12.0.0-build.N).
+      // Never offer a strictly lower semver release as an update (prevents downgrades like v16.0.0 -> v15.0.0-build.4).
+      if (cmp < 0) {
+        return commitDiffersFromHead ? "changes_on_main" : "up_to_date";
+      }
+      // Same base version: release matches latest main commit.
       if (relSha && headSha && shaMatches(relSha, headSha)) {
         return "update_available";
       }
-      // Local unstamped builds can jump directly onto any published build/equal-version release with EXEs.
-      if (isLocalBuild && (isBuildRelease || cmp === 0 || Boolean(relSha))) {
+      // Local unstamped builds can jump directly onto any published equal-version build/commit release with EXEs.
+      if (isLocalBuild && (isBuildRelease || Boolean(relSha))) {
         return "update_available";
       }
       // Build release whose commit differs from installed commit and is newer in recentCommits.
@@ -315,11 +319,11 @@ export function evaluateUpdateStatus(result: DesktopReleaseCheckResult): UpdateC
         if (relIdx !== -1 && (curIdx === -1 || relIdx < curIdx)) {
           return "update_available";
         }
-        if (cmp === 0 && isBuildRelease) {
+        if (isBuildRelease) {
           return "update_available";
         }
       }
-      if (cmp === 0 && isBuildRelease && commitDiffersFromHead) {
+      if (isBuildRelease && commitDiffersFromHead) {
         return "update_available";
       }
     }
@@ -450,8 +454,7 @@ export function loadPendingGitHubUpdate(): PendingGitHubUpdate | null {
         return null;
       }
       const cmp = compareSemver(parsed.version, installed.version);
-      const isBuildTag = /-build\.\d+/i.test(parsed.tag);
-      if (cmp < 0 && !isBuildTag && !(relSha && !shaMatches(relSha, curSha))) {
+      if (cmp < 0) {
         localStorage.removeItem(PENDING_GITHUB_UPDATE_KEY);
         return null;
       }
