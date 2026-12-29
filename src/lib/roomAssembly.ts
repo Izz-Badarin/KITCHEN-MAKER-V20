@@ -6,8 +6,11 @@
  * order ("A1 Tall Wall", "A2 Window Wall", "Island", "B1 Glass Cabinet").
  * Classic Studio shows one run at a time; this module places ALL drawing
  * runs together in one room, like the unrendered 3D view in the drawing
- * PDF: window wall at the back, tall wall on the side, island free-standing
- * in front parallel to the back wall, glass cabinet on its own wall.
+ * PDF: window wall at the back, tall wall on the LEFT side (L-shape with
+ * the back wall), island free-standing in front parallel to the back wall.
+ * A separate glass/display elevation (e.g. B1) has no clear room wall in
+ * the render, so it stands on the front/open side near the left corner
+ * instead of forming a U-shape third wall opposite the tall wall.
  *
  * Pure layout only: it returns positioned cabinet CLONES (plan/layout/
  * roomFinishColor are display-only) plus a RoomConfig for the existing
@@ -101,11 +104,17 @@ function solveRun(run: CabinetRun, cabinets: Cabinet[], settings: Settings): Sol
 }
 
 /**
- * Decide which room wall each drawing run stands on, from its name:
- * island runs stay free-standing, the window/back wall goes to the back,
- * a glass/display cabinet gets the left wall, remaining walls fill
- * right -> left -> front in drawing order. With no named back wall the
- * longest wall run becomes the back wall (single-wall wardrobe = back).
+ * Decide which room wall each drawing run stands on, from its name.
+ * L-SHAPE layout (user-confirmed for the Rahat kitchen): the window/back
+ * wall goes to the back, the main remaining wall run (the tall wall /
+ * largest remaining) goes to the LEFT, so back + left form an L. Island
+ * runs stay free-standing in front, parallel to the back wall. A separate
+ * glass/display run (e.g. "B1 Glass Cabinet", its own elevation in the
+ * drawing, room position unclear from the render) goes to the front/open
+ * side near the left corner — never on the right wall opposite the tall
+ * wall, which would wrongly make the kitchen a U-shape. Any further walls
+ * fill right, then front. With no named back wall the longest wall run
+ * becomes the back wall (single-wall wardrobe = back).
  */
 export function classifyDrawingRuns(
   solved: Array<Pick<SolvedRun, "run" | "lengthMm">>,
@@ -122,14 +131,22 @@ export function classifyDrawingRuns(
     back = [...walls].sort((a, b) => b.lengthMm - a.lengthMm)[0];
   }
   if (back) placement.set(back.run.id, "back");
-  const free: RoomRunPlacement[] = ["right", "left", "front"];
+  // Glass/display: front/open side, not a side wall (no U-shape).
   for (const s of walls) {
     if (placement.has(s.run.id)) continue;
-    if (/glass|display|vitrine/.test(s.run.name.toLowerCase()) && free.includes("left")) {
-      placement.set(s.run.id, "left");
-      free.splice(free.indexOf("left"), 1);
+    if (/glass|display|vitrine/.test(s.run.name.toLowerCase())) {
+      placement.set(s.run.id, "front");
     }
   }
+  // Main remaining wall (tall wall preferred, else largest) -> left (L).
+  const remaining = walls.filter((s) => !placement.has(s.run.id));
+  if (remaining.length > 0) {
+    const main =
+      remaining.find((s) => /tall/.test(s.run.name.toLowerCase())) ??
+      [...remaining].sort((a, b) => b.lengthMm - a.lengthMm)[0];
+    placement.set(main.run.id, "left");
+  }
+  const free: RoomRunPlacement[] = ["right", "front"];
   for (const s of walls) {
     if (placement.has(s.run.id)) continue;
     placement.set(s.run.id, free.shift() ?? "front");
@@ -166,9 +183,12 @@ export function buildDrawingRoomLayout(
   const placement = classifyDrawingRuns(solved);
   const byPlacement = (p: RoomRunPlacement) => solved.filter((s) => placement.get(s.run.id) === p);
   const back = byPlacement("back")[0];
-  const right = byPlacement("right")[0];
-  const left = byPlacement("left")[0];
-  const front = byPlacement("front")[0];
+  const rights = byPlacement("right");
+  const lefts = byPlacement("left");
+  const fronts = byPlacement("front");
+  const right = rights[0];
+  const left = lefts[0];
+  const front = fronts[0];
   const islands = byPlacement("island");
 
   const backDepth = back?.depthMm ?? 0;
@@ -177,6 +197,8 @@ export function buildDrawingRoomLayout(
 
   const roomWidthMm = Math.max(
     back?.lengthMm ?? 0,
+    // Front runs start clear of the left wall run (see placement below).
+    fronts.reduce((sum, s) => sum + s.lengthMm + 100, left ? left.depthMm : 0),
     front?.lengthMm ?? 0,
     islandLength + 1200,
     (left?.depthMm ?? 0) + (right?.depthMm ?? 0) + 1800,
@@ -217,23 +239,36 @@ export function buildDrawingRoomLayout(
       z: roomDepthMm - u.z - u.cabinet.depth,
     }));
   }
-  // Right wall: facing the wall, drawing left starts at the back corner
+  // Right wall(s): facing the wall, drawing left starts at the back corner
   // (after the back run's depth) and runs toward the front.
-  if (right) {
-    place(right, 270, (u, ex) => ({
+  let rightOffset = 0;
+  for (const s of rights) {
+    const off = rightOffset;
+    place(s, 270, (u, ex) => ({
       x: roomWidthMm - u.z - u.cabinet.depth,
-      z: roomDepthMm - backDepth - ex - u.width,
+      z: roomDepthMm - backDepth - off - ex - u.width,
     }));
+    rightOffset += s.lengthMm;
   }
-  // Left wall: facing the wall, drawing left starts at the front.
-  if (left) {
-    place(left, 90, (u, ex) => ({
+  // Left wall(s): the L-shape tall wall. Drawing left starts at the back
+  // corner (after the back run's depth, so the corner cabinet meets the
+  // back run without overlapping it) and runs toward the front.
+  let leftOffset = 0;
+  for (const s of lefts) {
+    const off = leftOffset;
+    place(s, 90, (u, ex) => ({
       x: u.z,
-      z: FRONT_CLEAR_MM / 2 + ex,
+      z: roomDepthMm - backDepth - off - ex - u.width,
     }));
+    leftOffset += s.lengthMm;
   }
-  if (front) {
-    place(front, 0, (u, ex) => ({ x: ex, z: u.z }));
+  // Front/open side (e.g. B1 glass): near the left/front corner but clear
+  // of the left wall run, facing into the room; visible, no U-shape.
+  let frontOffsetX = left ? left.depthMm + 100 : 0;
+  for (const s of fronts) {
+    const off = frontOffsetX;
+    place(s, 0, (u, ex) => ({ x: off + ex, z: u.z }));
+    frontOffsetX += s.lengthMm + 100;
   }
   // Island(s): free-standing, parallel to the back wall, centred on it,
   // fronts facing the front/open side like the drawing render.
@@ -245,7 +280,12 @@ export function buildDrawingRoomLayout(
     const firstX = Math.min(...island.units.map((u) => exactX(u)));
     const hasFillers = firstX > 0 && firstX <= 200;
     const totalLength = island.lengthMm + (hasFillers ? firstX : 0);
-    const offsetX = Math.max(0, Math.round((roomWidthMm - totalLength) / 2));
+    // Centred on the back wall, but never overlapping the left L wall run.
+    const minOffsetX = left ? left.depthMm + 100 : 0;
+    const offsetX = Math.min(
+      Math.max(minOffsetX, Math.round((roomWidthMm - totalLength) / 2)),
+      Math.max(0, roomWidthMm - totalLength),
+    );
     place(island, 0, (u, ex) => ({ x: offsetX + ex, z: islandZ + u.z }));
     const top = Math.max(...island.units.map((u) => exactY(u) + u.height));
     if (hasFillers) {

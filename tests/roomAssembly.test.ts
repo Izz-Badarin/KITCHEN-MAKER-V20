@@ -88,10 +88,14 @@ function testFullRoomLayout() {
   assert.equal(layout.cabinets.length, cabinets.length, "every cabinet placed once");
 
   const placement = new Map(layout.runs.map((r) => [r.runName, r.placement]));
+  // L-SHAPE (user correction): A2 back + A1 LEFT, island in front, and the
+  // separate B1 glass elevation must NOT form a U-shape third wall.
   assert.equal(placement.get("A2 Window Wall"), "back");
-  assert.equal(placement.get("A1 Tall Wall"), "right");
+  assert.equal(placement.get("A1 Tall Wall"), "left");
   assert.equal(placement.get("Island"), "island");
-  assert.equal(placement.get("B1 Glass Cabinet"), "left");
+  assert.equal(placement.get("B1 Glass Cabinet"), "front");
+  assert.notEqual(placement.get("B1 Glass Cabinet"), "left");
+  assert.notEqual(placement.get("B1 Glass Cabinet"), "right");
 
   const placed = (cab: Cabinet) => layout.cabinets.find((c) => c.id === cab.id)!;
   // Back wall: flush to back, facing front (rot 180), drawing x kept.
@@ -102,13 +106,43 @@ function testFullRoomLayout() {
   assert.ok(placed(a2Oak).layout!.y >= 870, "oak upper sits above base cabinets");
   assert.equal(placed(a2Oak).plan!.z + a2Oak.depth, layout.roomDepthMm);
   assert.equal(placed(a2Oak).roomFinishColor, "#b07d4f", "oak front colour");
-  // Right wall: flush to right wall, facing into room (rot 270).
-  assert.equal(placed(a1Base).plan?.rotDeg, 270);
-  assert.equal(placed(a1Base).plan!.x + a1Base.depth, layout.roomWidthMm);
-  // Glass cabinet on the left wall with glass colour.
-  assert.equal(placed(glass).plan?.rotDeg, 90);
-  assert.equal(placed(glass).plan?.x, 0);
+  // Left wall (L-shape): flush to left wall, facing into room (rot 90),
+  // drawing-left cabinet at the back corner, clear of the back run.
+  assert.equal(placed(a1Base).plan?.rotDeg, 90);
+  assert.equal(placed(a1Base).plan?.x, 0);
+  assert.equal(
+    placed(a1Base).plan!.z + a1Base.width,
+    layout.roomDepthMm - 576,
+    "A1 starts after the back run depth at the L corner",
+  );
+  // B1 glass: front/open side near the left corner, clear of the A1 run,
+  // facing into the room (rot 0), with glass colour.
+  assert.equal(placed(glass).plan?.rotDeg, 0);
+  assert.equal(placed(glass).plan?.z, 0);
+  assert.ok(placed(glass).plan!.x >= a1Base.depth, "B1 clear of the left wall run");
   assert.equal(placed(glass).roomFinishColor, "#b9cdd6");
+  // Zero overlaps between any placed cabinets (plan footprint + height).
+  const boxes = layout.cabinets.map((c) => {
+    const side = c.plan!.rotDeg === 90 || c.plan!.rotDeg === 270;
+    return {
+      name: c.name,
+      x1: c.plan!.x,
+      x2: c.plan!.x + (side ? c.depth : c.width),
+      z1: c.plan!.z,
+      z2: c.plan!.z + (side ? c.width : c.depth),
+      y1: c.layout!.y,
+      y2: c.layout!.y + c.height,
+    };
+  });
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i];
+      const b = boxes[j];
+      const overlap =
+        a.x1 < b.x2 && b.x1 < a.x2 && a.z1 < b.z2 && b.z1 < a.z2 && a.y1 < b.y2 && b.y1 < a.y2;
+      assert.equal(overlap, false, `overlap: ${a.name} vs ${b.name}`);
+    }
+  }
   // Island free-standing in front of the back wall with a walkway gap,
   // centred, fronts facing the open side.
   const isl = placed(island1);
@@ -158,7 +192,7 @@ function testClassifyAndColors() {
     mk("Kitchen Island", 2400),
   ]);
   assert.equal(placement.get("Wall B"), "back", "longest wall is back when unnamed");
-  assert.equal(placement.get("Wall A"), "right");
+  assert.equal(placement.get("Wall A"), "left", "main remaining wall is left (L-shape)");
   assert.equal(placement.get("Kitchen Island"), "island");
   assert.equal(drawingFrontColor(drawingCab("wall", 600, 500, 326, "Oak flap")), "#b07d4f");
   assert.equal(drawingFrontColor(drawingCab("wall", 600, 710, 576, "FENIX flap")), "#f2efe9");
