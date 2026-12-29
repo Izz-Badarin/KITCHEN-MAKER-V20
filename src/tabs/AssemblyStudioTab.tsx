@@ -2052,7 +2052,7 @@ export function AssemblyStudioTab({
                       showDims={showDims3d && view3dMode !== "exploded"}
                       doorsOpen={doorsOpen}
                       drawersOpen={drawersOpen}
-                      exploded={view3dMode === "exploded" && partExplode}
+                      explodeAmount={view3dMode === "exploded" && partExplode ? explodeSpread : 0}
                       showExplodedLabels={showExplodedLabels}
                       xray={view3dMode === "xray"}
                       xrayOpacity={xrayOpacity}
