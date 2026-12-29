@@ -60,6 +60,9 @@ const line = (l: string, x1: number, y1: number, x2: number, y2: number) =>
   `0\nLINE\n8\n${l}\n10\n${r(x1)}\n20\n${r(y1)}\n30\n0\n11\n${r(x2)}\n21\n${r(y2)}\n31\n0\n`;
 const circle = (l: string, x: number, y: number, rad: number) =>
   `0\nCIRCLE\n8\n${l}\n10\n${r(x)}\n20\n${r(y)}\n30\n0\n40\n${r(rad)}\n`;
+// True ARC (core R12 entity): centre, radius, start/end angles in degrees CCW.
+const arc = (l: string, x: number, y: number, rad: number, a1: number, a2: number) =>
+  `0\nARC\n8\n${l}\n10\n${r(x)}\n20\n${r(y)}\n30\n0\n40\n${r(rad)}\n50\n${r(a1)}\n51\n${r(a2)}\n`;
 const text = (l: string, x: number, y: number, h: number, t: string) =>
   `0\nTEXT\n8\n${l}\n10\n${r(x)}\n20\n${r(y)}\n30\n0\n40\n${r(h)}\n1\n${esc(t)}\n`;
 const r = (n: number) => (Math.round(n * 1000) / 1000).toString();
@@ -122,6 +125,39 @@ export function buildDxfForSheet(
       }
     });
     (part.cutouts ?? []).forEach((cutout) => {
+      if (cutout.shape === "arch") {
+        // Arch opening: two straight sides + TRUE ARC top (not segments).
+        const w = cutout.width ?? 0;
+        const h = cutout.height ?? 0;
+        const rad = cutout.radiusMm ?? w / 2;
+        if (!w || !h || !rad) return;
+        const springY = cutout.y + h - rad;
+        const cx = cutout.x + w / 2;
+        const bl = mapPoint(cutout.x, cutout.y);
+        const sl = mapPoint(cutout.x, springY);
+        const sr = mapPoint(cutout.x + w, springY);
+        const br = mapPoint(cutout.x + w, cutout.y);
+        const cc = mapPoint(cx, springY);
+        e += line("CUTOUTS", ox + x + bl[0], y + bl[1], ox + x + sl[0], y + sl[1]);
+        e += line("CUTOUTS", ox + x + sr[0], y + sr[1], ox + x + br[0], y + br[1]);
+        e += line("CUTOUTS", ox + x + br[0], y + br[1], ox + x + bl[0], y + bl[1]);
+        // Angles of the spring points as placed (rotation/mirror safe).
+        const ang = (p: [number, number]) =>
+          ((Math.atan2(p[1] - cc[1], p[0] - cc[0]) * 180) / Math.PI + 360) % 360;
+        const aL = ang(sl);
+        const aR = ang(sr);
+        // ARC draws CCW from start to end; pick order covering the top.
+        const top = mapPoint(cx, springY + rad);
+        const aT = ang(top);
+        const ccwContains = (a1: number, a2: number, a: number) => {
+          const d = (a2 - a1 + 360) % 360;
+          const e2 = (a - a1 + 360) % 360;
+          return e2 <= d;
+        };
+        if (ccwContains(aR, aL, aT)) e += arc("CUTOUTS", ox + x + cc[0], y + cc[1], rad, aR, aL);
+        else e += arc("CUTOUTS", ox + x + cc[0], y + cc[1], rad, aL, aR);
+        return;
+      }
       if (cutout.shape === "circle") {
         const dia = cutout.diameter;
         if (!Number.isFinite(cutout.x) || !Number.isFinite(cutout.y) || !Number.isFinite(dia) || !dia || dia <= 0) return;
@@ -214,6 +250,7 @@ export function buildDxfForSheet(
         lblOpts.material ? matText : undefined,
         lblOpts.banding && bandText ? `Band: ${bandText}` : undefined,
         lblOpts.grain && grainText ? grainText : undefined,
+        part.arch ? part.arch.label : undefined,
       ].filter((s): s is string => Boolean(s));
       if (lines.length > 0) {
         const pad = Math.min(6, pw * 0.04, ph * 0.04);

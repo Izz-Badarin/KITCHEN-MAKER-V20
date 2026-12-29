@@ -208,6 +208,14 @@ export type DrawingMaterialCode =
   | "UNKNOWN"; // no material word read — not guessed as D or E
 
 export function drawingFrontMaterialCode(cabinet: Cabinet): DrawingMaterialCode {
+  // Explicit easy material choice wins (MID layer oak etc.).
+  if (cabinet.frontMaterial) {
+    if (cabinet.frontMaterial.code === "oak") return "E_OAK";
+    if (cabinet.frontMaterial.code === "fenix") return "D_FENIX0029";
+    if (cabinet.frontMaterial.code === "glass") return "GLASS";
+    if (cabinet.frontMaterial.code === "stone") return "STONE_A";
+    if (cabinet.frontMaterial.code === "tile") return "TILE_B";
+  }
   const name = cabinet.name.toLowerCase();
   const text = cabinetText(cabinet);
   const glassDoor = (cabinet.rows ?? []).some((r) =>
@@ -216,12 +224,15 @@ export function drawingFrontMaterialCode(cabinet: Cabinet): DrawingMaterialCode 
   if (glassDoor || /glass/.test(name)) return "GLASS";
   if (/arch/.test(name)) return "E_OAK"; // oak arch frame/surround + oak drawer fronts
   if (/oak|veneer|walnut|timber/.test(name)) return "E_OAK";
-  if (/fenix|bianco|white/.test(text)) return "D_FENIX0029";
+  // Material phrase first: oak cabinets' notes may mention FENIX elsewhere.
+  if (/natural oak|oak veneer|oak frame|oak band|material:.*oak/.test(text)) return "E_OAK";
+  if (/fenix|bianco/.test(text)) return "D_FENIX0029";
   if (/oak|veneer|walnut|timber/.test(text)) return "E_OAK";
   return "UNKNOWN";
 }
 
 export function drawingFrontColor(cabinet: Cabinet): string {
+  if (cabinet.frontMaterial) return cabinet.frontMaterial.color;
   switch (drawingFrontMaterialCode(cabinet)) {
     case "GLASS":
       return "#b9cdd6"; // pale glass blue-grey
@@ -791,13 +802,18 @@ export function buildDrawingRoomLayout(
   const arch = archMeta?.cab;
   if (arch?.plan && arch.layout) {
     const text = cabinetText(arch);
+    // Single source: cab.arch (same numbers as the cut parts) wins.
     const innerWidthMm = Math.min(
       arch.width - 40,
-      cmFromText(text, /inner width approx\s*(\d+(?:\.\d+)?)\s*cm/) ?? arch.width - 100,
+      arch.arch?.openingWidthMm ??
+        cmFromText(text, /inner width approx\s*(\d+(?:\.\d+)?)\s*cm/) ??
+        arch.width - 100,
     );
     const radiusMm = Math.min(
       innerWidthMm / 2,
-      cmFromText(text, /arch radius approx\s*(\d+(?:\.\d+)?)\s*cm/) ?? innerWidthMm / 2,
+      arch.arch?.radiusMm ??
+        cmFromText(text, /arch radius approx\s*(\d+(?:\.\d+)?)\s*cm/) ??
+        innerWidthMm / 2,
     );
     const frameInsetMm = (arch.width - innerWidthMm) / 2;
     // Curved-top oak surround (arc segments in the scene), driven by the

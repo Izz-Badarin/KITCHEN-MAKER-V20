@@ -540,6 +540,23 @@ export interface Cabinet {
   plan?: { x: number; z: number; rotDeg?: number; wallId?: string; finishColor?: string } | null;
   /** Visual-only room-planner finish; does not affect manufacturing material IDs. */
   roomFinishColor?: string;
+  /**
+   * Easy front material (Oak/FENIX/Glass/Stone/Tile/custom) chosen in Easy
+   * Mode or read from the drawing. Persists, undoable, drives 3D front
+   * colour and the cut-list front material name.
+   */
+  frontMaterial?: { code: "oak" | "fenix" | "glass" | "stone" | "tile" | "custom"; name: string; color: string };
+  /**
+   * Arch opening in this cabinet (single source for 3D + cut parts):
+   * front frame part = rect with arch cutout, back panel = arch-topped.
+   */
+  arch?: {
+    openingWidthMm: number;
+    radiusMm: number;
+    springYMm?: number;
+    frameMaterialName?: string;
+    backMaterialName?: string;
+  };
   /** Whether roomFinishColor styles only fronts/doors/covers ("fronts") or the whole cabinet ("all", default). */
   roomFinishScope?: "all" | "fronts";
   /** Optional 3D showroom handle style & metallic finish override (display-only). */
@@ -2336,7 +2353,9 @@ export interface Groove {
 
 export interface CutoutGeometry {
   id: string;
-  shape: "rect" | "circle";
+  shape: "rect" | "circle" | "arch";
+  /** arch only: semicircle radius (mm); x/y = opening bottom-left, width = opening, height = to arc top */
+  radiusMm?: number;
   /** rectangle lower-left X or circle center X, in mm from the panel's left edge */
   x: number;
   /** rectangle lower-left Y or circle center Y, in mm from the panel's bottom edge */
@@ -2435,6 +2454,14 @@ export interface Part {
   miterEdges?: MiterPartEdgeMeta[];
   miterAssemblyId?: string;
   miterPanelId?: string;
+  /** Arch-shaped cut part: true contour data (label e.g. "ARCH R380 opening 760"). */
+  arch?: {
+    kind: "frame" | "panel" | "header";
+    openingWidthMm: number;
+    radiusMm: number;
+    springYMm: number;
+    label: string;
+  };
 }
 
 export const MATERIAL_LABEL: Record<PartMaterial, string> = {

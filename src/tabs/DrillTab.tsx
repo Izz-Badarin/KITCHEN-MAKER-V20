@@ -271,7 +271,7 @@ export function DrillTab({
   const editCutout = (cutout: CabinetCutout) => {
     setEditingCutoutId(cutout.id);
     setCutoutTargetKey(JSON.stringify([cutout.partName, cutout.partW, cutout.partH]));
-    setCutoutShape(cutout.shape);
+    setCutoutShape(cutout.shape === "arch" ? "rect" : cutout.shape);
     setCutoutX(cutout.x);
     setCutoutY(cutout.y);
     setCutoutWidth(cutout.width ?? 100);

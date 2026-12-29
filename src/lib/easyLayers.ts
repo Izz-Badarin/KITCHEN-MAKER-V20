@@ -409,6 +409,8 @@ export function easyInsideText(cab: Cabinet): string {
 /** Scene state passed to the Three.js viewer (see scene.setEasyGridLayers). */
 export interface EasyGridSceneState {
   activeLayer: EasyLayerSelection;
+  /** Choosing a layer: "hide" other layers completely (default) or "ghost". */
+  isolateMode?: "hide" | "ghost";
   /** Extra vertical gap added per layer step (mm): L2 +1×, L3 +2×, L4 +3×. */
   separationMm: number;
   /** Cabinet id (as built in the scene) → primary layer. */

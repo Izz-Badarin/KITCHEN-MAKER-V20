@@ -95,6 +95,19 @@ export function collectProductionIssues(
       });
     }
     const baseParts = generateCabinetParts(cabinet, settings);
+    if (cabinet.arch) {
+      const frame = baseParts.find((part) => part.panelKey === "arch-frame");
+      const archBack = baseParts.find((part) => part.panelKey === "arch-back");
+      if (!frame?.arch || !frame.cutouts?.some((c) => c.shape === "arch") || !archBack?.arch) {
+        issues.push({
+          level: "error",
+          area: cabinet.name,
+          message: "Arch cabinet would export as plain rectangles — arch frame/back parts missing. Do not cut.",
+          targetTab: "cut",
+          cabinetId: cabinet.id,
+        });
+      }
+    }
     for (const cutout of cabinet.cutouts ?? []) {
       const target = baseParts.find(
         (part) =>

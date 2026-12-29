@@ -54,11 +54,14 @@ import { DEFAULT_DRAWER_PROFILE_ID, DEFAULT_MACHINE_PROFILE_ID, DEFAULT_SLIDE_HO
 import { detectClosedRoomLoop, wallUnitAndNormal } from "../lib/roomPlanner";
 import { getArchitecturalPalette, resolveCabinetColorCategory, ROOM_CATEGORY_PALETTE } from "../lib/roomPalette";
 import { findCabinetFinishPreset } from "../lib/cabinetFinishes";
+import { effectiveFrontMaterial } from "../lib/frontMaterials";
 import { normalizeHexColor, resolvePanelAppearance } from "../lib/colorResolve";
 import type { EasyGridSceneState } from "../lib/easyLayers";
 import { buildCornerCoverOutline, offsetPolygonEdgesInward, resolveCornerGeometry } from "../lib/cornerGeometry";
 import {
+  BACK_PANEL_COLOR,
   CONSTRUCTION_COLORS,
+  LEGACY_BACK_PANEL_COLOR,
   cabinetDoorFloorDatumMm,
   resolveBlackFrameGlass,
   resolveCabinetConstructionRoles,
@@ -259,7 +262,7 @@ const DEFAULT_SETTINGS_FALLBACK: Settings = {
   glassColor: "#bcd8e8", glassOpacity: 0.32, frameColor: "#c9ccd4",
   sheetMargin: 10, partClearance: 4.01, maxSheets: 0, timeBudget: 5, sheetFullThreshold: 0.9,
   grainLock: false, nestFrom: "bottom left", nestDirection: "Y", minOffcut: 300, railShelfMinGap: 250,
-  colorPlywood: "#c29b6c", colorMdf: "#d6cfc3", colorBack: "#9a8268", colorKick: "#b28a5d", colorEdge: "#0284c7",
+  colorPlywood: "#c29b6c", colorMdf: "#d6cfc3", colorBack: BACK_PANEL_COLOR, colorKick: "#b28a5d", colorEdge: "#0284c7",
   opacityPlywood: 1, opacityMdf: 1, opacityBack: 1, opacityKick: 1,
   hiddenFrontDeduct: 57, hiddenFrontInset: 50, kickInNesting: true, clampHoles: true,
   plyMaterials: [
@@ -295,7 +298,8 @@ function cabinetDisplaySettings(cabinet: Cabinet, settings: Settings, useCategor
       mdfFinish: "white",
       colorPlywood: pal.carcass3D,
       colorMdf: pal.front3D,
-      colorBack: pal.carcass3D,
+      // Back panel keeps its own teal-grey in every colour mode.
+      colorBack: BACK_PANEL_COLOR,
       colorKick: pal.carcass3D,
       plyMaterials: settings.plyMaterials.map((material) => ({
         ...material,
@@ -304,12 +308,16 @@ function cabinetDisplaySettings(cabinet: Cabinet, settings: Settings, useCategor
       })),
     };
   }
-  const color = cabinet.roomFinishColor ?? cabinet.plan?.finishColor;
+  // Front material (explicit choice, else drawing text — MID oak etc.)
+  // drives the front colour in EVERY view, not only Room mode.
+  const frontMat = effectiveFrontMaterial(cabinet);
+  const color = cabinet.roomFinishColor ?? cabinet.plan?.finishColor ?? frontMat?.color;
   if (!color || !/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(color.trim())) return settings;
   const normColor = normalizeHexColor(color);
   const preset = findCabinetFinishPreset(normColor);
-  const scope = cabinet.roomFinishScope ?? "all";
-  const resolvedMdfFinish = preset?.mdfFinish ?? settings.mdfFinish;
+  const scope = cabinet.roomFinishScope ?? (frontMat ? "fronts" : "all");
+  const resolvedMdfFinish =
+    frontMat?.code === "oak" ? "oak" : preset?.mdfFinish ?? settings.mdfFinish;
   if (scope === "fronts") {
     return {
       ...settings,
@@ -332,7 +340,8 @@ function cabinetDisplaySettings(cabinet: Cabinet, settings: Settings, useCategor
     mdfFinish: resolvedMdfFinish,
     colorPlywood: normColor,
     colorMdf: normColor,
-    colorBack: normColor,
+    // colorBack deliberately NOT overwritten: the 5mm back panel must stay
+    // visibly different from carcass/fronts (see BACK_PANEL_COLOR).
     colorKick: normColor,
     plyMaterials: settings.plyMaterials.map((material) =>
       material.id === targetPlyId || (!overrideMatIds.has(material.id) && material.id === settings.defaultPlyId)
@@ -404,11 +413,79 @@ const makeMdfFrontMaterial = (S: Settings): THREE.MeshStandardMaterial => {
   return new THREE.MeshStandardMaterial({ color: S.colorMdf, roughness, metalness, ...trans(S.opacityMdf) });
 };
 
+/**
+ * Back panel (5mm) display colour: the Settings colour when customised,
+ * otherwise the distinct teal-grey. The legacy brown default blended with
+ * the carcass, so it is migrated on display (settings value untouched).
+ * Exported for tests.
+ */
+export function resolveBackPanelColor(colorBack: string | undefined | null): string {
+  const raw = normalizeHexColor(colorBack ?? "", BACK_PANEL_COLOR);
+  return raw === LEGACY_BACK_PANEL_COLOR ? BACK_PANEL_COLOR : raw;
+}
+
+/** True for a cabinet back-panel mesh (full or split), not niche/drawer backs. */
+export function isBackPanelMesh(o: THREE.Object3D): boolean {
+  const u = o.userData ?? {};
+  if (u.tag === "back") return true;
+  const pk = typeof u.panelKey === "string" ? u.panelKey : "";
+  return pk === "back" || pk.startsWith("back:");
+}
+
+let backStripeTex: THREE.CanvasTexture | null = null;
+/** Subtle diagonal stripes (greyscale, tinted by material colour) so the
+ *  thin back panel is unmistakable even in layer/X-ray views. */
+function getBackStripeTexture(): THREE.CanvasTexture | undefined {
+  if (typeof document === "undefined") return undefined;
+  if (backStripeTex) return backStripeTex;
+  const c = document.createElement("canvas");
+  c.width = c.height = 128;
+  const ctx = c.getContext("2d");
+  if (!ctx) return undefined;
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = "#cfcfcf";
+  ctx.lineWidth = 6;
+  // Draw each diagonal also shifted by one tile in x/y so the texture
+  // tiles seamlessly (no visible seams at repeat boundaries).
+  for (let i = -128; i < 256; i += 32) {
+    for (const dx of [-128, 0, 128]) {
+      for (const dy of [-128, 0, 128]) {
+        ctx.beginPath();
+        ctx.moveTo(i + dx, 128 + dy);
+        ctx.lineTo(i + 128 + dx, dy);
+        ctx.stroke();
+      }
+    }
+  }
+  backStripeTex = new THREE.CanvasTexture(c);
+  backStripeTex.wrapS = backStripeTex.wrapT = THREE.RepeatWrapping;
+  backStripeTex.repeat.set(2, 2);
+  backStripeTex.colorSpace = THREE.SRGBColorSpace;
+  backStripeTex.anisotropy = 8;
+  backStripeTex.userData.__shared = true;
+  return backStripeTex;
+}
+
+export function makeBackPanelMaterial(S: Settings): THREE.MeshStandardMaterial {
+  const stripe = getBackStripeTexture();
+  const mat = new THREE.MeshStandardMaterial({
+    color: resolveBackPanelColor(S.colorBack),
+    ...(stripe ? { map: stripe } : {}),
+    roughness: 0.85,
+    metalness: 0.02,
+    ...trans(S.opacityBack),
+  });
+  mat.userData.__shared = true;
+  mat.userData.isBackPanelMaterial = true;
+  return mat;
+}
+
 const m = (S: Settings) => {
   const glassOp = clampOp(S.glassOpacity);
   const res = {
     mdf: makeMdfFrontMaterial(S),
-    back: new THREE.MeshStandardMaterial({ color: S.colorBack, roughness: 0.9, ...trans(S.opacityBack) }),
+    back: makeBackPanelMaterial(S),
     metal: new THREE.MeshStandardMaterial({ color: S.frameColor || "#c9ccd4", roughness: 0.3, metalness: 0.85 }),
     kick: new THREE.MeshStandardMaterial({ color: S.colorKick, roughness: 0.9, ...trans(S.opacityKick) }),
     drawerBox: new THREE.MeshStandardMaterial({ color: S.colorPlywood, roughness: 0.78, metalness: 0.03, ...trans(S.opacityPlywood) }),
@@ -1299,12 +1376,10 @@ function buildWing3D(
   );
   if (backPlan.mode !== "none") {
     const backT = backThkOf(cab, S);
-    const backOv = cab.panelOverrides?.back;
-    const isDefaultCabPly = !cab.matId || cab.matId === (S.defaultPlyId ?? S.plyMaterials?.[0]?.id);
-    const useBackMat =
-      cab.backMaterial !== "plywood" && !backOv?.matId && !backOv?.finish && isDefaultCabPly;
-    const backMatFor = (bw: number, bh: number, key = "back") =>
-      useBackMat ? mats.back : panelMat(key, bw, bh, bh > bw, bh <= bw);
+    // The cabinet back panel ALWAYS gets the distinct back material in 3D
+    // (even a plywood back or a panel override) so it can be told apart
+    // from carcass/fronts at a glance. Manufacturing material unchanged.
+    const backMatFor = (_bw: number, _bh: number, _key = "back") => mats.back;
     const zBack = joint.backMode === "applied" ? -backT / 2 : joint.backInsetFromRear + backT / 2;
     if (backPlan.mode === "full") {
       if (joint.backMode === "applied") {
@@ -1531,7 +1606,7 @@ function buildColumn3D(
     // veneer back, inside the carcass (z: 0 → thk)
     if (col.mdfBack) {
       const thk = Math.max(6, col.mdfBackThk || S.mdfThk);
-      const mb = box(clearW - 2, rowH - 2, thk, mats.mdf, "carcass");
+      const mb = box(clearW - 2, rowH - 2, thk, mats.mdf, "carcass", false, "niche-back");
       mb.position.set(faceCx, y0 + rowH / 2, thk / 2);
       wg.add(mb);
     }
@@ -1754,7 +1829,9 @@ function buildColumn3D(
         const bB = bF.clone();
         bB.position.z = -S.mdfThk / 2 - gap - sd + 8;
         dg.add(bB);
-        const bBot = box(boxW - drawerSettings.drawerThk, drawerSettings.drawerBottomThk, sd - 10, mats.back, "drawer", false);
+        // Drawer bottom/back keep the drawer-box colour — only the cabinet
+        // 5mm back panel gets the distinct teal-grey.
+        const bBot = box(boxW - drawerSettings.drawerThk, drawerSettings.drawerBottomThk, sd - 10, drawerBoxMat, "drawer", false);
         bBot.position.set(0, -fh / 2 + 30 + 4, -S.mdfThk / 2 - gap - sd / 2);
         dg.add(bBot);
         drawersAcc.push({ node: dg, baseZ: frontZ, dist: sd * 0.62, cur: 0, hidden: !!dr.hidden });
@@ -2602,7 +2679,7 @@ function buildCorner3D(cab: Cabinet, S: Settings, grp: THREE.Group, doors: DoorA
     const midX = mx0 + nx * shift;
     const midY = my0 + ny * shift;
     const ang = Math.atan2(p2[1] - p1[1], p2[0] - p1[0]);
-    const mat = isAppliedBack && !plyBack ? mats.back : woodMat(len, panelH, ply);
+    const mat = isAppliedBack ? mats.back : woodMat(len, panelH, ply);
     const panel = box(len, panelH, thk, mat, isAppliedBack ? "back" : "carcass");
     panel.position.set(midX, panelCenterY, -midY);
     panel.rotation.y = ang;
@@ -2722,7 +2799,7 @@ function buildPanel3D(pn: PanelItem, S: Settings): THREE.Group {
       : rawPly;
     mat3 = ply && ply.solid ? plyBoxMat(ply) : woodMat(W, H, ply, true);
   } else if (mat === "back") {
-    mat3 = new THREE.MeshStandardMaterial({ color: S.colorBack, roughness: 0.9, metalness: 0.02, ...trans(S.opacityBack) });
+    mat3 = makeBackPanelMaterial(S);
   } else {
     const finish = pn.finish ?? S.mdfFinish ?? "white";
     const mdfCustomized = !!S.colorMdf && S.colorMdf.toLowerCase() !== "#d6cfc3";
@@ -2810,6 +2887,35 @@ export const CAMERA_PRESET_VECTORS: Record<CameraPreset, { dir: [number, number,
   reset:  { dir: [1.15, 0.8, 1.45],  up: [0, 1, 0] },
 };
 
+/**
+ * Mouse-wheel zoom helpers (exported for tests). OrbitControls already
+ * normalises deltaMode (line/page) and ctrl-pinch internally; these mirror
+ * that maths so the behaviour is pinned by tests and the distance limits
+ * stay sensible for the scene size: you cannot zoom inside the cabinet or
+ * so far out the kitchen is lost.
+ */
+export function normalizeWheelDelta(deltaY: number, deltaMode: number, ctrlKey = false): number {
+  let d = deltaY;
+  if (deltaMode === 1) d *= 16; // lines -> px
+  else if (deltaMode === 2) d *= 100; // pages -> px
+  if (ctrlKey) d *= 10; // trackpad pinch
+  return d;
+}
+/** Multiplicative distance scale for one wheel event (>1 = zoom out). */
+export function wheelZoomScale(deltaY: number, deltaMode: number, ctrlKey = false, zoomSpeed = 1): number {
+  const d = normalizeWheelDelta(deltaY, deltaMode, ctrlKey);
+  // ~0.95^zoomSpeed per 100px notch, proportional for trackpads.
+  return Math.pow(0.95, (-d / 100) * zoomSpeed);
+}
+export function cameraLimitsForRadius(radius: number): { min: number; max: number } {
+  const r = Math.max(0.3, radius);
+  return { min: Math.max(0.35, r * 0.35), max: Math.min(40, Math.max(12, r * 14)) };
+}
+export function clampZoomDistance(distance: number, radius: number): number {
+  const { min, max } = cameraLimitsForRadius(radius);
+  return Math.min(max, Math.max(min, distance));
+}
+
 export interface ViewerOptions {
   spacing: number;
   showDims: boolean;
@@ -2852,6 +2958,10 @@ export class CabinetViewer {
   private panelGroups: THREE.Group[] = [];
   private center = new THREE.Vector3(1.5, 0.45, 0);
   private radius = 2.2;
+  /** camera has been framed once; rebuilds must not snap the user's zoom */
+  private hasFramedCamera = false;
+  /** user orbited/zoomed/panned — setData must preserve their camera */
+  private userMovedCamera = false;
   private hemiLight: THREE.HemisphereLight;
   private dirLight: THREE.DirectionalLight;
   private fillLight: THREE.DirectionalLight;
@@ -3011,17 +3121,27 @@ export class CabinetViewer {
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.06;
+    // 0.12 settles in ~0.5s: smooth but stops, no long drift/jam.
+    this.controls.dampingFactor = 0.12;
     this.controls.rotateSpeed = 0.9;
-    this.controls.zoomSpeed = 0.9;
+    this.controls.zoomSpeed = 1;
+    // Wheel zooms toward the cursor point (three r185), proportional to
+    // deltaY incl. trackpad pinch / line-mode wheels (normalised inside
+    // OrbitControls). Listener is on the canvas only, so wheel over UI
+    // panels scrolls the panel, never the camera.
+    this.controls.zoomToCursor = true;
     this.controls.panSpeed = 0.9;
     this.controls.maxPolarAngle = Math.PI / 2 - 0.015;
-    this.controls.minDistance = 0.25;
-    this.controls.maxDistance = 55;
+    const lim0 = cameraLimitsForRadius(this.radius);
+    this.controls.minDistance = lim0.min;
+    this.controls.maxDistance = lim0.max;
     this.controls.target.set(0.8, 0.45, 0);
     this.controls.addEventListener("start", () => {
-      // User grabbed the camera: cancel any transition AND any pending
-      // debounced explode fit so nothing yanks the view while orbiting.
+      // User grabbed the camera (orbit / wheel zoom / pan): cancel any
+      // transition AND any pending debounced explode fit so nothing yanks
+      // the view while zooming, and remember the camera is theirs now —
+      // rebuilds (setData) must preserve their zoom, never snap back.
+      this.userMovedCamera = true;
       this.camTransition = null;
       this.cancelPendingExplodeFits();
     });
@@ -3382,7 +3502,17 @@ export class CabinetViewer {
     }
 
     if (this.controls.autoRotate) animating = true;
+    // Damping residual: OrbitControls decays spherical/pan deltas inside
+    // update(); if the camera is still moving, keep the frame loop alive
+    // until it settles and stops (otherwise zoom froze mid-damp, then the
+    // next wheel notch jumped).
+    const camBefore = this.camera.position.clone();
+    const tgtBefore = this.controls.target.clone();
     this.controls.update();
+    if (
+      this.camera.position.distanceToSquared(camBefore) > 1e-10 ||
+      this.controls.target.distanceToSquared(tgtBefore) > 1e-10
+    ) animating = true;
     this.updateFloorVisibility();
 
     this.built.forEach((b) => {
@@ -3583,17 +3713,34 @@ export class CabinetViewer {
       if (!roomBounds.isEmpty()) bbox.union(roomBounds);
     }
     if (!bbox.isEmpty()) {
+      const prevCenter = this.center.clone();
+      const prevRadius = this.radius;
       bbox.getCenter(this.center);
       const size = bbox.getSize(_tmpVec);
       this.radius = Math.max(size.x, size.y, size.z, 0.6) / 2;
-      // While exploded, NEVER snap the camera to the assembled framing
-      // here (snap in, then fit-transition back out = visible zoom jam on
-      // every rebuild). Keep the camera; the single claimed fit below
-      // runs only when the exploded bounds actually changed.
-      if (this.explodedTarget <= 0.001 && this.assemblyExplodeTarget <= 0.001) {
+      const lim = cameraLimitsForRadius(this.radius);
+      this.controls.minDistance = lim.min;
+      this.controls.maxDistance = lim.max;
+      // Frame only the first time, or when the scene changed drastically
+      // (new project / room). NEVER snap on every rebuild: React identity
+      // churn + edits called setData constantly, resetting the user's
+      // wheel zoom back to radius*2.6 — the zoom "problem". While
+      // exploded the claimed fit below handles framing once.
+      const drastic =
+        !this.hasFramedCamera ||
+        prevCenter.distanceTo(this.center) > Math.max(prevRadius, this.radius) * 1.5 ||
+        this.radius / Math.max(0.01, prevRadius) > 1.9 ||
+        prevRadius / Math.max(0.01, this.radius) > 1.9;
+      if (
+        drastic && !this.userMovedCamera &&
+        this.explodedTarget <= 0.001 && this.assemblyExplodeTarget <= 0.001
+      ) {
         const dir = this.camera.position.clone().sub(this.controls.target).normalize();
         this.controls.target.copy(this.center);
         this.camera.position.copy(this.center.clone().addScaledVector(dir, this.radius * 2.6));
+        this.hasFramedCamera = true;
+      } else if (!this.hasFramedCamera) {
+        this.hasFramedCamera = true;
       }
       this.dirLight.position.set(this.center.x + this.radius * 1.4, this.radius * 2.6 + 1.2, this.center.z + this.radius * 1.8);
       this.dirLight.target.position.copy(this.center);
@@ -3825,6 +3972,23 @@ export class CabinetViewer {
       metalness: 0.05,
       side: THREE.DoubleSide,
     });
+    // Back panel keeps its teal-grey identity in X-ray (more opaque than
+    // the carcass shell) so the inside back is recognisable.
+    const backShellMat = new THREE.MeshStandardMaterial({
+      color: BACK_PANEL_COLOR,
+      transparent: true,
+      opacity: Math.min(0.62, opacity + 0.22),
+      depthWrite: false,
+      roughness: 0.7,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    const backEdgeMat = new THREE.LineBasicMaterial({
+      color: isDark ? "#8fc7ba" : "#33544d",
+      transparent: true,
+      opacity: 0.75,
+      depthWrite: false,
+    });
     const edgeColor = isDark ? "#bae6fd" : "#0f172a";
     const edgeMat = new THREE.LineBasicMaterial({
       color: edgeColor,
@@ -3838,7 +4002,7 @@ export class CabinetViewer {
       opacity: isDark ? 0.58 : 0.46,
       depthWrite: false,
     });
-    this.xrayMats.push(carcassShellMat, doorShellMat, studioDoorGlassMat, edgeMat, doorEdgeMat);
+    this.xrayMats.push(carcassShellMat, doorShellMat, studioDoorGlassMat, edgeMat, doorEdgeMat, backShellMat, backEdgeMat);
 
     for (const b of this.built) {
       const W = Math.max(1, b.width);
@@ -3882,6 +4046,19 @@ export class CabinetViewer {
           if (mesh.geometry) {
             const edgesGeo = new THREE.EdgesGeometry(mesh.geometry, 25);
             const line = new THREE.LineSegments(edgesGeo, doorEdgeMat);
+            line.raycast = () => {};
+            line.renderOrder = 10;
+            mesh.add(line);
+            this.xrayEdges.push(line);
+          }
+          return;
+        }
+
+        if (isBackPanelMesh(mesh)) {
+          mesh.material = backShellMat;
+          mesh.renderOrder = 2;
+          if (mesh.geometry) {
+            const line = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 25), backEdgeMat);
             line.raycast = () => {};
             line.renderOrder = 10;
             mesh.add(line);
@@ -4094,7 +4271,7 @@ export class CabinetViewer {
                 ? frontMat
                 : innerMat;
 
-        if ((role === "overpass" || role === "inner") && mesh.geometry) {
+        if ((role === "overpass" || role === "inner" || role === "back") && mesh.geometry) {
           const line = new THREE.LineSegments(
             new THREE.EdgesGeometry(mesh.geometry, 28),
             role === "overpass" ? edgeOverpassMat : edgeInnerMat,
@@ -4153,11 +4330,12 @@ export class CabinetViewer {
 
   /** Compute bounding box across both cabinet meshes AND visible Studio presentation elements. */
   private sceneBoundsForFraming(): THREE.Box3 {
-    const bbox = modelBounds(this.builtWrap);
+    const isolating = Boolean(this.easyGridState && this.easyGridState.activeLayer !== 0);
+    const bbox = modelBounds(this.builtWrap, { visibleOnly: isolating });
     // Display decor (arch frame, closures/gypsum above the top rows,
     // island tile back) can extend beyond the cabinet bounds — frame it
     // too, without pulling in the floor/walls helper geometry.
-    if (this.roomGroup.children.length > 0) {
+    if (!isolating && this.roomGroup.children.length > 0) {
       this.roomGroup.updateWorldMatrix(true, true);
       const t = new THREE.Box3();
       this.roomGroup.traverse((obj) => {
@@ -4248,7 +4426,10 @@ export class CabinetViewer {
     }
   }
 
+  private easyGridHiddenGroups: THREE.Object3D[] = [];
   private clearEasyGridVisuals() {
+    for (const g of this.easyGridHiddenGroups) g.visible = true;
+    this.easyGridHiddenGroups = [];
     for (const bk of this.easyGridBackups) bk.mesh.material = bk.mat;
     this.easyGridBackups = [];
     for (const mat of this.easyGridMats) mat.dispose();
@@ -4287,6 +4468,19 @@ export class CabinetViewer {
       layerMats.set(pl.layer, mat);
       this.easyGridMats.push(mat);
     }
+    // Brighter teal for the back panel inside layer colours (Bottom green /
+    // Mid blue would otherwise swallow the muted teal-grey), stripes kept.
+    const gridBackStripe = getBackStripeTexture();
+    const gridBackMat = new THREE.MeshStandardMaterial({
+      color: "#2f9e9b",
+      ...(gridBackStripe ? { map: gridBackStripe } : {}),
+      roughness: 0.7,
+      metalness: 0.02,
+      transparent: this.xrayEnabled,
+      opacity: this.xrayEnabled ? 0.55 : 1,
+      depthWrite: !this.xrayEnabled,
+    });
+    this.easyGridMats.push(gridBackMat);
     const ghostMat = new THREE.MeshStandardMaterial({
       color: "#94a3b8",
       roughness: 0.8,
@@ -4297,18 +4491,46 @@ export class CabinetViewer {
     });
     this.easyGridMats.push(ghostMat);
 
+    // Cabinets keep REALISTIC material colours (oak/FENIX/glass/stone/tile,
+    // back panel own teal). Layer identity = coloured shelf plane + label.
+    // Only X-ray mode tints translucent. Choosing a layer HIDES the others
+    // completely (default) or ghosts them (option).
+    const hideOthers = (state.isolateMode ?? "hide") === "hide";
+    if (state.activeLayer !== 0 && hideOthers) {
+      for (const g of [this.roomGroup, this.studioElementsGroup]) {
+        if (g.visible) { g.visible = false; this.easyGridHiddenGroups.push(g); }
+      }
+    }
     for (const b of this.built) {
       const layer = this.easyLayerOf(b);
       if (!layer) continue;
       const isolated = state.activeLayer !== 0 && state.activeLayer !== layer;
+      if (isolated && hideOthers) {
+        b.group.visible = false;
+        this.easyGridHiddenGroups.push(b.group);
+        continue;
+      }
       const dimsMeshes = new Set<THREE.Object3D>();
       b.dims.traverse((o) => dimsMeshes.add(o));
       b.group.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (!mesh.isMesh || dimsMeshes.has(o)) return;
         if (mesh.userData?.tag === "handle") return; // handles stay metal
-        this.easyGridBackups.push({ mesh, mat: mesh.material });
-        mesh.material = isolated ? ghostMat : (layerMats.get(layer) ?? ghostMat);
+        if (!isolated && isBackPanelMesh(mesh)) {
+          this.easyGridBackups.push({ mesh, mat: mesh.material });
+          mesh.material = gridBackMat;
+          return;
+        }
+        if (isolated) {
+          this.easyGridBackups.push({ mesh, mat: mesh.material });
+          mesh.material = ghostMat;
+          return;
+        }
+        if (this.xrayEnabled) {
+          this.easyGridBackups.push({ mesh, mat: mesh.material });
+          mesh.material = layerMats.get(layer) ?? ghostMat;
+        }
+        // else: realistic material stays untouched
       });
     }
     this.applyEasyLayerOffsets();
@@ -4329,7 +4551,7 @@ export class CabinetViewer {
       const d = Math.max(0.1, maxZ - minZ);
       const planeMat = new THREE.MeshBasicMaterial({
         color: pl.color, transparent: true,
-        opacity: state.activeLayer === pl.layer ? 0.18 : 0.1,
+        opacity: state.activeLayer === pl.layer ? 0.26 : sep > 0 ? 0.2 : 0.13,
         depthWrite: false, side: THREE.DoubleSide,
       });
       this.easyGridMats.push(planeMat);
@@ -4354,9 +4576,20 @@ export class CabinetViewer {
       noRay(lines);
       this.easyGridGroup.add(lines);
 
+      const borderPts = [
+        new THREE.Vector3(minX, y, minZ), new THREE.Vector3(maxX, y, minZ),
+        new THREE.Vector3(maxX, y, maxZ), new THREE.Vector3(minX, y, maxZ),
+        new THREE.Vector3(minX, y, minZ),
+      ];
+      const borderMat = new THREE.LineBasicMaterial({ color: pl.color, transparent: true, opacity: 0.95, depthWrite: false });
+      this.easyGridMats.push(borderMat);
+      const border = new THREE.Line(new THREE.BufferGeometry().setFromPoints(borderPts), borderMat);
+      border.renderOrder = 3;
+      noRay(border);
+      this.easyGridGroup.add(border);
       const label = textSprite(pl.label, colorOf.get(pl.layer));
-      label.scale.multiplyScalar(1.6 / 1000);
-      label.position.set(minX + label.scale.x / 2, y + 0.2, minZ + 0.1);
+      label.scale.multiplyScalar((sep > 0 ? 2.6 : 1.9) / 1000);
+      label.position.set(minX + label.scale.x / 2, y + 0.22, maxZ - 0.05);
       label.renderOrder = 26;
       noRay(label);
       this.easyGridGroup.add(label);
@@ -5959,6 +6192,160 @@ export class CabinetViewer {
       this.gridDark.visible = prevDarkVis;
       if (this.renderer.getPixelRatio() !== prevRatio) {
         this.renderer.setPixelRatio(prevRatio);
+      }
+      this.requestRender();
+    }
+  }
+
+
+  /**
+   * REAL render (not a viewport screenshot): 2560px PNG, PCFSoft shadows
+   * at 4096, warm ceiling + window daylight, ACES tone mapping, clean
+   * background, grid/labels/selection hidden, material env/reflection
+   * boosted (glass, metal handles, oak grain already procedural).
+   * Restores viewport/camera/state exactly; never fights wheel zoom.
+   */
+  async renderRealPng(opts: {
+    view?: "current" | "iso";
+    closedAssembled?: boolean;
+    widthPx?: number;
+    onProgress?: (pct: number, label: string) => void;
+  } = {}): Promise<string> {
+    const progress = opts.onProgress ?? (() => {});
+    const tick = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+    progress(5, "Preparing render…");
+    await tick();
+    const prev = {
+      w: this.lastW || this.container.clientWidth || 800,
+      h: this.lastH || this.container.clientHeight || 500,
+      ratio: this.renderer.getPixelRatio(),
+      bg: this.scene.background,
+      fog: this.scene.fog,
+      exposure: this.renderer.toneMappingExposure,
+      shadowType: this.renderer.shadowMap.type,
+      shadowEnabled: this.renderer.shadowMap.enabled,
+      gridL: this.gridLight.visible,
+      gridD: this.gridDark.visible,
+      sel: this.selectionGroup.visible,
+      easyGrid: this.easyGridGroup.visible,
+      camPos: this.camera.position.clone(),
+      target: this.controls.target.clone(),
+      doors: this.doorsOpen,
+      drawers: this.drawersOpen,
+      frontsHidden: this.frontsHiddenFlag,
+      construction: this.constructionColorMode,
+      xray: this.xrayEnabled,
+      shadowOp: (this.contactShadow.material as THREE.MeshBasicMaterial).opacity,
+      dirShadowSize: this.dirLight.shadow.mapSize.x,
+    };
+    const addedLights: THREE.Light[] = [];
+    const matBackup: { mat: THREE.MeshStandardMaterial; rough: number; metal: number; env: number }[] = [];
+    try {
+      if (opts.closedAssembled) {
+        this.setDoorsOpen(false);
+        this.setDrawersOpen(false);
+        if (this.frontsHiddenFlag) this.setFrontsHidden(false);
+        this.easyGridGroup.visible = false;
+        if (this.constructionColorMode) this.setConstructionColorMode(false);
+        if (this.xrayEnabled) this.setXray({ enabled: false });
+      }
+      progress(25, "Lighting: warm ceiling + window daylight…");
+      await tick();
+      this.gridLight.visible = false;
+      this.gridDark.visible = false;
+      this.selectionGroup.visible = false;
+      this.scene.background = new THREE.Color("#f2ede4");
+      this.scene.fog = null;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.0;
+      this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+      this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      this.dirLight.shadow.mapSize.set(this.isSoftwareGl ? 1024 : 4096, this.isSoftwareGl ? 1024 : 4096);
+      if (this.dirLight.shadow.map) { this.dirLight.shadow.map.dispose(); this.dirLight.shadow.map = null; }
+      (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = 0.34;
+      const c = this.center;
+      const r = Math.max(1, this.radius);
+      const ceiling = new THREE.PointLight("#ffd9a8", 5, 0, 1.8);
+      ceiling.position.set(c.x, c.y + r * 1.7 + 1.2, c.z + r * 0.4);
+      const windowLight = new THREE.DirectionalLight("#dfeaf2", 1.1);
+      windowLight.position.set(c.x - r * 2.2, c.y + r * 1.4, c.z + r * 1.8);
+      windowLight.target.position.copy(c);
+      addedLights.push(ceiling, windowLight);
+      this.scene.add(ceiling, windowLight, windowLight.target);
+      // Material polish: env reflection up, glass clearer, handles metal.
+      this.scene.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          const sm = m as THREE.MeshStandardMaterial;
+          if (!sm || !("roughness" in sm) || matBackup.some((b) => b.mat === sm)) continue;
+          matBackup.push({ mat: sm, rough: sm.roughness, metal: sm.metalness, env: sm.envMapIntensity });
+          sm.envMapIntensity = Math.max(sm.envMapIntensity || 1, 1.15);
+          if (mesh.userData?.tag === "handle") { sm.metalness = 0.9; sm.roughness = 0.28; }
+          if (sm.transparent && sm.opacity < 0.6) { sm.roughness = Math.min(sm.roughness, 0.12); sm.metalness = Math.max(sm.metalness, 0.1); }
+        }
+      });
+      if (opts.view === "iso") {
+        // Frame from real visible bounds (centre/radius may be stale after
+        // layer isolation) so the render never comes out blank/inside.
+        const bbox = modelBounds(this.builtWrap, { visibleOnly: true });
+        const rc = bbox.isEmpty() ? c : bbox.getCenter(new THREE.Vector3());
+        const size = bbox.isEmpty() ? new THREE.Vector3(r, r, r) : bbox.getSize(new THREE.Vector3());
+        const rr = Math.max(size.x, size.y, size.z, 0.6) / 2;
+        const dir = new THREE.Vector3(1.05, 0.62, 1.35).normalize();
+        this.controls.target.copy(rc);
+        this.camera.position.copy(rc.clone().addScaledVector(dir, rr * 3.4 + 0.8));
+        this.camera.lookAt(rc);
+      }
+      progress(55, "Rendering 2560px…");
+      await tick();
+      const targetW = Math.max(1280, Math.min(3840, opts.widthPx ?? 2560));
+      const aspect = prev.w / Math.max(1, prev.h);
+      const targetH = Math.round(targetW / aspect);
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(targetW, targetH, false);
+      this.camera.aspect = aspect;
+      this.camera.updateProjectionMatrix();
+      this.renderer.shadowMap.needsUpdate = true;
+      this.renderer.render(this.scene, this.camera);
+      // Second pass after shadow map settles (soft contact shadows).
+      this.renderer.render(this.scene, this.camera);
+      // Capture NOW, same task as render (no preserveDrawingBuffer).
+      const url = this.renderer.domElement.toDataURL("image/png");
+      progress(90, "Finishing image…");
+      progress(100, "Render ready");
+      return url;
+    } catch {
+      return "";
+    } finally {
+      for (const l of addedLights) { this.scene.remove(l); l.dispose?.(); }
+      for (const b of matBackup) { b.mat.roughness = b.rough; b.mat.metalness = b.metal; b.mat.envMapIntensity = b.env; }
+      this.renderer.setPixelRatio(prev.ratio);
+      this.renderer.setSize(prev.w, prev.h, false);
+      this.camera.aspect = prev.w / Math.max(1, prev.h);
+      this.camera.updateProjectionMatrix();
+      this.scene.background = prev.bg;
+      this.scene.fog = prev.fog;
+      this.renderer.toneMappingExposure = prev.exposure;
+      this.renderer.shadowMap.type = prev.shadowType;
+      this.renderer.shadowMap.enabled = prev.shadowEnabled;
+      this.dirLight.shadow.mapSize.set(prev.dirShadowSize, prev.dirShadowSize);
+      if (this.dirLight.shadow.map) { this.dirLight.shadow.map.dispose(); this.dirLight.shadow.map = null; }
+      this.gridLight.visible = prev.gridL;
+      this.gridDark.visible = prev.gridD;
+      this.selectionGroup.visible = prev.sel;
+      this.easyGridGroup.visible = prev.easyGrid;
+      (this.contactShadow.material as THREE.MeshBasicMaterial).opacity = prev.shadowOp;
+      this.camera.position.copy(prev.camPos);
+      this.controls.target.copy(prev.target);
+      this.controls.update();
+      if (opts.closedAssembled) {
+        this.setDoorsOpen(prev.doors);
+        this.setDrawersOpen(prev.drawers);
+        if (prev.frontsHidden) this.setFrontsHidden(true);
+        if (prev.construction) this.setConstructionColorMode(true);
+        if (prev.xray) this.setXray({ enabled: true });
       }
       this.requestRender();
     }

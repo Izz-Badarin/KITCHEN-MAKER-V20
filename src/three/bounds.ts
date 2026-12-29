@@ -4,13 +4,17 @@ import * as THREE from "three";
  * inflate the model's measurements or feed back into automatic camera fitting.
  * Include hidden boards so switching a layer doesn't change the camera target.
  */
-export function modelBounds(root: THREE.Object3D): THREE.Box3 {
+export function modelBounds(root: THREE.Object3D, opts?: { visibleOnly?: boolean }): THREE.Box3 {
   root.updateWorldMatrix(true, true);
   const bounds = new THREE.Box3();
   const transformed = new THREE.Box3();
   root.traverse(object => {
     const mesh = object as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
+    if (opts?.visibleOnly) {
+      let cur: THREE.Object3D | null = mesh;
+      while (cur) { if (!cur.visible) return; cur = cur.parent; }
+    }
     if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
     if (mesh.geometry.boundingBox) {
       transformed.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);

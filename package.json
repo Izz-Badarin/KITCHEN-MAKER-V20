@@ -2,7 +2,7 @@
   "name": "cnc-cabinet-designer-pro",
   "private": true,
   "version": "16.0.0",
-  "description": "CNC Cabinet Designer Pro — Offline CAD/CAM cabinet design, room planner, nesting, and G-code workbench",
+  "description": "CNC Cabinet Designer Pro \u2014 Offline CAD/CAM cabinet design, room planner, nesting, and G-code workbench",
   "author": "CNC Cabinet Designer Pro",
   "main": "electron/main.cjs",
   "type": "module",
@@ -70,7 +70,9 @@
     "test:explode": "esbuild tests/explodeView.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/explodeView.cjs --log-level=warning && node .tmp/explodeView.cjs",
     "test:easyLayers": "esbuild tests/easyLayers.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyLayers.cjs --log-level=warning && node .tmp/easyLayers.cjs",
     "test:layerBuilder": "esbuild tests/layerBuilder.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/layerBuilder.cjs --log-level=warning && node .tmp/layerBuilder.cjs",
-    "test:projectHistory": "esbuild tests/projectHistory.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/projectHistory.cjs --log-level=warning && node .tmp/projectHistory.cjs"
+    "test:projectHistory": "esbuild tests/projectHistory.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/projectHistory.cjs --log-level=warning && node .tmp/projectHistory.cjs",
+    "test:backPanel": "esbuild tests/backPanelColor.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/backPanel.cjs --log-level=warning && node .tmp/backPanel.cjs",
+    "test:archMaterialZoom": "esbuild tests/archMaterialZoom.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/archMaterialZoom.cjs --log-level=warning && node .tmp/archMaterialZoom.cjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

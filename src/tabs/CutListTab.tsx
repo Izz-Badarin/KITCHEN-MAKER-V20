@@ -1282,7 +1282,7 @@ export function CutListTab({
                         </td>
                         <td className="!text-right font-mono">{bandLengthMm(p) > 0 ? ((bandLengthMm(p) * p.qty) / 1000).toFixed(2) : "—"}</td>
                         <td className="!text-right font-mono">{p.holes.length * p.qty || "—"}</td>
-                        <td className="text-[11px] text-ink-400">{p.shape === "poly" ? `${t(lang, "polygon")} (${p.outline.length})` : t(lang, "rect")}</td>
+                        <td className="text-[11px] font-semibold text-teal-700">{p.arch ? p.arch.label : p.shape === "poly" ? `${t(lang, "polygon")} (${p.outline.length})` : t(lang, "rect")}</td>
                       </tr>
                     );
                   })}

@@ -1,6 +1,7 @@
 import { isCuttablePart } from "../types";
 import type { Banding, Cabinet, CabinetGroup, CabinetType, ColumnSpec, CoverPanel, CutoutGeometry, DrawerLengthParameters, DrawerSlideProfile, DrawerSpec, DoorSpec, MdfFinish, PanelItem, Part, ProjectInfo, RowSpec, Settings } from "../types";
 import { stampPartGroups } from "./cabinetGroups";
+import { archFrameArea, archPanelArea, archPanelOutline, makePartArch } from "./archPart";
 import { buildMiterPartsForProject } from "./miterDesigner";
 import {
   DOOR_GAP_BETWEEN_DOUBLE,
@@ -1067,7 +1068,7 @@ export function generateCabinetParts(cab: Cabinet, S: Settings): Part[] {
         Math.abs(cutout.partH - part.h) < 0.05,
     );
     if (cutouts.length) {
-      part.cutouts = cutouts.map(({ id, shape, x, y, width, height, diameter, label }) => ({
+      part.cutouts = cutouts.map(({ id, shape, x, y, width, height, diameter, label, radiusMm }) => ({
         id,
         shape,
         x,
@@ -1076,7 +1077,80 @@ export function generateCabinetParts(cab: Cabinet, S: Settings): Part[] {
         height,
         diameter,
         label,
+        radiusMm,
       }));
+    }
+  }
+
+  // ---- Arch cabinet: cut parts carry the TRUE arch shape ----
+  // Front frame = outer rect with arch opening cutout; back/tile panel =
+  // arch-topped outline. Same opening/radius as the 3D arch (cab.arch).
+  // Nesting keeps the whole frame rectangle (no part inside the opening),
+  // DXF draws a true ARC, CNC toolpath follows the arch contour.
+  if (cab.arch && cab.arch.openingWidthMm > 0 && cab.arch.radiusMm > 0) {
+    const opening = Math.min(cab.arch.openingWidthMm, cab.width);
+    const radius = Math.min(cab.arch.radiusMm, opening / 2);
+    const springY = cab.arch.springYMm ?? Math.max(0, cab.height - radius - 50);
+    const frameMat = cab.arch.frameMaterialName ?? cab.frontMaterial?.name ?? "Natural oak veneer (E)";
+    const backMat = cab.arch.backMaterialName ?? "TILE_B decorative tile back";
+    const frameArch = makePartArch("frame", opening, radius, springY);
+    mk({
+      name: "Arch front frame",
+      w: cab.width,
+      h: cab.height,
+      shape: "poly",
+      outline: [[0, 0], [cab.width, 0], [cab.width, cab.height], [0, cab.height]],
+      material: "mdf",
+      thickness: S.mdfThk,
+      grain: true,
+      noRotate: true,
+      panelKey: "arch-frame",
+      arch: frameArch,
+      cutouts: [{
+        id: "arch-opening",
+        shape: "arch",
+        x: (cab.width - opening) / 2,
+        y: 0,
+        width: opening,
+        height: springY + radius,
+        radiusMm: radius,
+        label: frameArch.label,
+      }],
+      note: `${frameArch.label} · ${frameMat} · bounding ${Math.round(cab.width)}x${Math.round(cab.height)} · true area ${(archFrameArea(cab.width, cab.height, opening, springY, radius) / 1e6).toFixed(3)} m2 · verify frame thickness/depth before cutting`,
+    });
+    const backW = opening;
+    const backH = Math.max(100, cab.height - 50);
+    const backArch = makePartArch("panel", opening, radius, backH - radius);
+    mk({
+      name: "Arch back panel",
+      w: backW,
+      h: backH,
+      shape: "poly",
+      outline: archPanelOutline(backW, backH, radius),
+      material: "back",
+      thickness: S.backThk,
+      grain: false,
+      noRotate: true,
+      panelKey: "arch-back",
+      arch: backArch,
+      note: `${backArch.label} · ${backMat} · bounding ${Math.round(backW)}x${Math.round(backH)} · true area ${(archPanelArea(backW, backH, radius) / 1e6).toFixed(3)} m2 · verify tile backing/thickness before cutting`,
+    });
+    // Stone shelves stay rectangular (drawn straight); flag material.
+    for (const part of parts) {
+      if (part.panelKey?.startsWith("shelf:")) {
+        part.note = `${part.note} · STONE_A shelf (rectangular, verify stone thickness/levels)`.trim();
+      }
+    }
+  }
+
+  // Front material name follows the easy material choice into the cut list.
+  if (cab.frontMaterial) {
+    for (const part of parts) {
+      const isFront = part.material === "mdf" && /door|drawer front|flap|front panel/i.test(part.name);
+      if (isFront && !part.note.includes(cab.frontMaterial.name)) {
+        part.note = `${cab.frontMaterial.name} · ${part.note}`.trim();
+        if (cab.frontMaterial.code === "oak") part.grain = true;
+      }
     }
   }
 

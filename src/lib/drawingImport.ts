@@ -18,6 +18,8 @@ import type {
   RowSpec,
   Settings,
 } from "../types";
+import { parseArchFromText } from "./archPart";
+import { frontMaterialFromText } from "./frontMaterials";
 import {
   DEFAULT_SETTINGS,
   TYPE_META,
@@ -1272,6 +1274,19 @@ export function generateCabinetFromDrawingItem(
     extraNotes.push(`Source label: ${item.originalLabel}`);
   }
   if (item.notes) extraNotes.push(item.notes);
+  if (item.materialName) extraNotes.push(`Material: ${item.materialName}`);
+  // Front material + arch from the drawing text (single source: 3D + parts).
+  // MID layer oak / arch oak / FENIX top+bottom all flow from here.
+  const materialText = [item.materialName ?? "", item.name, item.notes ?? ""].join(" ");
+  const frontMaterial = frontMaterialFromText(materialText) ?? undefined;
+  const archParsed = parseArchFromText(materialText, width);
+  const arch = archParsed
+    ? {
+        ...archParsed,
+        frameMaterialName: "Natural oak veneer (E)",
+        backMaterialName: /tile/i.test(materialText) ? "TILE_B decorative tile back" : undefined,
+      }
+    : undefined;
 
   // Deduplication check: update existing cabinet if it came from the same importId + drawingCabId
   const existing = existingCabinets.find(
@@ -1301,6 +1316,10 @@ export function generateCabinetFromDrawingItem(
     // depth = carcass + back + front = CAD overall (e.g. 576+5+19=600) and
     // MDF fronts appear in cut list/3D. Open/no-front cabinets stay off.
     hasFronts: depthConversion.hasFront,
+    ...(frontMaterial
+      ? { frontMaterial, roomFinishColor: frontMaterial.color, roomFinishScope: "fronts" as const }
+      : {}),
+    ...(arch ? { arch } : {}),
     rows: buildRowsFromDrawingItem(item, bodyH, settings, activeMethod.id, depth),
     drawingRef: {
       importId,

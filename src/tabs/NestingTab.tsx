@@ -6524,12 +6524,26 @@ const SheetView = memo(function SheetView({
                 }
                 const width = cutout.width ?? 0;
                 const height = cutout.height ?? 0;
-                const points = [
-                  placedFeaturePoint(pp, cutout.x, cutout.y, S.nestFrom),
-                  placedFeaturePoint(pp, cutout.x + width, cutout.y, S.nestFrom),
-                  placedFeaturePoint(pp, cutout.x + width, cutout.y + height, S.nestFrom),
-                  placedFeaturePoint(pp, cutout.x, cutout.y + height, S.nestFrom),
-                ];
+                const localPts: [number, number][] = cutout.shape === "arch"
+                  ? (() => {
+                      const rad = cutout.radiusMm ?? width / 2;
+                      const springY = cutout.y + height - rad;
+                      const ccx = cutout.x + width / 2;
+                      const pts: [number, number][] = [[cutout.x, cutout.y], [cutout.x, springY]];
+                      for (let i = 1; i < 48; i++) {
+                        const a = Math.PI - (i / 48) * Math.PI;
+                        pts.push([ccx + rad * Math.cos(a), springY + rad * Math.sin(a)]);
+                      }
+                      pts.push([cutout.x + width, springY], [cutout.x + width, cutout.y]);
+                      return pts;
+                    })()
+                  : [
+                      [cutout.x, cutout.y],
+                      [cutout.x + width, cutout.y],
+                      [cutout.x + width, cutout.y + height],
+                      [cutout.x, cutout.y + height],
+                    ];
+                const points = localPts.map(([px, py]) => placedFeaturePoint(pp, px, py, S.nestFrom));
                 return <polygon key={cutout.id} points={points.map(([x, y]) => `${cx + x},${cy + y}`).join(" ")} fill="rgba(251,146,60,0.12)" stroke="#fb923c" strokeWidth="2"><title>{cutout.label || "Panel cutout"}</title></polygon>;
               })}
               {grainAxis !== "none" && arrowLength >= 14 && (

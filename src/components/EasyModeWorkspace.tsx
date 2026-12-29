@@ -117,6 +117,13 @@ import {
   type EasyLayerSelection,
 } from "../lib/easyLayers";
 import { buildDrawingRoomLayout } from "../lib/roomAssembly";
+import {
+  FRONT_MATERIALS,
+  applyFrontMaterial,
+  effectiveFrontMaterial,
+  frontMaterialByCode,
+  type FrontMaterial,
+} from "../lib/frontMaterials";
 import { LayerBuilderWizard } from "./easy/LayerBuilderWizard";
 import {
   LAYER_BUILDER_RUN_ID,
@@ -270,6 +277,15 @@ export function EasyModeWorkspace({
   const [gridOn, setGridOn] = useState(false);
   const [gridLayer, setGridLayer] = useState<EasyLayerSelection>(0);
   const [gridSeparate, setGridSeparate] = useState(0);
+  const [gridIsolateMode, setGridIsolateMode] = useState<"hide" | "ghost">("hide");
+  const [materialScope, setMaterialScope] = useState<"selected" | "layer" | "all">("layer");
+  const [customMaterialColor, setCustomMaterialColor] = useState("#7a8b99");
+  const [renderBusy, setRenderBusy] = useState(false);
+  const [renderProgress, setRenderProgress] = useState(0);
+  const [renderLabel, setRenderLabel] = useState("");
+  const [renderUrl, setRenderUrl] = useState<string | null>(null);
+  const [renderView, setRenderView] = useState<"current" | "iso">("iso");
+  const [renderClosed, setRenderClosed] = useState(true);
   const [gridXray, setGridXray] = useState(false);
   const [frontsHidden, setFrontsHidden] = useState(false);
   const [builderOn, setBuilderOn] = useState(false);
@@ -400,7 +416,8 @@ export function EasyModeWorkspace({
     const cabById = new Map(stageCabinets.map((c) => [c.id, c]));
     return {
       activeLayer: gridLayer,
-      separationMm: Math.round(gridSeparate * 450),
+      separationMm: Math.round(gridSeparate * 750),
+      isolateMode: gridIsolateMode,
       layerByCabId: Object.fromEntries(layerResult.assignments.map((a) => [a.id, a.layer])),
       planes: layerResult.layerInfo.map((info) => ({
         layer: info.layer,
@@ -427,7 +444,7 @@ export function EasyModeWorkspace({
         ];
       }),
     };
-  }, [gridOn, layerResult, stageCabinets, gridLayer, gridSeparate]);
+  }, [gridOn, layerResult, stageCabinets, gridLayer, gridSeparate, gridIsolateMode]);
   const selectedStageId = useMemo(() => {
     if (!selectedCab) return null;
     return (
@@ -1001,15 +1018,44 @@ export function EasyModeWorkspace({
     onToast(`Deleted group${oldName ? ` "${oldName}"` : ""} (cabinets moved to Ungrouped).`, "warn");
   };
 
-  const handleSaveHighResPng = () => {
-    const dataUrl = viewerRef.current?.captureCleanPng({ scale: 2, hideGrid: true });
-    if (!dataUrl) {
-      onToast("3D view is not ready yet", "warn");
-      return;
+  const handleRealRender = async () => {
+    if (!viewerRef.current || renderBusy) return;
+    setRenderBusy(true);
+    setRenderProgress(0);
+    setRenderLabel("Preparing render…");
+    try {
+      const url = await viewerRef.current.renderRealPng({
+        view: renderView,
+        closedAssembled: renderClosed,
+        widthPx: 2560,
+        onProgress: (pct, label) => { setRenderProgress(pct); setRenderLabel(label); },
+      });
+      if (!url) { onToast("Render failed — 3D view not ready", "warn"); return; }
+      setRenderUrl(url);
+      onToast("Real render ready (2560px)", "ok");
+    } finally {
+      setRenderBusy(false);
     }
-    const slug = (project.name || "showroom").toLowerCase().replace(/[^a-z0-9]+/g, "-");
-    downloadDataUrl(dataUrl, `${slug}-render.png`);
-    onToast("Saved high-resolution PNG render", "ok");
+  };
+
+  const handleSaveHighResPng = () => { void handleRealRender(); };
+
+  const applyMaterialEasy = (mat: FrontMaterial) => {
+    const layerIds = new Set(
+      (layerResult?.assignments ?? [])
+        .filter((a) => gridLayer === 0 ? a.layer === 3 : a.layer === gridLayer)
+        .map((a) => a.id.split("#")[0]),
+    );
+    const next = cabinets.map((c) => {
+      if (materialScope === "all") return applyFrontMaterial(c, mat);
+      if (materialScope === "selected") return selectedCab && c.id === selectedCab.id ? applyFrontMaterial(c, mat) : c;
+      return layerIds.has(c.id) ? applyFrontMaterial(c, mat) : c;
+    });
+    onSetCabinets(next);
+    const where = materialScope === "all" ? "all fronts"
+      : materialScope === "selected" ? (selectedCab?.name ?? "selected cabinet")
+      : `${gridLayer === 0 ? "MID" : easyLayerMeta(gridLayer).label} layer`;
+    onToast(`Material: ${mat.name} → ${where} (undo works)`, "ok");
   };
 
   const handleOpenProposal = () => {
@@ -2182,6 +2228,41 @@ export function EasyModeWorkspace({
                 {/* === RENDER TAB === */}
                 {dockTab === "render" && (
                   <div className="space-y-4">
+                    <div className="space-y-2 rounded-2xl border-2 border-emerald-500/60 p-3">
+                      <h3 className="text-sm font-bold">Real Render</h3>
+                      <p className={`text-[11px] leading-snug ${subtleText}`}>
+                        High-quality 2560px image: soft shadows, warm ceiling + window light,
+                        oak grain, glass reflection, clean background. Not a screenshot.
+                      </p>
+                      <div className="flex gap-1.5">
+                        {([["iso", "Room ISO"], ["current", "Current view"]] as const).map(([v, label]) => (
+                          <button key={v} type="button" onClick={() => setRenderView(v)}
+                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${renderView === v ? chipActive : chipIdle}`}>
+                            {label}
+                          </button>
+                        ))}
+                        <button type="button" onClick={() => setRenderClosed((v) => !v)}
+                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${renderClosed ? chipActive : chipIdle}`}>
+                          {renderClosed ? "Closed assembled" : "As shown"}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={renderBusy}
+                        onClick={() => void handleRealRender()}
+                        className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white cursor-pointer disabled:opacity-60"
+                      >
+                        {renderBusy ? `Rendering… ${renderProgress}%` : "RENDER REAL IMAGE"}
+                      </button>
+                      {renderBusy && (
+                        <div>
+                          <div className="h-2 overflow-hidden rounded-full bg-black/10">
+                            <div className="h-full bg-emerald-500 transition-all" style={{ width: `${renderProgress}%` }} />
+                          </div>
+                          <div className={`mt-1 text-[11px] ${subtleText}`}>{renderLabel}</div>
+                        </div>
+                      )}
+                    </div>
                     {/* Lighting Moods */}
                     <div className="space-y-2">
                       <h3 className="text-xs font-semibold">Studio Lighting Mood</h3>
@@ -2477,7 +2558,10 @@ export function EasyModeWorkspace({
                     <button
                       key={meta.id}
                       type="button"
-                      onClick={() => setGridLayer(active ? 0 : meta.id)}
+                      onClick={() => {
+                        setGridLayer(active ? 0 : meta.id);
+                        window.setTimeout(() => viewerRef.current?.fitToView(1.12), 80);
+                      }}
                       title={`${meta.help} · ${info.rangeLabel}`}
                       className="rounded-xl border-2 px-3.5 py-2 text-start cursor-pointer transition"
                       style={{
@@ -2514,7 +2598,10 @@ export function EasyModeWorkspace({
                 </label>
                 <button
                   type="button"
-                  onClick={() => setGridSeparate(gridSeparate > 0.05 ? 0 : 0.85)}
+                  onClick={() => {
+                    setGridSeparate(gridSeparate > 0.05 ? 0 : 0.85);
+                    window.setTimeout(() => viewerRef.current?.fitToView(1.12), 80);
+                  }}
                   className={`rounded-lg border px-3 py-2 text-[12px] font-bold cursor-pointer ${chipIdle}`}
                 >
                   {gridSeparate > 0.05 ? "Put together" : "Separate"}
@@ -2531,6 +2618,14 @@ export function EasyModeWorkspace({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setGridIsolateMode(gridIsolateMode === "hide" ? "ghost" : "hide")}
+                  className={`rounded-lg border px-3 py-2 text-[12px] font-bold cursor-pointer ${chipIdle}`}
+                  title="Choosing a layer: hide other layers completely, or ghost them"
+                >
+                  {gridIsolateMode === "hide" ? "Other layers: HIDDEN" : "Other layers: GHOST"}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setGridXray((v) => !v)}
                   className={`rounded-lg border px-3 py-2 text-[12px] font-bold cursor-pointer ${
                     gridXray ? chipActive : chipIdle
@@ -2540,10 +2635,74 @@ export function EasyModeWorkspace({
                 </button>
               </div>
 
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] font-semibold">
+                <span className="inline-block h-3 w-3 rounded-[3px] border border-teal-900" style={{ backgroundColor: "#2f9e9b" }} />
+                <span>Teal striped = Back panel 5mm</span>
+                <span className="inline-block h-3 w-3 rounded-[3px] border border-black/30" style={{ backgroundColor: "#a9743f" }} />
+                <span>Oak (E) = MID layer + arch</span>
+                <span className="inline-block h-3 w-3 rounded-[3px] border border-black/30" style={{ backgroundColor: "#f4f1ea" }} />
+                <span>FENIX white (D) = TOP + BOTTOM</span>
+                <span className={subtleText}>Cabinets keep real material colours — layer colour is only the shelf plane + label.</span>
+              </div>
+
+              {/* Easy material change */}
+              <div className="mt-3 rounded-xl border border-black/10 p-2.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[12px] font-bold">Material:</span>
+                  {([
+                    ["selected", "Selected cabinet"],
+                    ["layer", gridLayer === 0 ? "Apply to MID layer" : `Apply to ${easyLayerMeta(gridLayer).label} layer`],
+                    ["all", "All fronts"],
+                  ] as const).map(([scope, label]) => (
+                    <button
+                      key={scope}
+                      type="button"
+                      onClick={() => setMaterialScope(scope)}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${materialScope === scope ? chipActive : chipIdle}`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  {selectedCab && (
+                    <span className={`text-[11px] ${subtleText}`}>
+                      {selectedCab.name}: {effectiveFrontMaterial(selectedCab)?.name ?? "no material set"}
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {FRONT_MATERIALS.map((mat) => (
+                    <button
+                      key={mat.code}
+                      type="button"
+                      onClick={() => applyMaterialEasy(mat)}
+                      className="inline-flex items-center gap-2 rounded-xl border-2 border-black/15 px-3 py-2 text-[12px] font-bold cursor-pointer hover:border-emerald-500"
+                      title={`Apply ${mat.name}`}
+                    >
+                      <span className="h-5 w-5 rounded-md border border-black/25" style={{ backgroundColor: mat.color }} />
+                      {mat.code === "oak" ? "Oak" : mat.code === "fenix" ? "FENIX White" : mat.name}
+                    </button>
+                  ))}
+                  <label className="inline-flex items-center gap-2 rounded-xl border-2 border-black/15 px-3 py-2 text-[12px] font-bold cursor-pointer">
+                    <input
+                      type="color"
+                      value={customMaterialColor}
+                      onChange={(e) => setCustomMaterialColor(e.target.value)}
+                      className="h-6 w-8 cursor-pointer"
+                      aria-label="Custom colour"
+                    />
+                    <button type="button" onClick={() => applyMaterialEasy(frontMaterialByCode("custom", customMaterialColor))} className="cursor-pointer">
+                      Custom colour
+                    </button>
+                  </label>
+                </div>
+                <div className={`mt-1 text-[11px] ${subtleText}`}>
+                  Changes front colour everywhere + cut-list material name. Undo works. Glass/stone/tile are front finish names — check board type before cutting.
+                </div>
+              </div>
               <div className={`mt-2 text-[12px] leading-snug ${subtleText}`}>
                 {gridLayer === 0
                   ? "All 4 layers together. Click a layer button to see only that layer. Orange dashed box = NOTHING / EMPTY above a bottom cabinet."
-                  : `${easyLayerMeta(gridLayer).help}. Other layers are ghost (light grey). Click ALL to see everything again.`}
+                  : `${easyLayerMeta(gridLayer).help}. Other layers are ${gridIsolateMode === "hide" ? "HIDDEN" : "ghost (light grey)"}. Click ALL to see everything again.`}
               </div>
               {selectedCab && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12.5px] font-semibold">
@@ -2727,6 +2886,41 @@ export function EasyModeWorkspace({
       )}
 
       {/* IN-APP CLIENT PDF PROPOSAL PREVIEW MODAL */}
+      {renderUrl && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between px-4 py-3">
+              <div className="text-sm font-bold text-slate-900">Real Render — 2560px</div>
+              <div className="flex items-center gap-2">
+                <button type="button" className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white cursor-pointer"
+                  onClick={() => {
+                    const slug = (project.name || "kitchen").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+                    downloadDataUrl(renderUrl, `${slug}-real-render.png`);
+                  }}>
+                  Save PNG
+                </button>
+                <button type="button" className="rounded-lg border px-3 py-2 text-xs font-bold cursor-pointer"
+                  onClick={async () => {
+                    try {
+                      const blob = await (await fetch(renderUrl)).blob();
+                      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+                      onToast("Render copied", "ok");
+                    } catch { onToast("Copy not allowed here — use Save PNG", "warn"); }
+                  }}>
+                  Copy
+                </button>
+                <button type="button" className="rounded-lg border px-3 py-2 text-xs font-bold cursor-pointer" onClick={() => setRenderUrl(null)}>
+                  Close
+                </button>
+              </div>
+            </div>
+            <div className="overflow-auto bg-slate-100 p-3">
+              <img src={renderUrl} alt="Real render of the kitchen" className="mx-auto w-full rounded-lg shadow" />
+            </div>
+          </div>
+        </div>
+      )}
+
       {proposalHtml && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
           <div className="flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">

@@ -76,7 +76,7 @@ export function toolpathGeometrySignature(part: Part): string {
     outline: part.outline,
     holes: part.holes.map(({ x, y, dia, depth, kind }) => ({ x, y, dia, depth, kind })),
     grooves: part.grooves.map(({ x1, y1, x2, y2, width, kind }) => ({ x1, y1, x2, y2, width, kind })),
-    cutouts: (part.cutouts ?? []).map(({ shape, x, y, width, height, diameter }) => ({ shape, x, y, width, height, diameter })),
+    cutouts: (part.cutouts ?? []).map(({ shape, x, y, width, height, diameter, radiusMm }) => ({ shape, x, y, width, height, diameter, radiusMm })), arch: part.arch ?? null,
   });
 }
 
@@ -371,6 +371,28 @@ export function generateToolpaths(
     if (cutout.shape === "circle") {
       const pathRadius = (cutout.diameter ?? 0) / 2 - cutoutRadius;
       if (pathRadius > 0) paths.push({ id: `cutout-${cutout.id}`, kind: "cutout", stage: "cutout", center: [cutout.x, cutout.y], radius: pathRadius, closed: true, toolNumber: cutoutTool.toolNumber, toolDiameter: cutoutTool.diameter });
+    } else if (cutout.shape === "arch") {
+      // Tool centre follows the arch contour compensated INTO the opening
+      // waste: straight sides inset by tool radius, arc radius R - toolR.
+      const w = cutout.width ?? 0;
+      const h = cutout.height ?? 0;
+      const rad = cutout.radiusMm ?? w / 2;
+      const springY = cutout.y + h - rad;
+      const cx = cutout.x + w / 2;
+      const pr = rad - cutoutRadius;
+      if (w > 0 && pr > 0) {
+        const pts: [number, number][] = [
+          [cutout.x + cutoutRadius, cutout.y + cutoutRadius],
+          [cutout.x + cutoutRadius, springY],
+        ];
+        for (let i = 1; i < 64; i++) {
+          const a = Math.PI - (i / 64) * Math.PI;
+          pts.push([cx + pr * Math.cos(a), springY + pr * Math.sin(a)]);
+        }
+        pts.push([cutout.x + w - cutoutRadius, springY]);
+        pts.push([cutout.x + w - cutoutRadius, cutout.y + cutoutRadius]);
+        paths.push({ id: `cutout-${cutout.id}`, kind: "cutout", stage: "cutout", points: pts, closed: true, toolNumber: cutoutTool.toolNumber, toolDiameter: cutoutTool.diameter });
+      }
     } else {
       const points = rectanglePath(cutout.x, cutout.y, cutout.width ?? 0, cutout.height ?? 0, -cutoutRadius);
       if (points) paths.push({ id: `cutout-${cutout.id}`, kind: "cutout", stage: "cutout", points, closed: true, toolNumber: cutoutTool.toolNumber, toolDiameter: cutoutTool.diameter });
