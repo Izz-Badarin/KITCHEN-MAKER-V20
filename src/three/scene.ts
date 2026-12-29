@@ -695,6 +695,37 @@ export const EXPLODE_CAPS_MM = {
   coverBeyond: 40,
 } as const;
 
+/**
+ * Single-fit guard for explode camera framing — the fix for the camera
+ * "jam" (zoom in/out continuously while exploded). Every explode change
+ * (preset click, slider tick, reset) begins a new token; a fit may be
+ * CLAIMED at most once per token, and only by the newest token. Stale
+ * debounce timers, tick-loop settle checks, resize handlers and repeated
+ * React calls with the same value can therefore never refit the camera.
+ * Exported for tests.
+ */
+export class ExplodeFitScheduler {
+  private token = 0;
+  private claimedToken = 0;
+  /** explode target the camera was last fitted for */
+  fittedTarget = 0;
+  /** fits actually claimed (diagnostics / tests) */
+  fitCount = 0;
+  /** Start a new explode change; returns its token (invalidates older). */
+  beginChange(): number { return ++this.token; }
+  /** Cancel any pending fit without starting a change (user grabbed camera). */
+  invalidate(): void { this.token++; }
+  get currentToken(): number { return this.token; }
+  /** Claim the ONE fit allowed for this change. False = stale/duplicate. */
+  claim(token: number, target: number): boolean {
+    if (token !== this.token || token === this.claimedToken) return false;
+    this.claimedToken = token;
+    this.fittedTarget = target;
+    this.fitCount++;
+    return true;
+  }
+}
+
 /** Panel-ID labels / badges are OFF by default while exploded (clean view);
  *  the Labels toggle turns them on. */
 export const DEFAULT_EXPLODED_LABELS = false;
@@ -776,7 +807,7 @@ export function collectExplodeEntries(b: BuiltCabinet): ExplodeEntry[] {
   const frontExtra = Math.max(0, doorOff - drawerOff); // front total = doorOff
   const sideOff = Math.min(0.3 * W, EXPLODE_CAPS_MM.side);
   const topOff = Math.min(0.25 * H, EXPLODE_CAPS_MM.top);
-  const bottomOff = Math.min(0.1 * H, 90);
+  const bottomOff = Math.min(0.08 * H, 60);
   const add = (node: THREE.Object3D, off: THREE.Vector3, kind: string) => {
     entries.push({ node, base: node.position.clone(), off, kind });
   };
@@ -845,9 +876,9 @@ export function collectExplodeEntries(b: BuiltCabinet): ExplodeEntry[] {
       off.z = drawerOff;
       kind = "drawer-box";
     } else if (tag === "kick" || pk.startsWith("kick")) {
-      off.y = -Math.min(0.07 * H, 60);
+      off.y = -Math.min(0.04 * H, 35);
       if (pk === "kick-side") {
-        off.x = (local.x < W / 2 ? -1 : 1) * Math.min(0.15 * W, 90);
+        off.x = (local.x < W / 2 ? -1 : 1) * Math.min(0.1 * W, 50);
         off.z = Math.min(0.15 * D, 90);
       } else {
         off.z = Math.min(0.23 * D, 140);
@@ -928,7 +959,16 @@ export function collectExplodeEntries(b: BuiltCabinet): ExplodeEntry[] {
  * doors keep their sideways slide, drawers keep their open slide on top of
  * the explode travel, swing/flap leaves rotate about the moved pivot.
  */
-export function applyBuiltExplode(b: BuiltCabinet, k: number) {
+export interface ExplodeNeighbourScale {
+  /** sides/covers sideways travel scale (<1 when flush neighbours exist) */
+  side?: number;
+  /** back panel rearward travel scale (<1 against a wall) */
+  back?: number;
+  /** top panel upward travel scale (<1 under a worktop/upper row) */
+  top?: number;
+}
+
+export function applyBuiltExplode(b: BuiltCabinet, k: number, neighbour?: ExplodeNeighbourScale) {
   const kk = Math.max(0, Math.min(1, k));
   if (!b.explodeEntries) b.explodeEntries = collectExplodeEntries(b);
   b.explodeK = kk;
@@ -945,7 +985,19 @@ export function applyBuiltExplode(b: BuiltCabinet, k: number) {
       e.node.position.set(d.base + d.sign * d.cur * d.dist, e.base.y + e.off.y * kk, e.base.z + e.off.z * kk);
       continue;
     }
-    e.node.position.copy(e.base).addScaledVector(e.off, kk);
+    const off = e.off;
+    if (neighbour && (neighbour.side !== undefined || neighbour.back !== undefined || neighbour.top !== undefined)) {
+      // Flush neighbours / wall / worktop: shrink only the travel that
+      // would interpenetrate them; fronts/shelves/drawers keep full travel.
+      let sx = 1, sy = 1, sz = 1;
+      if (e.kind === "side-left" || e.kind === "side-right" || e.kind === "cover-left" || e.kind === "cover-right") sx = neighbour.side ?? 1;
+      else if (e.kind === "back" || e.kind === "niche-back") sz = neighbour.back ?? 1;
+      else if (e.kind === "top" || e.kind === "cover-top") sy = neighbour.top ?? 1;
+      else if (e.kind === "kick") sx = neighbour.side ?? 1;
+      e.node.position.set(e.base.x + off.x * sx * kk, e.base.y + off.y * sy * kk, e.base.z + off.z * sz * kk);
+      continue;
+    }
+    e.node.position.copy(e.base).addScaledVector(off, kk);
   }
 }
 
@@ -2135,10 +2187,10 @@ function buildDoor3D(
    * VISUALIZATION-ONLY decorative engraved door pattern (lines / fluted / miter-frame).
    * Strictly isolated from CNC toolpaths, DXF, nesting, and cut lists.
    */
-  const addDecorativeEngraving = (parent: THREE.Object3D, leafXCenter: number) => {
+  const addDecorativeEngraving = (parent: THREE.Object3D, leafXCenter: number, yOffsetMm = 0) => {
     if (door.material !== "mdf" || !eng.enabled) return;
     const g = buildDecorativeEngravingGroupMm(dw, dh, thk, eng, leafXCenter, false);
-    if (g) parent.add(g);
+    if (g) { g.position.y += yOffsetMm; parent.add(g); }
   };
 
   /**
@@ -2149,6 +2201,7 @@ function buildDoor3D(
     parent: THREE.Object3D,
     leafXCenter: number,
     leafSide: "left" | "right",
+    yOffsetMm = 0,
   ): boolean => {
     if (door.material !== "mdf") return false;
     const vh = resolveVisualDoorHandle(door, S, dh, doorBottomFromFloorMm, leafSide);
@@ -2175,6 +2228,10 @@ function buildDoor3D(
       finish: vh.config.finish,
       isStudioDoor: false,
     });
+    // Handle group Y is leaf-local (0..dh); a flap pivot's origin is the
+    // TOP edge, so the caller shifts it down by dh — without this the
+    // integrated handle strip floated detached above the cabinet.
+    g.position.y += yOffsetMm;
     parent.add(g);
     return true;
   };
@@ -2193,8 +2250,8 @@ function buildDoor3D(
     dp.userData.isGlassDoor = door.material === "glass" || useBlackFrameGlass;
     if (door.material === "glass" || useBlackFrameGlass) addGlassFrame(dp);
     pivot.add(dp);
-    addDecorativeEngraving(pivot, 0);
-    const drewVisual = !useBlackFrameGlass && addVisualMdfHandle(pivot, 0, "right");
+    addDecorativeEngraving(pivot, 0, -dh);
+    const drewVisual = !useBlackFrameGlass && addVisualMdfHandle(pivot, 0, "right", -dh);
     if (!drewVisual && door.hasHandle && !useBlackFrameGlass) {
       const hb = handle(Math.min(320, dw * 0.5), "h");
       hb.position.set(0, -dh + 42, thk / 2 + 10);
@@ -2732,7 +2789,26 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export type CameraPreset = "iso" | "top" | "front" | "back" | "side" | "left" | "right" | "reset";
+export type CameraPreset = "iso" | "top" | "bottom" | "front" | "back" | "side" | "left" | "right" | "reset";
+
+/**
+ * Camera preset direction (from target toward camera) + camera up vector.
+ * Top/Bottom look along ±Y, so up is -Z: the cabinet FRONT (+Z) sits at
+ * the bottom of the screen in both, no flip/mirror. Bottom is tilted
+ * slightly toward the front so the underside, bottom panel and kick read
+ * clearly. Exported for tests.
+ */
+export const CAMERA_PRESET_VECTORS: Record<CameraPreset, { dir: [number, number, number]; up: [number, number, number] }> = {
+  iso:    { dir: [1.15, 0.8, 1.45],  up: [0, 1, 0] },
+  top:    { dir: [0, 1, 0.02],       up: [0, 0, -1] },
+  bottom: { dir: [0, -1, 0.18],      up: [0, 0, -1] },
+  front:  { dir: [0, 0.16, 1.6],     up: [0, 1, 0] },
+  back:   { dir: [0, 0.2, -1.6],     up: [0, 1, 0] },
+  side:   { dir: [1.6, 0.24, 0.02],  up: [0, 1, 0] },
+  right:  { dir: [1.6, 0.24, 0.02],  up: [0, 1, 0] },
+  left:   { dir: [-1.6, 0.24, 0.02], up: [0, 1, 0] },
+  reset:  { dir: [1.15, 0.8, 1.45],  up: [0, 1, 0] },
+};
 
 export interface ViewerOptions {
   spacing: number;
@@ -2771,7 +2847,7 @@ export class CabinetViewer {
   private selectedOpeningId: string | null = null;
   private contactShadow: THREE.Mesh;
   private envTex: THREE.Texture | null = null;
-  private camTransition: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
+  private camTransition: { pos: THREE.Vector3; target: THREE.Vector3; startedAt?: number } | null = null;
   /** raw project panels — standing boxes on the floor (auto-flow after the row) */
   private panelGroups: THREE.Group[] = [];
   private center = new THREE.Vector3(1.5, 0.45, 0);
@@ -2799,10 +2875,15 @@ export class CabinetViewer {
   private explodedK = 0;
   /** show 3D panel ID labels during exploded view (off by default — clean) */
   private explodedLabelsFlag = DEFAULT_EXPLODED_LABELS;
-  /** explode target the camera was last fitted for (-1 = fit on settle) */
-  private explodeFitTarget = 0;
-  private assemblyFitTarget = 0;
-  private resizeFitTimer = 0;
+  /** ONE camera fit per explode change (see ExplodeFitScheduler) */
+  private explodeFit = new ExplodeFitScheduler();
+  private assemblyFit = new ExplodeFitScheduler();
+  private explodeFitTimer = 0;
+  private assemblyFitTimer = 0;
+  /** bounds key of the last setData-driven fit (rebuild churn guard) */
+  private lastDataFitKey = "";
+  /** camera fits actually performed (diagnostics / harness sampling) */
+  cameraFitCount = 0;
   private explodedLabelsGroup = new THREE.Group();
   /** live label sprites + their meshes (positions updated, never rebuilt per frame) */
   private explodedLabelEntries: { sp: THREE.Sprite; mesh: THREE.Mesh }[] = [];
@@ -2871,6 +2952,13 @@ export class CabinetViewer {
     this.raf = requestAnimationFrame(this.tick);
   };
 
+  private cancelPendingExplodeFits() {
+    if (this.explodeFitTimer) { window.clearTimeout(this.explodeFitTimer); this.explodeFitTimer = 0; }
+    if (this.assemblyFitTimer) { window.clearTimeout(this.assemblyFitTimer); this.assemblyFitTimer = 0; }
+    this.explodeFit.invalidate();
+    this.assemblyFit.invalidate();
+  }
+
   constructor(container: HTMLElement, quality: "default" | "light" = "default", onContextLost?: (lost: boolean) => void) {
     this.container = container;
     this.onContextLostCb = onContextLost;
@@ -2932,7 +3020,10 @@ export class CabinetViewer {
     this.controls.maxDistance = 55;
     this.controls.target.set(0.8, 0.45, 0);
     this.controls.addEventListener("start", () => {
+      // User grabbed the camera: cancel any transition AND any pending
+      // debounced explode fit so nothing yanks the view while orbiting.
       this.camTransition = null;
+      this.cancelPendingExplodeFits();
     });
     this.controls.addEventListener("change", this.requestRender);
     document.addEventListener("visibilitychange", this.handleVisibilityChange);
@@ -3253,8 +3344,11 @@ export class CabinetViewer {
       this.controls.target.y = THREE.MathUtils.damp(this.controls.target.y, this.camTransition.target.y, lambda, dt);
       this.controls.target.z = THREE.MathUtils.damp(this.controls.target.z, this.camTransition.target.z, lambda, dt);
       if (
-        this.camera.position.distanceTo(this.camTransition.pos) < 0.004 &&
-        this.controls.target.distanceTo(this.camTransition.target) < 0.004
+        (this.camera.position.distanceTo(this.camTransition.pos) < 0.004 &&
+          this.controls.target.distanceTo(this.camTransition.target) < 0.004) ||
+        // Stall guard: a goal the OrbitControls clamps make unreachable
+        // (polar/distance) must snap-complete, not damp-fight forever.
+        (this.camTransition.startedAt !== undefined && now - this.camTransition.startedAt > 1400)
       ) {
         this.camera.position.copy(this.camTransition.pos);
         this.controls.target.copy(this.camTransition.target);
@@ -3274,13 +3368,10 @@ export class CabinetViewer {
       this.applyAssemblyExplodeInternal();
       this.updateAssemblyBadgePositions();
     }
-    // Fit once the spread settles if the target moved materially since the
-    // last fit (preset jumps, slider released) — never fight orbit per tick.
-    if (this.assemblyExplode === this.assemblyExplodeTarget &&
-        Math.abs(this.assemblyExplodeTarget - this.assemblyFitTarget) > 0.05) {
-      this.assemblyFitTarget = this.assemblyExplodeTarget;
-      this.fitToView(this.assemblyExplodeTarget > 0.01 ? 1.18 : 1.14);
-    }
+    // NO camera fit in the tick loop, ever: fitting is claimed once per
+    // explode change in setExploded/setAssemblyExplode (preset = immediate,
+    // slider = debounced on release). A settle-fit here restarted the
+    // camera transition repeatedly — the zoom in/out "jam".
 
     if (Math.abs(this.explodedTarget - this.explodedK) > 0.002) {
       const nextK = THREE.MathUtils.damp(this.explodedK, this.explodedTarget, 10, dt);
@@ -3289,14 +3380,10 @@ export class CabinetViewer {
     } else if (this.explodedK !== this.explodedTarget) {
       this.applyExplodedPositions(this.explodedTarget);
     }
-    if (this.explodedK === this.explodedTarget &&
-        Math.abs(this.explodedTarget - this.explodeFitTarget) > 0.05) {
-      this.explodeFitTarget = this.explodedTarget;
-      this.fitToView(this.explodedTarget > 0.01 ? 1.18 : 1.14);
-    }
 
     if (this.controls.autoRotate) animating = true;
     this.controls.update();
+    this.updateFloorVisibility();
 
     this.built.forEach((b) => {
       b.doors.forEach((d) => {
@@ -3330,6 +3417,16 @@ export class CabinetViewer {
     else finish();
   };
 
+  /** Bottom view: floor disc/grid/shadow would block the underside. */
+  private updateFloorVisibility() {
+    const underFloor = this.camera.position.y < 0.01;
+    this.groundMesh.visible = !underFloor;
+    const showGrid = this.showGridOverride !== null ? this.showGridOverride : true;
+    this.gridLight.visible = !underFloor && showGrid && this.theme !== "dark";
+    this.gridDark.visible = !underFloor && showGrid && this.theme === "dark";
+    this.contactShadow.visible = !underFloor && this.built.length > 0;
+  }
+
   private resize() {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
@@ -3346,18 +3443,9 @@ export class CabinetViewer {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
     this.requestRender();
-    // Viewport shrank/grew (e.g. 2D+3D split opened): while exploded,
-    // refit once resizing settles so parts are not clipped or hidden
-    // behind the neighbouring panel.
-    if (this.explodedTarget > 0.01 || this.assemblyExplodeTarget > 0.01) {
-      if (this.resizeFitTimer) window.clearTimeout(this.resizeFitTimer);
-      this.resizeFitTimer = window.setTimeout(() => {
-        this.resizeFitTimer = 0;
-        if (!this.disposed && (this.explodedTarget > 0.01 || this.assemblyExplodeTarget > 0.01)) {
-          this.fitToView(1.18);
-        }
-      }, 250);
-    }
+    // NO refit on resize/split-resize while exploded: aspect-only update.
+    // Refit-on-resize fed the camera jam (layout jitter -> fit -> jitter);
+    // the user can press Fit explicitly.
   }
 
   private getRenderPixelRatio() {
@@ -3498,9 +3586,15 @@ export class CabinetViewer {
       bbox.getCenter(this.center);
       const size = bbox.getSize(_tmpVec);
       this.radius = Math.max(size.x, size.y, size.z, 0.6) / 2;
-      const dir = this.camera.position.clone().sub(this.controls.target).normalize();
-      this.controls.target.copy(this.center);
-      this.camera.position.copy(this.center.clone().addScaledVector(dir, this.radius * 2.6));
+      // While exploded, NEVER snap the camera to the assembled framing
+      // here (snap in, then fit-transition back out = visible zoom jam on
+      // every rebuild). Keep the camera; the single claimed fit below
+      // runs only when the exploded bounds actually changed.
+      if (this.explodedTarget <= 0.001 && this.assemblyExplodeTarget <= 0.001) {
+        const dir = this.camera.position.clone().sub(this.controls.target).normalize();
+        this.controls.target.copy(this.center);
+        this.camera.position.copy(this.center.clone().addScaledVector(dir, this.radius * 2.6));
+      }
       this.dirLight.position.set(this.center.x + this.radius * 1.4, this.radius * 2.6 + 1.2, this.center.z + this.radius * 1.8);
       this.dirLight.target.position.copy(this.center);
       const sc = this.dirLight.shadow.camera;
@@ -3525,15 +3619,22 @@ export class CabinetViewer {
     this.applyEasyGridInternal();
     this.applyFrontsHiddenInternal();
     this.refreshAssemblyBadges();
-    if (this.explodedTarget > 0.001) {
-      // Re-apply the preserved explode amount to the fresh meshes now, and
-      // fit to the EXPLODED bounds (the framing above used assembled ones).
-      this.applyExplodedPositions(this.explodedTarget);
-      this.explodeFitTarget = this.explodedTarget;
-      this.fitToView(1.18);
-    } else if (this.assemblyExplodeTarget > 0.001) {
-      this.assemblyFitTarget = this.assemblyExplodeTarget;
-      this.fitToView(1.18);
+    if (this.explodedTarget > 0.001 || this.assemblyExplodeTarget > 0.001) {
+      // Re-apply the preserved explode amount to the fresh meshes now.
+      if (this.explodedTarget > 0.001) this.applyExplodedPositions(this.explodedTarget);
+      // Fit ONCE per distinct exploded bounds: identical rebuilds (React
+      // identity churn) must not refit — that was a camera-jam trigger.
+      const fb = this.sceneBoundsForFraming();
+      const key = fb.isEmpty() ? "" :
+        [fb.min.x, fb.min.y, fb.min.z, fb.max.x, fb.max.y, fb.max.z]
+          .map((v) => v.toFixed(2)).join(",") +
+        `|${this.explodedTarget.toFixed(2)}|${this.assemblyExplodeTarget.toFixed(2)}`;
+      if (key && key !== this.lastDataFitKey) {
+        this.lastDataFitKey = key;
+        this.fitToView(1.1);
+      }
+    } else {
+      this.lastDataFitKey = "";
     }
     this.refreshSelectionHighlight();
     this.requestRender();
@@ -3559,11 +3660,11 @@ export class CabinetViewer {
 
   /** Selection decides WHICH cabinet explodes in a room (see
    *  explodeScaleForCabinet), so a selection change while exploded
-   *  re-applies immediately and refits. */
+   *  re-applies immediately — but does NOT refit the camera (fit is
+   *  claimed once per explode change; Fit button reframes on demand). */
   private reapplyExplodeForSelection() {
     if (this.explodedTarget <= 0.001 && this.explodedK <= 0.001) return;
     this.applyExplodedPositions(this.explodedK);
-    if (this.explodedTarget > 0.01) this.fitToView(1.18);
   }
 
   setSelectedRoomItem(wallId: string | null, openingId: string | null) {
@@ -4738,29 +4839,42 @@ export class CabinetViewer {
    */
   setAssemblyExplode(spread: number) {
     const next = THREE.MathUtils.clamp(Number.isFinite(spread) ? spread : 0, 0, 1);
-    if (Math.abs(next - this.assemblyExplodeTarget) < 0.001 && Math.abs(next - this.assemblyExplode) < 0.001) return;
+    if (next === this.assemblyExplodeTarget) { this.requestRender(); return; }
+    const token = this.assemblyFit.beginChange();
+    if (this.assemblyFitTimer) { window.clearTimeout(this.assemblyFitTimer); this.assemblyFitTimer = 0; }
+    const stepJump = Math.abs(next - this.assemblyExplodeTarget);
     this.assemblyExplodeTarget = next;
-    if (this.isSoftwareGl || Math.abs(next - this.assemblyExplode) < 0.002) {
-      this.assemblyExplode = next;
-      this.applyAssemblyExplodeInternal();
-      this.updateAssemblyBadgePositions();
-      this.refreshSelectionHighlight();
-      if (Math.abs(next - this.assemblyFitTarget) > 0.05) {
-        this.assemblyFitTarget = next;
-        this.fitToView(next > 0.01 ? 1.18 : 1.14);
-      }
-    } else if (Math.abs(next - this.assemblyFitTarget) > 0.25) {
-      // Material jump (Closed/Half/Full preset): fit to the PREDICTED
-      // target bounds now so cabinets spread inside the frame, not out
-      // of it; small slider ticks settle-fit in tick() instead.
+    const fitOnce = () => {
+      if (!this.assemblyFit.claim(token, next)) return;
       const cur = this.assemblyExplode;
       this.assemblyExplode = next;
       this.applyAssemblyExplodeInternal();
-      this.assemblyFitTarget = next;
-      this.fitToView(next > 0.01 ? 1.18 : 1.14);
-      this.assemblyExplode = cur;
-      this.applyAssemblyExplodeInternal();
+      this.fitToView(next > 0.01 ? 1.1 : 1.08);
+      if (!this.isSoftwareGl && cur !== next) {
+        this.assemblyExplode = cur;
+        this.applyAssemblyExplodeInternal();
+      }
       this.updateAssemblyBadgePositions();
+    };
+    if (stepJump > 0.25) { // single-step preset jump, not cumulative slider travel
+      if (this.isSoftwareGl) {
+        this.assemblyExplode = next;
+        this.applyAssemblyExplodeInternal();
+        this.updateAssemblyBadgePositions();
+        this.refreshSelectionHighlight();
+      }
+      fitOnce(); // preset jump: one immediate fit to predicted bounds
+    } else {
+      if (this.isSoftwareGl) {
+        this.assemblyExplode = next;
+        this.applyAssemblyExplodeInternal();
+        this.updateAssemblyBadgePositions();
+      }
+      // Slider drag: one debounced fit on release, never per tick.
+      this.assemblyFitTimer = window.setTimeout(() => {
+        this.assemblyFitTimer = 0;
+        if (!this.disposed) fitOnce();
+      }, 280);
     }
     this.requestRender();
   }
@@ -5315,13 +5429,13 @@ export class CabinetViewer {
   }
 
   /** Fit entire active assembly/cabinet (including visible Studio doors/covers) cleanly inside viewport. */
-  fitToView(marginMult = 1.14) {
+  fitToView(marginMult = 1.14, dirOverride?: THREE.Vector3) {
     const bbox = this.sceneBoundsForFraming();
     if (bbox.isEmpty()) return;
     bbox.getCenter(this.center);
     const size = bbox.getSize(_tmpVec);
     this.radius = Math.max(size.x, size.y, size.z, 0.5) / 2;
-    const d = this.camera.position.clone().sub(this.controls.target);
+    const d = dirOverride ? dirOverride.clone() : this.camera.position.clone().sub(this.controls.target);
     if (d.lengthSq() < 1e-4) d.set(1.15, 0.8, 1.45);
     d.normalize();
     const up = Math.abs(d.y) > 0.94 ? new THREE.Vector3(0, 0, -1) : new THREE.Vector3(0, 1, 0);
@@ -5343,13 +5457,22 @@ export class CabinetViewer {
     const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
     const dist = Math.max((halfH * marginMult) / Math.tan(vFov / 2), (halfW * marginMult) / Math.tan(hFov / 2)) + halfD * 1.02;
     const goalPos = this.center.clone().addScaledVector(d, Math.max(0.6, dist));
+    // Dedupe: already there, or already transitioning to the same goal —
+    // a repeated fit must not restart the camera move (zoom jam).
+    if (this.camTransition &&
+        this.camTransition.pos.distanceTo(goalPos) < 0.002 &&
+        this.camTransition.target.distanceTo(this.center) < 0.002) return;
+    if (!this.camTransition &&
+        this.camera.position.distanceTo(goalPos) < 0.002 &&
+        this.controls.target.distanceTo(this.center) < 0.002) return;
+    this.cameraFitCount++;
     if (this.isSoftwareGl) {
       this.controls.target.copy(this.center);
       this.camera.position.copy(goalPos);
       this.controls.update();
       this.camTransition = null;
     } else {
-      this.camTransition = { pos: goalPos, target: this.center.clone() };
+      this.camTransition = { pos: goalPos, target: this.center.clone(), startedAt: performance.now() };
     }
     this.requestRender();
   }
@@ -5473,28 +5596,19 @@ export class CabinetViewer {
   }
 
   setView(preset: CameraPreset) {
-    const dirs: Record<CameraPreset, THREE.Vector3> = {
-      iso: new THREE.Vector3(1.15, 0.8, 1.45),
-      top: new THREE.Vector3(0.02, 1, 0.02),
-      front: new THREE.Vector3(0, 0.16, 1.6),
-      back: new THREE.Vector3(0, 0.2, -1.6),
-      side: new THREE.Vector3(1.6, 0.24, 0.02),
-      right: new THREE.Vector3(1.6, 0.24, 0.02),
-      left: new THREE.Vector3(-1.6, 0.24, 0.02),
-      reset: new THREE.Vector3(1.15, 0.8, 1.45),
-    };
-    const d = dirs[preset].clone().normalize();
-    const dist = preset === "top" ? this.radius * 2.9 : this.radius * 2.6;
-    const goalPos = this.center.clone().addScaledVector(d, dist);
-    if (this.isSoftwareGl) {
-      this.controls.target.copy(this.center);
-      this.camera.position.copy(goalPos);
-      this.controls.update();
-      this.camTransition = null;
-    } else {
-      this.camTransition = { pos: goalPos, target: this.center.clone() };
-    }
-    this.requestRender();
+    const v = CAMERA_PRESET_VECTORS[preset];
+    const d = new THREE.Vector3(...v.dir).normalize();
+    // Bottom view: camera below the cabinet looking up. The normal orbit
+    // clamp (maxPolarAngle ~90°) made this impossible — relax it only
+    // for Bottom, restore for every other preset. Camera up = -Z for
+    // Top/Bottom so the front edge is at the bottom of the screen.
+    this.controls.maxPolarAngle = preset === "bottom" ? Math.PI - 0.02 : Math.PI / 2 - 0.015;
+    this.camera.up.set(...v.up);
+    this.cancelPendingExplodeFits();
+    // Frame the CURRENT bounds (exploded included) along the preset
+    // direction — one transition, owned by fitToView (no jam loop).
+    this.fitToView(1.08, d);
+    this.controls.update();
   }
 
   /**
@@ -5503,24 +5617,34 @@ export class CabinetViewer {
    */
   setExploded(scale: number) {
     const k = Math.max(0, Math.min(1, Number.isFinite(scale) ? scale : 0));
+    // Repeated call with the same target (React effect after rebuild,
+    // slider re-render): strict no-op. It must not begin a new change,
+    // invalidate a pending fit, or refit — a camera-jam trigger.
+    if (k === this.explodedTarget) { this.requestRender(); return; }
+    const token = this.explodeFit.beginChange();
+    if (this.explodeFitTimer) { window.clearTimeout(this.explodeFitTimer); this.explodeFitTimer = 0; }
+    const stepJump = Math.abs(k - this.explodedTarget);
     this.explodedTarget = k;
-    if (this.isSoftwareGl || Math.abs(k - this.explodedK) < 0.002) {
-      this.applyExplodedPositions(k);
-      if (Math.abs(k - this.explodeFitTarget) > 0.05) {
-        this.explodeFitTarget = k;
-        this.fitToView(k > 0.01 ? 1.18 : 1.14);
-      }
-    } else if (Math.abs(k - this.explodeFitTarget) > 0.25) {
-      // Material jump (0 -> 100% toggle, Closed/Half/Full preset): fit to
-      // the PREDICTED fully-exploded bounds up front. Fitting when k first
-      // crossed 0.01 framed the still-assembled cabinet, so parts then
-      // flew out of view / behind the 2D panel. Slider ticks (< 0.25 from
-      // the last fit) settle-fit in tick() without fighting the orbit.
+    const fitOnce = () => {
+      if (!this.explodeFit.claim(token, k)) return; // stale or already fitted
+      // Fit to the PREDICTED target bounds, then restore the mid-flight
+      // part positions so the animation continues inside the frame.
       const cur = this.explodedK;
       this.applyExplodedPositions(k);
-      this.explodeFitTarget = k;
-      this.fitToView(k > 0.01 ? 1.18 : 1.14);
-      this.applyExplodedPositions(cur);
+      this.fitToView(k > 0.01 ? 1.1 : 1.08);
+      if (!this.isSoftwareGl && cur !== k) this.applyExplodedPositions(cur);
+    };
+    if (stepJump > 0.25) { // single-step preset jump, not cumulative slider travel
+      if (this.isSoftwareGl) this.applyExplodedPositions(k);
+      fitOnce(); // Closed/Half/Full preset: fit once, immediately
+    } else {
+      if (this.isSoftwareGl) this.applyExplodedPositions(k);
+      // Slider drag: NO fit while dragging. One debounced fit after the
+      // value stops changing (release); each tick invalidates the last.
+      this.explodeFitTimer = window.setTimeout(() => {
+        this.explodeFitTimer = 0;
+        if (!this.disposed) fitOnce();
+      }, 280);
     }
     this.requestRender();
   }
@@ -5534,25 +5658,37 @@ export class CabinetViewer {
 
   /** Reframe camera tightly around all currently exploded meshes and Studio elements. */
   fitExploded() {
-    this.fitToView(1.18);
+    // Explicit user Fit: cancel any pending debounced fit so this is the
+    // only camera move, then fit once.
+    this.cancelPendingExplodeFits();
+    this.fitToView(1.1);
   }
 
   /** Return smoothly to assembled 0% view and ground floor Y=0. */
   resetExploded() {
+    const token = this.explodeFit.beginChange();
+    this.assemblyFit.beginChange();
+    if (this.explodeFitTimer) { window.clearTimeout(this.explodeFitTimer); this.explodeFitTimer = 0; }
+    if (this.assemblyFitTimer) { window.clearTimeout(this.assemblyFitTimer); this.assemblyFitTimer = 0; }
     this.explodedTarget = 0;
     this.assemblyExplodeTarget = 0;
     if (this.isSoftwareGl) {
       this.assemblyExplode = 0;
       this.applyAssemblyExplodeInternal();
       this.applyExplodedPositions(0);
-      this.explodeFitTarget = 0;
-      this.assemblyFitTarget = 0;
-      this.fitToView(1.14);
+      if (this.explodeFit.claim(token, 0)) this.fitToView(1.08);
     } else {
-      // Fit to the assembled bounds once the closing animation settles
-      // (tick), not to the still-exploded bounds right now.
-      this.explodeFitTarget = -1;
-      this.assemblyFitTarget = -1;
+      // ONE fit, to the predicted assembled bounds; parts then damp
+      // closed inside that frame. No settle-fit in tick afterwards.
+      const curK = this.explodedK;
+      const curAsm = this.assemblyExplode;
+      this.assemblyExplode = 0;
+      this.applyAssemblyExplodeInternal();
+      this.applyExplodedPositions(0);
+      if (this.explodeFit.claim(token, 0)) this.fitToView(1.08);
+      this.assemblyExplode = curAsm;
+      this.applyAssemblyExplodeInternal();
+      this.applyExplodedPositions(curK);
     }
     this.requestRender();
   }
@@ -5674,7 +5810,10 @@ export class CabinetViewer {
         this.selectedCabId,
         this.built.length,
       );
-      applyBuiltExplode(b, k * cabScale);
+      // Flush neighbours/wall/worktop: sides, back and top travel less
+      // so they do not interpenetrate the next cabinet or the wall.
+      applyBuiltExplode(b, k * cabScale,
+        this.built.length > 1 ? { side: 0.25, back: 0.3, top: 0.4 } : undefined);
       if (b.dims) b.dims.visible = k * cabScale <= 0.01 ? this.dimsFlag : false;
     }
 
@@ -5754,9 +5893,12 @@ export class CabinetViewer {
     } else {
       this.updateExplodedLabelPositions();
     }
-    // Camera fitting is owned by setExploded/setAssemblyExplode (predicted
-    // target bounds) + tick settle-fit — not here, where k is mid-flight.
-    if (this.selectedCabId || this.selectedWallId || this.selectedOpeningId) {
+    // Camera fitting is owned by setExploded/setAssemblyExplode only
+    // (one claimed fit per change) — never here, where k is mid-flight.
+    // The selection wire-box would balloon around the exploded parts;
+    // hide it while exploded, restore when assembled.
+    this.selectionGroup.visible = k <= 0.01;
+    if (k <= 0.01 && (this.selectedCabId || this.selectedWallId || this.selectedOpeningId)) {
       this.refreshSelectionHighlight();
     }
   }
@@ -5781,6 +5923,7 @@ export class CabinetViewer {
    */
   snapshot(mime = "image/jpeg", quality = 0.85): string {
     try {
+      this.updateFloorVisibility();
       this.renderer.render(this.scene, this.camera);
       return this.renderer.domElement.toDataURL(mime, quality);
     } catch {
@@ -5826,7 +5969,8 @@ export class CabinetViewer {
     cancelAnimationFrame(this.raf);
     clearTimeout(this.resizeTimer);
     clearTimeout(this.afterDrawTimer);
-    if (this.resizeFitTimer) window.clearTimeout(this.resizeFitTimer);
+    if (this.explodeFitTimer) window.clearTimeout(this.explodeFitTimer);
+    if (this.assemblyFitTimer) window.clearTimeout(this.assemblyFitTimer);
     this.io?.disconnect();
     this.ro.disconnect();
     document.removeEventListener("visibilitychange", this.handleVisibilityChange);

@@ -69,7 +69,8 @@
     "test:doorDrawer": "esbuild tests/doorDrawerOpen.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/doorDrawer.cjs --log-level=warning && node .tmp/doorDrawer.cjs",
     "test:explode": "esbuild tests/explodeView.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/explodeView.cjs --log-level=warning && node .tmp/explodeView.cjs",
     "test:easyLayers": "esbuild tests/easyLayers.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyLayers.cjs --log-level=warning && node .tmp/easyLayers.cjs",
-    "test:layerBuilder": "esbuild tests/layerBuilder.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/layerBuilder.cjs --log-level=warning && node .tmp/layerBuilder.cjs"
+    "test:layerBuilder": "esbuild tests/layerBuilder.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/layerBuilder.cjs --log-level=warning && node .tmp/layerBuilder.cjs",
+    "test:projectHistory": "esbuild tests/projectHistory.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/projectHistory.cjs --log-level=warning && node .tmp/projectHistory.cjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

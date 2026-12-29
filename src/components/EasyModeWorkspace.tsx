@@ -153,6 +153,8 @@ export interface EasyModeWorkspaceProps {
   onRedo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  undoLabel?: string | null;
+  redoLabel?: string | null;
   onToast: (message: string, tone?: "ok" | "warn" | "err") => void;
 }
 
@@ -221,6 +223,8 @@ export function EasyModeWorkspace({
   onRedo,
   canUndo,
   canRedo,
+  undoLabel,
+  redoLabel,
   onToast,
 }: EasyModeWorkspaceProps) {
   const { lang, toggleLang, isRtl } = useI18n();
@@ -318,6 +322,8 @@ export function EasyModeWorkspace({
         else if (overlaysOpen) setOverlaysOpen(false);
         return;
       }
+      if (e.defaultPrevented) return;
+      if (document.querySelector('[data-undo-scope="local"]')) return;
       const target = e.target as HTMLElement | null;
       const inField = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
       if (inField || !(e.ctrlKey || e.metaKey)) return;
@@ -1203,7 +1209,7 @@ export function EasyModeWorkspace({
                 onClick={onUndo}
                 disabled={!canUndo}
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition cursor-pointer disabled:opacity-35 ${chipIdle}`}
-                title={isAr ? "تراجع" : "Undo (Ctrl+Z)"}
+                title={isAr ? "تراجع" : canUndo && undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : "Undo (Ctrl+Z)"}
                 aria-label={isAr ? "تراجع" : "Undo"}
               >
                 <Undo2 className="h-3.5 w-3.5" />
@@ -1213,7 +1219,7 @@ export function EasyModeWorkspace({
                 onClick={onRedo}
                 disabled={!canRedo}
                 className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition cursor-pointer disabled:opacity-35 ${chipIdle}`}
-                title={isAr ? "إعادة" : "Redo (Ctrl+Y)"}
+                title={isAr ? "إعادة" : canRedo && redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : "Redo (Ctrl+Y)"}
                 aria-label={isAr ? "إعادة" : "Redo"}
               >
                 <Redo2 className="h-3.5 w-3.5" />
@@ -2571,6 +2577,7 @@ export function EasyModeWorkspace({
                 { preset: "left", label: "Left" },
                 { preset: "side", label: "Right" },
                 { preset: "top", label: "Top" },
+                { preset: "bottom", label: "Bottom" },
                 { preset: "reset", label: "Fit" },
               ] as const
             ).map((cam) => (

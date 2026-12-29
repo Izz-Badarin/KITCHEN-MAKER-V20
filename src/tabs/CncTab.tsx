@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { UndoRedoControls } from "../lib/projectHistory";
 import {
   AlertCircle,
   AlertTriangle,
@@ -221,6 +222,7 @@ export function CncTab({
   savedNestingScope = "default",
   project,
   setProject,
+  undoRedo,
 }: {
   cabinets: Cabinet[];
   settings: Settings;
@@ -236,6 +238,8 @@ export function CncTab({
   savedNestingScope?: string;
   project?: ProjectInfo;
   setProject?: (project: ProjectInfo) => void;
+  /** Central project history (App); cncState/placements are in its snapshot. */
+  undoRedo?: UndoRedoControls;
 }) {
   const isDark = useUiTheme() === "dark";
 
@@ -917,10 +921,11 @@ export function CncTab({
   }), [selectedPartKeys, cncState, partOrderBySheet, setManualSheetPlacements, manualSheetPlacements]);
 
   const pushUndo = useCallback(() => {
+    if (undoRedo) return; // central history records the project change
     const snap = takeSnapshot();
     setUndoStack((s) => [...s.slice(-24), snap]);
     setRedoStack([]);
-  }, [takeSnapshot]);
+  }, [takeSnapshot, undoRedo]);
 
   const restoreSnapshot = useCallback((snap: CncHistorySnapshot) => {
     updateCncState((prev) => ({
@@ -940,20 +945,28 @@ export function CncTab({
   }, [updateCncState, setManualSheetPlacements]);
 
   const handleUndo = useCallback(() => {
+    if (undoRedo) {
+      undoRedo.onUndo();
+      return;
+    }
     if (!undoStack.length) return;
     const prev = undoStack[undoStack.length - 1];
     setRedoStack((r) => [...r, takeSnapshot()]);
     setUndoStack((u) => u.slice(0, -1));
     restoreSnapshot(prev);
-  }, [undoStack, takeSnapshot, restoreSnapshot]);
+  }, [undoStack, takeSnapshot, restoreSnapshot, undoRedo]);
 
   const handleRedo = useCallback(() => {
+    if (undoRedo) {
+      undoRedo.onRedo();
+      return;
+    }
     if (!redoStack.length) return;
     const next = redoStack[redoStack.length - 1];
     setUndoStack((u) => [...u, takeSnapshot()]);
     setRedoStack((r) => r.slice(0, -1));
     restoreSnapshot(next);
-  }, [redoStack, takeSnapshot, restoreSnapshot]);
+  }, [redoStack, takeSnapshot, restoreSnapshot, undoRedo]);
 
   // Setup & Post-Processor Parameters
   const simCfg = settings.cncSimulation;
@@ -3673,8 +3686,8 @@ export function CncTab({
               ))}
             </div>
             <div className="h-4 w-px bg-stone-200 dark:bg-white/[0.08]" aria-hidden />
-            <Btn size="sm" variant="ghost" onClick={handleUndo} disabled={!undoStack.length} title="Undo (Ctrl+Z)"><Undo2 size={12} /></Btn>
-            <Btn size="sm" variant="ghost" onClick={handleRedo} disabled={!redoStack.length} title="Redo (Ctrl+Y)"><Redo2 size={12} /></Btn>
+            <Btn size="sm" variant="ghost" onClick={handleUndo} disabled={undoRedo ? !undoRedo.canUndo : !undoStack.length} title={undoRedo?.canUndo && undoRedo.undoLabel ? `Undo: ${undoRedo.undoLabel} (Ctrl+Z)` : "Undo (Ctrl+Z)"}><Undo2 size={12} /></Btn>
+            <Btn size="sm" variant="ghost" onClick={handleRedo} disabled={undoRedo ? !undoRedo.canRedo : !redoStack.length} title={undoRedo?.canRedo && undoRedo.redoLabel ? `Redo: ${undoRedo.redoLabel} (Ctrl+Y)` : "Redo (Ctrl+Y)"}><Redo2 size={12} /></Btn>
           </div>
 
           {/* Center: Clean 4-Step Workflow Bar */}
@@ -4797,7 +4810,7 @@ export function CncTab({
           onJumpToRed={handleJumpToRed}
           onPullInside={handlePullInside}
           onUndoPlacement={handleUndo}
-          canUndoPlacement={undoStack.length > 0}
+          canUndoPlacement={undoRedo ? undoRedo.canUndo : undoStack.length > 0}
           lockedPlacements={cncState.lockedPlacements ?? {}}
           onToggleLockPart={handleToggleLockPart}
           onReNestUnlocked={handleReNestUnlocked}
@@ -5131,7 +5144,7 @@ export function CncTab({
                 onJumpToRed={handleJumpToRed}
                 onPullInside={handlePullInside}
                 onUndoPlacement={handleUndo}
-                canUndoPlacement={undoStack.length > 0}
+                canUndoPlacement={undoRedo ? undoRedo.canUndo : undoStack.length > 0}
                 isSheetFrozen={activeSheetIsFrozen}
                 onMirrorSheet={setManualSheetPlacements ? handleMirrorSheet : undefined}
                 onResetSheetMirror={setManualSheetPlacements ? handleResetSheetMirror : undefined}

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { DEFAULT_SETTINGS, makeCabinet, mkDoor } from "../src/lib/defaults";
-import { applyBuiltExplode, applyBuiltOpenState, buildCabinetGroup, DEFAULT_EXPLODED_LABELS, drawerExplodeOffsetMm, EXPLODE_CAPS_MM, explodeScaleForCabinet } from "../src/three/scene";
+import { applyBuiltExplode, applyBuiltOpenState, buildCabinetGroup, DEFAULT_EXPLODED_LABELS, drawerExplodeOffsetMm, EXPLODE_CAPS_MM, CAMERA_PRESET_VECTORS, ExplodeFitScheduler, explodeScaleForCabinet } from "../src/three/scene";
 import type { BuiltCabinet } from "../src/three/scene";
 import type { Settings } from "../src/types";
 
@@ -294,6 +294,55 @@ for (const rotDeg of [0, 90, 180, 270]) {
   const sl = byKind(bc, "side-left")[0];
   check("cover just beyond side (<= side + 40)", !!cl && !!sl && Math.abs(cl.off.x) <= Math.abs(sl.off.x) + EXPLODE_CAPS_MM.coverBeyond + 1e-9,
     `${cl?.off.x} vs side ${sl?.off.x}`);
+}
+
+/* Camera-jam guard: exactly ONE fit claim per explode change */
+{
+  const sch = new ExplodeFitScheduler();
+  const t1 = sch.beginChange();               // Full preset
+  check("fit: first claim succeeds", sch.claim(t1, 1) === true);
+  check("fit: duplicate claim rejected (no refit)", sch.claim(t1, 1) === false);
+  check("fit: count == 1 per change", sch.fitCount === 1 && sch.fittedTarget === 1);
+  // Slider drag: many ticks, only the last token may claim (on release)
+  const ticks = [0.1, 0.2, 0.3, 0.4].map(() => sch.beginChange());
+  check("fit: stale slider tokens rejected", ticks.slice(0, -1).every((t) => sch.claim(t, 0.4) === false));
+  check("fit: release token claims once", sch.claim(ticks[ticks.length - 1], 0.4) === true && sch.claim(ticks[ticks.length - 1], 0.4) === false);
+  // User grabs camera: pending fit invalidated
+  const t2 = sch.beginChange();
+  sch.invalidate();
+  check("fit: orbit grab cancels pending fit", sch.claim(t2, 0) === false);
+  check("fit: total fits == claimed changes only", sch.fitCount === 2, `${sch.fitCount}`);
+}
+
+/* Neighbour-safe travel: sides/back/top shrink, fronts keep full travel */
+{
+  const b = doorCabinet();
+  applyBuiltExplode(b, 1, { side: 0.25, back: 0.3, top: 0.4 });
+  const moved = (kind: string) => byKind(b, kind).map((e) => e.node.position.clone().sub(e.base));
+  check("neighbour: side travel <= 45mm (no neighbour interpenetration)",
+    moved("side-left").every((d) => Math.abs(d.x) <= 45) && moved("side-right").every((d) => Math.abs(d.x) <= 45),
+    moved("side-left").map((d) => d.x.toFixed(0)).join(","));
+  check("neighbour: back travel <= 60mm (not through wall)", moved("back").every((d) => d.z >= -60));
+  check("neighbour: top travel <= 80mm", moved("top").every((d) => d.y <= 80));
+  check("neighbour: doors keep full forward travel", moved("door-pivot").every((d) => d.z > 300));
+  applyBuiltExplode(b, 0, { side: 0.25, back: 0.3, top: 0.4 });
+  check("neighbour: k=0 exactly assembled", (b.explodeEntries ?? []).every((e) => e.node.position.distanceTo(e.base) < 1e-9));
+  // Kick/bottom gentler: nothing dangles far below the floor
+  check("kick travel down <= 35, bottom <= 60",
+    byKind(b, "kick").every((e) => e.off.y >= -35) && byKind(b, "bottom").every((e) => e.off.y >= -60));
+}
+
+/* Camera presets: Bottom looks up from below, Top down, front at screen bottom */
+{
+  const dot = (a: number[], b: number[]) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2];
+  const bot = CAMERA_PRESET_VECTORS.bottom, top = CAMERA_PRESET_VECTORS.top;
+  check("bottom: camera below cabinet (dir -Y, slight front tilt)", bot.dir[1] < -0.9 && bot.dir[2] > 0);
+  check("top: camera above cabinet (dir +Y)", top.dir[1] > 0.9);
+  check("top/bottom: up = -Z so front (+Z) is at screen bottom, not mirrored",
+    bot.up[2] === -1 && top.up[2] === -1 && bot.up[1] === 0 && top.up[1] === 0);
+  check("top/bottom: up perpendicular to view dir (no gimbal flip)",
+    Math.abs(dot(bot.dir, bot.up)) < 0.2 && Math.abs(dot(top.dir, top.up)) < 0.2);
+  check("all presets have a direction", Object.values(CAMERA_PRESET_VECTORS).every((v) => Math.hypot(...v.dir) > 0.5));
 }
 
 if (failures) { console.log(`\n${failures} FAILURES`); process.exit(1); }

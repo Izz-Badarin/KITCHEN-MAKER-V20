@@ -4,6 +4,8 @@ import type { CncController, MachineToolProfile, MachineToolSlot, NewUserSetupPa
 import { DEFAULT_SETTINGS, DEFAULT_PLY_ID, AVAILABLE_DRAWER_DEPTHS, SETTINGS_META, defaultPlyMaterials, gapForCutBit, plyMaterialsOf, uid, SETTINGS_VERSION, updateSlideHolePattern, validateSettings } from "../lib/defaults";
 import { emitToast } from "../lib/toast";
 import { Btn, Chip, Field, Num } from "../components/ui";
+import type { UndoRedoControls } from "../lib/projectHistory";
+import { UndoRedoButtons } from "../components/UndoRedoButtons";
 import { storageInfo, estimateStorageQuota, listBackups, listIdbBackups, loadIdbBackup, clearIdbBackups, loadRaw, saveRaw, safeParse, rotateBackups, type IdbBackupEntry } from "../lib/storage";
 import { OFFLINE_CACHE_VERSION } from "../lib/appVersion";
 import { userStorageKey } from "../lib/users";
@@ -92,6 +94,7 @@ export function SettingsTab({
   onRenameUser,
   onDeleteUser,
   focusUpdatesNonce,
+  undoRedo,
 }: {
   settings: Settings;
   setSettings: (s: Settings) => void;
@@ -104,6 +107,8 @@ export function SettingsTab({
   onRenameUser?: (id: string, name: string) => void;
   onDeleteUser?: (id: string) => void;
   focusUpdatesNonce?: number;
+  /** Central project history (App): settings/method changes are undoable. */
+  undoRedo?: UndoRedoControls;
 }) {
   const [search, setSearch] = useState("");
   const [activeSection, setActiveSection] = useState("build");
@@ -395,6 +400,7 @@ export function SettingsTab({
                 {saveResult.message}
               </span>
             )}
+            {undoRedo && <UndoRedoButtons controls={undoRedo} showText />}
             <Btn size="sm" onClick={() => setStandardsOpen(true)} title="View side-by-side shop drilling, groove, and calibration standards">
               <Ruler size={13} /> Standards
             </Btn>

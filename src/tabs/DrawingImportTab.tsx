@@ -43,7 +43,6 @@ import {
   buildAssemblyRunsFromDrawing,
   canGenerateCabinet,
   createEmptyDrawingImportState,
-  deleteDrawingPageImage,
   deriveInitialCabinetStatus,
   drawingDepthConversion,
   generateCabinetFromDrawingItem,
@@ -69,6 +68,8 @@ import {
 import { decodeDxfBytes, dxfExtractedTextLines, parseDxfDrawing, renderDxfToDataUrl } from "../lib/dxfImport";
 import { defaultManufacturingMethods } from "../lib/polyboard";
 import { ThreeCanvas } from "../components/ThreeCanvas";
+import type { UndoRedoControls } from "../lib/projectHistory";
+import { UndoRedoButtons } from "../components/UndoRedoButtons";
 
 export interface DrawingImportTabProps {
   cabinets: Cabinet[];
@@ -80,6 +81,8 @@ export interface DrawingImportTabProps {
   onSetSettings?: (action: Settings | ((prev: Settings) => Settings)) => void;
   onEditCabinet?: (cabId: string) => void;
   onOpenAssembly?: () => void;
+  /** Central project history (App): import/generate/delete undo. */
+  undoRedo?: UndoRedoControls;
 }
 
 type StatusFilter = "all" | "needs-review" | "approved" | "generated" | "verified" | "missing";
@@ -169,6 +172,7 @@ export function DrawingImportTab({
   onSetSettings,
   onEditCabinet,
   onOpenAssembly,
+  undoRedo,
 }: DrawingImportTabProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const damoResultInputRef = useRef<HTMLInputElement>(null);
@@ -858,7 +862,9 @@ export function DrawingImportTab({
 
   const handleDeletePage = useCallback(
     async (page: DrawingPageMeta) => {
-      await deleteDrawingPageImage(page.imageKey);
+      // Keep the IndexedDB page image: deleting a page is undoable through
+      // the central history, and undo must restore the page with its image
+      // (the lazy loader re-reads it). An orphaned blob is harmless.
       setPageImages((prev) => {
         const next = { ...prev };
         delete next[page.imageKey];
@@ -1157,6 +1163,7 @@ export function DrawingImportTab({
 
         {/* Primary Action Buttons */}
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {undoRedo && <UndoRedoButtons controls={undoRedo} dark showText />}
           <button
             type="button"
             disabled={importState.pages.length === 0 || !!busyLabel}

@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Copy, RotateCw, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, Copy, Redo2, RotateCw, Trash2, Undo2, X } from "lucide-react";
 import type { Cabinet } from "../../types";
 import { EASY_LAYER_META, easyLayerMeta, type EasyLayerId } from "../../lib/easyLayers";
 import {
@@ -15,8 +15,12 @@ import {
   layerDefaultHeightMm,
   layerMaterialColor,
   makePlanItem,
+  emptyLayerPlanHistory,
   overlappingItemIds,
   planCounts,
+  recordLayerPlanHistory,
+  redoLayerPlan,
+  undoLayerPlan,
   planFromCabinets,
   rotatePlanItem,
   snapMm,
@@ -25,7 +29,9 @@ import {
   type LayerGenerateMode,
   type LayerPlan,
   type LayerPlanItem,
+  type LayerPlanHistory,
 } from "../../lib/layerBuilder";
+import { undoRedoActionForKey } from "../../lib/projectHistory";
 
 const WIDTH_PRESETS_CM = [40, 60, 80, 90, 100, 120];
 const LAYER_HELP: Record<EasyLayerId, string> = {
@@ -67,8 +73,19 @@ export function LayerBuilderWizard({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmGenerate, setConfirmGenerate] = useState(false);
   const [loadedExisting, setLoadedExisting] = useState(false);
+  // Local plan undo/redo (before GENERATE). Generate / Save positions are
+  // project changes and are undoable through the central history in App.
+  const [planHistory, setPlanHistory] = useState<LayerPlanHistory>(() => emptyLayerPlanHistory());
+  const coalesceRef = useRef<{ key: string; ts: number }>({ key: "", ts: 0 });
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const dragRef = useRef<{ id: string; dxMm: number; dzMm: number; moved: boolean } | null>(null);
+  const dragRef = useRef<{
+    id: string;
+    dxMm: number;
+    dzMm: number;
+    moved: boolean;
+    startPlan: LayerPlan;
+    recorded: boolean;
+  } | null>(null);
 
   const counts = useMemo(() => planCounts(plan), [plan]);
   const totalReal = counts[1] + counts[2] + counts[3] + counts[4];
@@ -88,16 +105,64 @@ export function LayerBuilderWizard({
     };
   };
 
-  const updateItem = (id: string, patch: Partial<LayerPlanItem>) => {
-    setPlan((p) => ({
-      ...p,
-      items: p.items.map((i) => (i.id === id ? clampItemToRoom(p, { ...i, ...patch }) : i)),
-    }));
+  /** Every plan mutation goes through here: exactly one undo entry, with
+   *  typing/dragging coalesced by key inside a short window. */
+  const commitPlan = (next: LayerPlan, label: string, coalesceKey?: string) => {
+    const now = Date.now();
+    const coalesce =
+      !!coalesceKey && coalesceRef.current.key === coalesceKey && now - coalesceRef.current.ts < 800;
+    coalesceRef.current = { key: coalesceKey ?? "", ts: now };
+    if (!coalesce) {
+      setPlanHistory((h) => recordLayerPlanHistory(h, plan, next, label));
+    }
+    setPlan(next);
+  };
+
+  const applyPlanStep = (step: { history: LayerPlanHistory; plan: LayerPlan } | null) => {
+    if (!step) return;
+    coalesceRef.current = { key: "", ts: 0 };
+    setPlanHistory(step.history);
+    setPlan(step.plan);
+    setSelectedId((cur) => (cur && step.plan.items.some((i) => i.id === cur) ? cur : null));
+  };
+  const undoPlan = () => applyPlanStep(undoLayerPlan(planHistory, plan));
+  const redoPlan = () => applyPlanStep(redoLayerPlan(planHistory, plan));
+
+  // Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo the PLAN here (not the project
+  // behind the wizard). Capture + stopImmediate so no other handler fires;
+  // native text undo still wins in editable fields.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const action = undoRedoActionForKey(e);
+      if (!action) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (action === "undo") undoPlan();
+      else redoPlan();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+
+  const updateItem = (
+    id: string,
+    patch: Partial<LayerPlanItem>,
+    label = "Edit cabinet",
+    coalesceKey?: string,
+  ) => {
+    commitPlan(
+      {
+        ...plan,
+        items: plan.items.map((i) => (i.id === id ? clampItemToRoom(plan, { ...i, ...patch }) : i)),
+      },
+      label,
+      coalesceKey,
+    );
   };
 
   const placeAt = (xMm: number, zMm: number) => {
     const item = makePlanItem(plan, layer, kind, widthCm * 10, xMm, zMm, { material, snap });
-    setPlan((p) => ({ ...p, items: [...p.items, item] }));
+    commitPlan({ ...plan, items: [...plan.items, item] }, `Place ${kind} cabinet`);
     setSelectedId(item.id);
   };
 
@@ -113,7 +178,14 @@ export function LayerBuilderWizard({
     if (item.layer !== layer) setLayer(item.layer);
     const pos = toPlanMm(e);
     if (pos) {
-      dragRef.current = { id: item.id, dxMm: pos.xMm - item.xMm, dzMm: pos.zMm - item.zMm, moved: false };
+      dragRef.current = {
+        id: item.id,
+        dxMm: pos.xMm - item.xMm,
+        dzMm: pos.zMm - item.zMm,
+        moved: false,
+        startPlan: plan,
+        recorded: false,
+      };
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
     }
   };
@@ -124,10 +196,24 @@ export function LayerBuilderWizard({
     const pos = toPlanMm(e);
     if (!pos) return;
     drag.moved = true;
-    updateItem(drag.id, {
-      xMm: snapMm(pos.xMm - drag.dxMm, snap),
-      zMm: snapMm(pos.zMm - drag.dzMm, snap),
-    });
+    const next: LayerPlan = {
+      ...plan,
+      items: plan.items.map((i) =>
+        i.id === drag.id
+          ? clampItemToRoom(plan, {
+              ...i,
+              xMm: snapMm(pos.xMm - drag.dxMm, snap),
+              zMm: snapMm(pos.zMm - drag.dzMm, snap),
+            })
+          : i,
+      ),
+    };
+    if (!drag.recorded) {
+      drag.recorded = true;
+      coalesceRef.current = { key: "", ts: 0 };
+      setPlanHistory((h) => recordLayerPlanHistory(h, drag.startPlan, next, "Move cabinet"));
+    }
+    setPlan(next);
   };
 
   const loadExisting = () => {
@@ -136,7 +222,7 @@ export function LayerBuilderWizard({
       return;
     }
     const loaded = planFromCabinets(loadCabinets, roomWidthMm, roomDepthMm);
-    setPlan(loaded);
+    commitPlan(loaded, "Load project cabinets");
     setLoadedExisting(true);
     setSelectedId(null);
     setLayer(1);
@@ -272,7 +358,7 @@ export function LayerBuilderWizard({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#eef2f7] text-slate-900" role="dialog" aria-label="Build layers top view">
+    <div className="fixed inset-0 z-50 flex flex-col bg-[#eef2f7] text-slate-900" role="dialog" aria-label="Build layers top view" data-undo-scope="local">
       {/* Header + layer steps */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-300 bg-white px-3 py-2.5">
         <span className="text-base font-black tracking-tight">BUILD LAYERS — TOP VIEW</span>
@@ -296,6 +382,36 @@ export function LayerBuilderWizard({
             </button>
           ))}
         </div>
+        <span className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            onClick={undoPlan}
+            disabled={planHistory.past.length === 0}
+            title={
+              planHistory.past.length
+                ? `Undo: ${planHistory.past[planHistory.past.length - 1]!.label} (Ctrl+Z)`
+                : "Nothing to undo in this plan"
+            }
+            aria-label="Undo plan change"
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-300 px-3 py-2 text-[13px] font-bold cursor-pointer disabled:opacity-35"
+          >
+            <Undo2 className="h-4 w-4" /> Undo
+          </button>
+          <button
+            type="button"
+            onClick={redoPlan}
+            disabled={planHistory.future.length === 0}
+            title={
+              planHistory.future.length
+                ? `Redo: ${planHistory.future[0]!.label} (Ctrl+Y)`
+                : "Nothing to redo in this plan"
+            }
+            aria-label="Redo plan change"
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-300 px-3 py-2 text-[13px] font-bold cursor-pointer disabled:opacity-35"
+          >
+            <Redo2 className="h-4 w-4" /> Redo
+          </button>
+        </span>
         <button
           type="button"
           onClick={onClose}
@@ -316,10 +432,10 @@ export function LayerBuilderWizard({
             <div className="mb-1 text-[11px] font-black uppercase tracking-wide text-slate-500">Room size (cm)</div>
             <div className="flex gap-2">
               {numField("Width", plan.roomWidthMm / 10, (cm) =>
-                setPlan((p) => ({ ...p, roomWidthMm: Math.max(1000, Math.round(cm * 10)) })),
+                commitPlan({ ...plan, roomWidthMm: Math.max(1000, Math.round(cm * 10)) }, "Change room size", "room-size"),
               )}
               {numField("Depth", plan.roomDepthMm / 10, (cm) =>
-                setPlan((p) => ({ ...p, roomDepthMm: Math.max(1000, Math.round(cm * 10)) })),
+                commitPlan({ ...plan, roomDepthMm: Math.max(1000, Math.round(cm * 10)) }, "Change room size", "room-size"),
               )}
             </div>
             <label className="mt-2 flex items-center gap-2 text-[12px] font-bold cursor-pointer">
@@ -374,7 +490,7 @@ export function LayerBuilderWizard({
                   type="button"
                   onClick={() => {
                     setMaterial(m.id);
-                    if (selected) updateItem(selected.id, { material: m.id });
+                    if (selected) updateItem(selected.id, { material: m.id }, "Change front colour");
                   }}
                   className={`inline-flex items-center gap-1.5 rounded-lg border-2 px-2.5 py-2 text-[12px] font-black cursor-pointer ${
                     material === m.id ? "border-slate-900" : "border-slate-300"
@@ -401,9 +517,9 @@ export function LayerBuilderWizard({
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {numField("W cm", selected.widthMm / 10, (cm) => updateItem(selected.id, { widthMm: Math.round(cm * 10) }))}
-                {numField("Box D cm", selected.depthMm / 10, (cm) => updateItem(selected.id, { depthMm: Math.round(cm * 10) }))}
-                {numField("H cm", selected.heightMm / 10, (cm) => updateItem(selected.id, { heightMm: Math.round(cm * 10) }))}
+                {numField("W cm", selected.widthMm / 10, (cm) => updateItem(selected.id, { widthMm: Math.round(cm * 10) }, "Resize cabinet", `edit:${selected.id}:w`))}
+                {numField("Box D cm", selected.depthMm / 10, (cm) => updateItem(selected.id, { depthMm: Math.round(cm * 10) }, "Resize cabinet", `edit:${selected.id}:d`))}
+                {numField("H cm", selected.heightMm / 10, (cm) => updateItem(selected.id, { heightMm: Math.round(cm * 10) }, "Resize cabinet", `edit:${selected.id}:h`))}
               </div>
               {selected.kind === "tall" && (
                 <label className="mt-2 flex items-center gap-2 text-[12px] font-bold cursor-pointer">
@@ -415,7 +531,7 @@ export function LayerBuilderWizard({
                         span: e.target.checked,
                         elevationMm: undefined,
                         heightMm: layerDefaultHeightMm(selected.layer, "tall", e.target.checked),
-                      })
+                      }, "Edit tall cabinet")
                     }
                     className="h-4 w-4 accent-orange-500"
                   />
@@ -425,7 +541,12 @@ export function LayerBuilderWizard({
               <div className="mt-2 flex flex-wrap gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setPlan((p) => ({ ...p, items: p.items.map((i) => (i.id === selected.id ? rotatePlanItem(p, i) : i)) }))}
+                  onClick={() =>
+                    commitPlan(
+                      { ...plan, items: plan.items.map((i) => (i.id === selected.id ? rotatePlanItem(plan, i) : i)) },
+                      "Rotate cabinet front",
+                    )
+                  }
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-2 text-[12px] font-black cursor-pointer"
                 >
                   <RotateCw className="h-4 w-4" /> Rotate front
@@ -440,7 +561,7 @@ export function LayerBuilderWizard({
                       name: undefined,
                       xMm: selected.xMm + itemFootprint(selected).wMm,
                     };
-                    setPlan((p) => ({ ...p, items: [...p.items, clampItemToRoom(p, copy)] }));
+                    commitPlan({ ...plan, items: [...plan.items, clampItemToRoom(plan, copy)] }, "Duplicate cabinet");
                     setSelectedId(copy.id);
                   }}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-2 text-[12px] font-black cursor-pointer"
@@ -450,7 +571,7 @@ export function LayerBuilderWizard({
                 <button
                   type="button"
                   onClick={() => {
-                    setPlan((p) => ({ ...p, items: p.items.filter((i) => i.id !== selected.id) }));
+                    commitPlan({ ...plan, items: plan.items.filter((i) => i.id !== selected.id) }, "Delete cabinet");
                     setSelectedId(null);
                   }}
                   className="inline-flex items-center gap-1 rounded-lg border border-red-300 px-2.5 py-2 text-[12px] font-black text-red-700 cursor-pointer"
@@ -464,12 +585,16 @@ export function LayerBuilderWizard({
                     key={meta.id}
                     type="button"
                     onClick={() =>
-                      updateItem(selected.id, {
-                        layer: meta.id,
-                        elevationMm: undefined,
-                        depthMm: selected.sourceCabinetId ? selected.depthMm : layerDefaultDepthMm(meta.id, selected.kind),
-                        heightMm: selected.sourceCabinetId ? selected.heightMm : layerDefaultHeightMm(meta.id, selected.kind, selected.span),
-                      })
+                      updateItem(
+                        selected.id,
+                        {
+                          layer: meta.id,
+                          elevationMm: undefined,
+                          depthMm: selected.sourceCabinetId ? selected.depthMm : layerDefaultDepthMm(meta.id, selected.kind),
+                          heightMm: selected.sourceCabinetId ? selected.heightMm : layerDefaultHeightMm(meta.id, selected.kind, selected.span),
+                        },
+                        `Move cabinet to ${meta.short} layer`,
+                      )
                     }
                     className="rounded-md border px-2 py-1 text-[11px] font-black cursor-pointer"
                     style={{ borderColor: meta.color, color: selected.layer === meta.id ? "#fff" : meta.color, backgroundColor: selected.layer === meta.id ? meta.color : "transparent" }}
@@ -509,7 +634,7 @@ export function LayerBuilderWizard({
           <button
             type="button"
             onClick={() => {
-              setPlan((p) => ({ ...p, items: p.items.filter((i) => i.layer !== layer) }));
+              commitPlan({ ...plan, items: plan.items.filter((i) => i.layer !== layer) }, "Clear this layer");
               setSelectedId(null);
             }}
             className="rounded-xl border border-slate-300 px-3 py-2 text-[12px] font-bold cursor-pointer"

@@ -40,6 +40,7 @@ import { defaultManufacturingMethods, IZZAT_METHOD_ID, resolveCabinetMethod, res
 import { ROUTED_DOOR_PRESETS, generateRoutedDoorToolpaths, type RoutedDoorConfig, type RoutedDoorProfileKind } from "../lib/routedDoors";
 import { applyCabinetFinishColor } from "../lib/cabinetFinishes";
 import { emitToast } from "../lib/toast";
+import type { UndoRedoControls } from "../lib/projectHistory";
 import { getCornerCoverExtensionEdges } from "../lib/cornerGeometry";
 import {
   CONSTRUCTION_COLORS,
@@ -245,6 +246,7 @@ export function EditTab({
   setCabinets,
   onAssignCabinetGroup,
   izzatLocked = false,
+  undoRedo,
 }: {
   cabinets: Cabinet[];
   settings: Settings;
@@ -280,6 +282,8 @@ export function EditTab({
   setCabinets?: (fn: (c: Cabinet[]) => Cabinet[]) => void;
   onAssignCabinetGroup?: (cabId: string, groupId: string | null) => void;
   izzatLocked?: boolean;
+  /** Central project history (App). When present, Edit uses it instead of a local stack. */
+  undoRedo?: UndoRedoControls;
 }) {
   const cab = cabinets.find((c) => c.id === selectedId) ?? cabinets[0] ?? null;
   const cabId = cab?.id ?? null;
@@ -426,6 +430,11 @@ export function EditTab({
   const cloneCabinet = (source: Cabinet): Cabinet => JSON.parse(JSON.stringify(source));
   const runCabinetUpdate = (mutator: (c: Cabinet) => Cabinet) => {
     if (!cab) return;
+    if (undoRedo) {
+      // Central history in App records this edit (one entry, coalesced).
+      updateCabinet(cab.id, mutator);
+      return;
+    }
     const now = Date.now();
     const shouldCoalesce =
       lastHistoryPushRef.current.cabId === cab.id && now - lastHistoryPushRef.current.ts < 550;
@@ -439,12 +448,20 @@ export function EditTab({
     updateCabinet(cab.id, mutator);
   };
   const undoCabinet = () => {
+    if (undoRedo) {
+      undoRedo.onUndo();
+      return;
+    }
     if (!cab || history.past.length === 0) return;
     const previous = history.past[history.past.length - 1];
     setHistory((prev) => ({ past: prev.past.slice(0, -1), future: [cloneCabinet(cab), ...prev.future] }));
     updateCabinet(cab.id, () => cloneCabinet(previous));
   };
   const redoCabinet = () => {
+    if (undoRedo) {
+      undoRedo.onRedo();
+      return;
+    }
     if (!cab || history.future.length === 0) return;
     const next = history.future[0];
     setHistory((prev) => ({ past: [...prev.past, cloneCabinet(cab)], future: prev.future.slice(1) }));
@@ -706,10 +723,30 @@ export function EditTab({
               ))}
             </div>
 
-            <Btn size="sm" variant="ghost" disabled={history.past.length === 0} onClick={undoCabinet} title="Undo last edit">
+            <Btn
+              size="sm"
+              variant="ghost"
+              disabled={undoRedo ? !undoRedo.canUndo : history.past.length === 0}
+              onClick={undoCabinet}
+              title={
+                undoRedo?.canUndo
+                  ? `Undo${undoRedo.undoLabel ? `: ${undoRedo.undoLabel}` : " last edit"} (Ctrl+Z)`
+                  : "Nothing to undo"
+              }
+            >
               <Undo2 size={12} /> Undo
             </Btn>
-            <Btn size="sm" variant="ghost" disabled={history.future.length === 0} onClick={redoCabinet} title="Redo edit">
+            <Btn
+              size="sm"
+              variant="ghost"
+              disabled={undoRedo ? !undoRedo.canRedo : history.future.length === 0}
+              onClick={redoCabinet}
+              title={
+                undoRedo?.canRedo
+                  ? `Redo${undoRedo.redoLabel ? `: ${undoRedo.redoLabel}` : ""} (Ctrl+Y)`
+                  : "Nothing to redo"
+              }
+            >
               <Redo2 size={12} /> Redo
             </Btn>
             {onDuplicate && (

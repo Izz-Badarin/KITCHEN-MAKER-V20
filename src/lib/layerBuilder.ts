@@ -37,6 +37,17 @@ import {
   easyLayerMeta,
   type EasyLayerId,
 } from "./easyLayers";
+import {
+  HISTORY_LIMIT,
+  cloneSnapshot,
+  emptyHistory,
+  recordHistory,
+  redoHistory,
+  snapshotsEqual,
+  undoHistory,
+  type HistoryStacks,
+} from "./projectHistory";
+
 
 export type { EasyLayerId };
 
@@ -628,4 +639,55 @@ export function applyPlanPositionsToCabinets(cabinets: Cabinet[], plan: LayerPla
         : {}),
     };
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* BUILD LAYERS plan undo/redo (local, before GENERATE)                */
+/* The plan is not project state until GENERATE / Save positions,     */
+/* which are project-undoable through the central history in App.     */
+/* ------------------------------------------------------------------ */
+
+export type LayerPlanHistory = HistoryStacks<LayerPlan>;
+
+export function emptyLayerPlanHistory(): LayerPlanHistory {
+  return emptyHistory<LayerPlan>();
+}
+
+/**
+ * Record a plan mutation. `planBefore` is cloned so later in-place edits
+ * can never corrupt the entry. No-op mutations (identical plan) record
+ * nothing and keep the redo branch.
+ */
+export function recordLayerPlanHistory(
+  history: LayerPlanHistory,
+  planBefore: LayerPlan,
+  planAfter: LayerPlan,
+  label: string,
+): LayerPlanHistory {
+  if (snapshotsEqual(planBefore, planAfter)) return history;
+  return recordHistory(history, cloneSnapshot(planBefore), label, HISTORY_LIMIT);
+}
+
+export interface LayerPlanHistoryStep {
+  history: LayerPlanHistory;
+  plan: LayerPlan;
+  label: string;
+}
+
+export function undoLayerPlan(
+  history: LayerPlanHistory,
+  currentPlan: LayerPlan,
+): LayerPlanHistoryStep | null {
+  const step = undoHistory(history, cloneSnapshot(currentPlan), HISTORY_LIMIT);
+  if (!step) return null;
+  return { history: step.stacks, plan: cloneSnapshot(step.snapshot), label: step.label };
+}
+
+export function redoLayerPlan(
+  history: LayerPlanHistory,
+  currentPlan: LayerPlan,
+): LayerPlanHistoryStep | null {
+  const step = redoHistory(history, cloneSnapshot(currentPlan), HISTORY_LIMIT);
+  if (!step) return null;
+  return { history: step.stacks, plan: cloneSnapshot(step.snapshot), label: step.label };
 }

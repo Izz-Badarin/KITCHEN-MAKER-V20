@@ -56,6 +56,7 @@ import {
   validateMiterAssembly,
 } from "../lib/miterDesigner";
 import { emitToast } from "../lib/toast";
+import type { UndoRedoControls } from "../lib/projectHistory";
 import { buildCutterAssembly, createBeveledMiterPanelGeometry, disposeObject3DResources } from "../three/cutterModels";
 import { Btn, Chip } from "../components/ui";
 
@@ -392,12 +393,15 @@ export function MiterDesignerTab({
   settings,
   onGoToNesting,
   onGoToCnc,
+  undoRedo,
 }: {
   project: ProjectInfo;
   setProject: (next: ProjectInfo | ((p: ProjectInfo) => ProjectInfo)) => void;
   settings: Settings;
   onGoToNesting?: () => void;
   onGoToCnc?: () => void;
+  /** Central project history (App); miter assemblies live in project state. */
+  undoRedo?: UndoRedoControls;
 }) {
   const activeProfile = useMemo(
     () =>
@@ -439,17 +443,21 @@ export function MiterDesignerTab({
       setProject((prev) => {
         const cur = prev.miterAssemblies ?? [];
         const next = updater(cur);
-        if (recordUndo) {
+        if (recordUndo && !undoRedo) {
           setUndoStack((u) => [...u.slice(-24), cur]);
           setRedoStack([]);
         }
         return { ...prev, miterAssemblies: next };
       });
     },
-    [setProject],
+    [setProject, undoRedo],
   );
 
   const handleUndo = useCallback(() => {
+    if (undoRedo) {
+      undoRedo.onUndo();
+      return;
+    }
     setUndoStack((u) => {
       if (!u.length) return u;
       const previous = u[u.length - 1];
@@ -459,9 +467,13 @@ export function MiterDesignerTab({
       });
       return u.slice(0, -1);
     });
-  }, [setProject]);
+  }, [setProject, undoRedo]);
 
   const handleRedo = useCallback(() => {
+    if (undoRedo) {
+      undoRedo.onRedo();
+      return;
+    }
     setRedoStack((r) => {
       if (!r.length) return r;
       const next = r[r.length - 1];
@@ -471,7 +483,7 @@ export function MiterDesignerTab({
       });
       return r.slice(0, -1);
     });
-  }, [setProject]);
+  }, [setProject, undoRedo]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -482,9 +494,9 @@ export function MiterDesignerTab({
         return;
       }
       const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
+      if (!mod || undoRedo) return; // central history owns Ctrl+Z/Y
       const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target as HTMLElement | null)?.isContentEditable) return;
       if (e.key.toLowerCase() === "z" && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
@@ -495,7 +507,7 @@ export function MiterDesignerTab({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleUndo, handleRedo]);
+  }, [handleUndo, handleRedo, undoRedo]);
 
   const updateActive = (fn: (asm: MiterAssembly) => MiterAssembly) => {
     if (!activeAssembly) return;
@@ -700,10 +712,22 @@ export function MiterDesignerTab({
         )}
 
         <div className="ml-auto flex items-center gap-1">
-          <Btn size="sm" variant="ghost" disabled={undoStack.length === 0} onClick={handleUndo} title="Undo (Ctrl+Z)">
+          <Btn
+            size="sm"
+            variant="ghost"
+            disabled={undoRedo ? !undoRedo.canUndo : undoStack.length === 0}
+            onClick={handleUndo}
+            title={undoRedo?.canUndo && undoRedo.undoLabel ? `Undo: ${undoRedo.undoLabel} (Ctrl+Z)` : "Undo (Ctrl+Z)"}
+          >
             <Undo2 size={12} />
           </Btn>
-          <Btn size="sm" variant="ghost" disabled={redoStack.length === 0} onClick={handleRedo} title="Redo (Ctrl+Y)">
+          <Btn
+            size="sm"
+            variant="ghost"
+            disabled={undoRedo ? !undoRedo.canRedo : redoStack.length === 0}
+            onClick={handleRedo}
+            title={undoRedo?.canRedo && undoRedo.redoLabel ? `Redo: ${undoRedo.redoLabel} (Ctrl+Y)` : "Redo (Ctrl+Y)"}
+          >
             <Redo2 size={12} />
           </Btn>
         </div>

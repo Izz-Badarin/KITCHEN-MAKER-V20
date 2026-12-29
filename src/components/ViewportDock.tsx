@@ -93,6 +93,7 @@ export function ViewportDock({
     { id: "side", label: "Right" },
     { id: "left", label: "Left" },
     { id: "top", label: "Top" },
+    { id: "bottom", label: "Bottom" },
     { id: "back", label: "Back" },
   ];
 

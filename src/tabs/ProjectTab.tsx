@@ -25,6 +25,8 @@ import type { Cabinet, CabinetType, Customer, PanelItem, ProjectInfo, ProjectSta
 import { DEFAULT_DIMS, DEFAULT_PLY_ID, duplicateCabinet, makeCabinet, nextCopyName, plyMaterialsOf, PROJECT_TYPES, sameConfig, TYPE_META, uid, type LibraryItem } from "../lib/defaults";
 import { boxHeight, generateCabinetParts, kickH, validateCabinet } from "../lib/model";
 import { Btn, Chip, Empty, Field, Num, Stat } from "../components/ui";
+import type { UndoRedoControls } from "../lib/projectHistory";
+import { UndoRedoButtons } from "../components/UndoRedoButtons";
 import { useI18n } from "../lib/i18n";
 import { PackDialog } from "../components/PackDialog";
 import { PanelPackDialog } from "../components/PanelPackDialog";
@@ -106,6 +108,7 @@ export function ProjectTab({
   onOpenCustomBuilder,
   onOpenCornerBuilder,
   onOpenWorkshopPack,
+  undoRedo,
 }: {
   cabinets: Cabinet[];
   settings: Settings;
@@ -124,6 +127,8 @@ export function ProjectTab({
   onOpenCustomBuilder?: () => void;
   onOpenCornerBuilder?: () => void;
   onOpenWorkshopPack?: () => void;
+  /** Central project history (App). */
+  undoRedo?: UndoRedoControls;
 }) {
   const { t: ti } = useI18n();
   const [name, setName] = useState("");
@@ -281,6 +286,7 @@ export function ProjectTab({
               <Box size={15} className="text-sky-600 dark:text-sky-400" /> Add Cabinet
             </span>
             <div className="flex items-center gap-1.5">
+              {undoRedo && <UndoRedoButtons controls={undoRedo} />}
               {onOpenWorkshopPack && (
                 <Btn size="sm" variant="default" onClick={onOpenWorkshopPack} title={ti("pack.subtitle")}>
                   <FileArchive size={12} /> {ti("action.workshopPack")}

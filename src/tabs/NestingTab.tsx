@@ -14,6 +14,7 @@ import {
   type ClampHolePlacementValidation,
 } from "../lib/gcode";
 import { emitToast } from "../lib/toast";
+import type { UndoRedoControls } from "../lib/projectHistory";
 import { buildMergeSpareToeKicksUpdate, buildMovePartToSheetUpdate, buildSwapPlacementUpdate, consumeSavedRemnant, DEFAULT_REMNANT_MIN_H, DEFAULT_REMNANT_MIN_W, filterSavedRemnants, findSwapCandidate, mergeDetectedRemnants, remnantLabelsHtml, remnantQtyOf } from "../lib/workshopSpeed";
 import { NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, NEST_SHIFT_HEADROOM_MM, applyManualPlacementsToGroups, applyManualSheetCutBit, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, compareNestGroups, computeSafeWholeSheetShift, computeSheetShiftSlack, effectiveMaxSheets, effectiveRotDeg, evaluateSheetPlacements, filterNestGroupsByMaterial, formatSheetBitReason, isCncPlacementLocked, isNonRectPolygonPart, isSpareToeKickFillEnabled, isSpareToeKickPart, offsetPolygonOutward, planLargestPartBottomLeft, resolveSheetCutParams, resolveSheetTargetSpacing, resolveSpareToeKickWidthMm, roundMm2, runNesting, nestingPartKey, nestingPartsSig, nestingSettingsSig, nestingMaterialGroupKey, nestingMaterialSortRank, partColor, placedDisplayOutline, placedFeaturePoint, grainAxisOnSheet, primeNestCache, solveManualMoveWithPush, verifyNestConservation, weightedGroupsAvgUtil, type NestGroup, type NestRunProgress, type PlacedPart, type PushedNeighborMove, type RotDeg, type Sheet } from "../lib/nesting";
 import { partCanonicalKey } from "../lib/camEngine";
@@ -72,6 +73,7 @@ export function NestingTab({
   onOpenWorkshopPack,
   onOpenCutList,
   jumpTarget,
+  undoRedo,
 }: {
   cabinets: Cabinet[];
   settings: Settings;
@@ -93,6 +95,8 @@ export function NestingTab({
   onOpenWorkshopPack?: () => void;
   onOpenCutList?: () => void;
   jumpTarget?: { groupKey: string; sheetIndex: number; partToggleId?: string; nonce: number } | null;
+  /** Central project history (App); placements are part of its snapshot. */
+  undoRedo?: UndoRedoControls;
 }) {
   const { t: ti } = useI18n();
   // cut-list manual 90° rotations are part of the input — nesting packs the
@@ -1441,11 +1445,16 @@ export function NestingTab({
   };
 
   const pushUndoSnapshot = () => {
+    if (undoRedo) return; // central history records the placement change
     setManualUndoStack((stack) => [...stack.slice(-19), { ...manualSheetPlacements }]);
     setManualRedoStack([]);
   };
 
   const undoManualPlacement = () => {
+    if (undoRedo) {
+      undoRedo.onUndo();
+      return;
+    }
     if (!setManualSheetPlacements || manualUndoStack.length === 0) return;
     const prev = manualUndoStack[manualUndoStack.length - 1];
     setManualRedoStack((stack) => [...stack.slice(-19), { ...manualSheetPlacements }]);
@@ -1455,6 +1464,10 @@ export function NestingTab({
   };
 
   const redoManualPlacement = () => {
+    if (undoRedo) {
+      undoRedo.onRedo();
+      return;
+    }
     if (!setManualSheetPlacements || manualRedoStack.length === 0) return;
     const next = manualRedoStack[manualRedoStack.length - 1];
     setManualUndoStack((stack) => [...stack.slice(-19), { ...manualSheetPlacements }]);
@@ -3587,16 +3600,32 @@ export function NestingTab({
                         })}
                     </select>
                   )}
-                  {manualUndoStack.length > 0 && (
-                    <Btn size="sm" variant="ghost" title="Undo last nesting move, swap, or rotation (Ctrl+Z)" onClick={undoManualPlacement}>
-                      <Undo2 size={11} /> Undo
-                    </Btn>
-                  )}
-                  {manualRedoStack.length > 0 && (
-                    <Btn size="sm" variant="ghost" title="Redo nesting move, swap, or rotation (Ctrl+Y)" onClick={redoManualPlacement}>
-                      <Redo2 size={11} /> Redo
-                    </Btn>
-                  )}
+                  <Btn
+                    size="sm"
+                    variant="ghost"
+                    disabled={undoRedo ? !undoRedo.canUndo : manualUndoStack.length === 0}
+                    title={
+                      undoRedo?.canUndo && undoRedo.undoLabel
+                        ? `Undo: ${undoRedo.undoLabel} (Ctrl+Z)`
+                        : "Undo last nesting move, swap, or rotation (Ctrl+Z)"
+                    }
+                    onClick={undoManualPlacement}
+                  >
+                    <Undo2 size={11} /> Undo
+                  </Btn>
+                  <Btn
+                    size="sm"
+                    variant="ghost"
+                    disabled={undoRedo ? !undoRedo.canRedo : manualRedoStack.length === 0}
+                    title={
+                      undoRedo?.canRedo && undoRedo.redoLabel
+                        ? `Redo: ${undoRedo.redoLabel} (Ctrl+Y)`
+                        : "Redo nesting move, swap, or rotation (Ctrl+Y)"
+                    }
+                    onClick={redoManualPlacement}
+                  >
+                    <Redo2 size={11} /> Redo
+                  </Btn>
                   <Btn size="sm" variant={freeDragEnabled ? "ok" : "ghost"} onClick={toggleFreeDrag} title="Free Drag ON: drag parts outside the sheet and rearrange freely (off = clamped inside sheet margins)">
                     <Move size={11} /> {freeDragEnabled ? "Free Drag ON" : "Free Drag OFF"}
                   </Btn>
@@ -4355,8 +4384,8 @@ export function NestingTab({
               totalMovedManualCount={movedManualCount}
               onUndoManual={setManualSheetPlacements ? undoManualPlacement : undefined}
               onRedoManual={setManualSheetPlacements ? redoManualPlacement : undefined}
-              canUndoManual={manualUndoStack.length > 0}
-              canRedoManual={manualRedoStack.length > 0}
+              canUndoManual={undoRedo ? undoRedo.canUndo : manualUndoStack.length > 0}
+              canRedoManual={undoRedo ? undoRedo.canRedo : manualRedoStack.length > 0}
               onToggleSnap={() => setSnapEnabled((s) => !s)}
               onToggleAutoPush={() => setAutoPushEnabled((s) => !s)}
               onToggleFreeDrag={toggleFreeDrag}

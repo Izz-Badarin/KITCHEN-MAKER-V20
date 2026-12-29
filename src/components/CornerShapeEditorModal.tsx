@@ -383,19 +383,23 @@ export const CornerShapeEditorModal: React.FC<Props> = ({ cab, sheetW = 2440, sh
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
-      const inInput = tag === "input" || tag === "textarea" || tag === "select";
+      const inInput =
+        tag === "input" || tag === "textarea" || tag === "select" ||
+        (e.target as HTMLElement | null)?.isContentEditable;
       if (e.key === "Escape") {
         onClose();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !inInput) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         if (e.shiftKey) handleRedo();
         else handleUndo();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y" && !inInput) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         handleRedo();
         return;
       }
@@ -404,8 +408,8 @@ export const CornerShapeEditorModal: React.FC<Props> = ({ cab, sheetW = 2440, sh
         handleDeleteVertex(selectedVertex);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [handleDeleteVertex, handleRedo, handleUndo, mode, onClose, selectedVertex]);
 
   const resolvedPreview = useMemo(() => {
@@ -465,6 +469,7 @@ export const CornerShapeEditorModal: React.FC<Props> = ({ cab, sheetW = 2440, sh
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-[2px]"
+      data-undo-scope="local"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

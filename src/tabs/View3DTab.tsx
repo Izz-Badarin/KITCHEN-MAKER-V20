@@ -432,6 +432,12 @@ export function View3DTab({
               icon: <Move3d size={13} />,
               onSelect: () => viewer.current?.setView("top"),
             },
+            {
+              id: "v3d-cam-bottom",
+              label: "Bottom View (underside)",
+              icon: <Move3d size={13} />,
+              onSelect: () => viewer.current?.setView("bottom"),
+            },
             { kind: "separator", id: "v3d-sep-panels" },
           );
           if (setCabinets) {

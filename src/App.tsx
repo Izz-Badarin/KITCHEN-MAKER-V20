@@ -192,6 +192,19 @@ import { ShopFloorTab } from "./tabs/ShopFloorTab";
 import { ClampHolesTab } from "./tabs/ClampHolesTab";
 import { DrawingImportTab } from "./tabs/DrawingImportTab";
 import { sanitizeDrawingImportState } from "./lib/drawingImport";
+import {
+  HISTORY_COALESCE_MS,
+  cloneSnapshot,
+  deriveProjectHistoryChange,
+  emptyHistory,
+  recordHistory,
+  redoHistory,
+  projectHistorySignature,
+  undoHistory,
+  undoRedoActionForKey,
+  type HistoryStacks,
+  type UndoRedoControls,
+} from "./lib/projectHistory";
 import { findRoomPlacement } from "./lib/roomPlanner";
 
 type LegacyTabId = "project" | "edit" | "assembly" | "drawingImport" | "miter" | "view3d" | "view2d" | "plan" | "room3d" | "cut" | "nest" | "clamps" | "bom" | "shop" | "drill" | "cnc" | "dxf" | "settings";
@@ -936,15 +949,20 @@ export default function App() {
       const curUser = activeUserRef.current;
       const activeSettings = stateRef.current.settings;
       const lockedIzzat = isIzzatConstructionLocked(curUser, activeSettings);
-      if (Array.isArray(data.cabinets)) {
-        const adapted = adaptImportedCabinetsForActiveUser(
-          (data.cabinets as Cabinet[]).map(migrateCabinet),
-          curUser,
-          activeSettings,
-        );
-        setCabinetsState(adapted);
-      }
-      if (data.project) setProjectState(sanitizeProject({ ...defaultProject(), ...(data.project as object) }));
+      const sharedCabs = Array.isArray(data.cabinets)
+        ? adaptImportedCabinetsForActiveUser(
+            (data.cabinets as Cabinet[]).map(migrateCabinet),
+            curUser,
+            activeSettings,
+          )
+        : stateRef.current.cabinets;
+      const sharedProj = data.project
+        ? sanitizeProject({ ...defaultProject(), ...(data.project as object) })
+        : stateRef.current.project;
+      // A shared-link load starts a fresh history, like opening a file.
+      resetGlobalHistory({ cabinets: sharedCabs, project: sharedProj, selectedId: sharedCabs[0]?.id ?? null });
+      setCabinetsState(sharedCabs);
+      setProjectState(sharedProj);
       if (Array.isArray(data.customers)) setCustomersState(data.customers as Customer[]);
       if (Array.isArray(data.library))
         setLibraryState([...builtinLibrary(activeSettings), ...(data.library as LibraryItem[]).filter((l) => !l.builtin)]);
@@ -1067,6 +1085,21 @@ export default function App() {
             ? parsed.cabinets.map(enforceIzzatCabinetRule)
             : parsed.cabinets;
           if (methodRes.changed) clearSavedNesting(userLsKey);
+          // Offline recovery is a load: history starts from the recovered state.
+          resetGlobalHistory({
+            settings: nextSettings,
+            cabinets: nextCabs,
+            project: parsed.project,
+            customers: parsed.customers,
+            library: parsed.library,
+            grain: parsed.grain,
+            rotation: parsed.rotation,
+            skipNest: parsed.skipNest,
+            sizeOverride: parsed.sizeOverride,
+            cutListOverrides: parsed.cutListOverrides,
+            manualSheetPlacements: parsed.manualSheetPlacements,
+            selectedId: nextCabs[0]?.id ?? null,
+          });
           setSettingsState(nextSettings);
           setCabinetsState(nextCabs);
           setProjectState(parsed.project);
@@ -1261,105 +1294,254 @@ export default function App() {
     [emitCabinetParams, emitRoomMove, revealFinishMode],
   );
 
-  // Global bounded undo/redo across cabinet & project mutations (RoomPlanner & CncTab keep their own local undo)
-  type GlobalSnap = { cabinets: Cabinet[]; project: ProjectInfo };
-  const cloneSnap = (snap: GlobalSnap): GlobalSnap => {
-    try {
-      return structuredClone(snap);
-    } catch {
-      return JSON.parse(JSON.stringify(snap)) as GlobalSnap;
-    }
+  // ONE global undo/redo for the whole project (src/lib/projectHistory.ts).
+  // The snapshot is the full persisted state, so every tab/mode mutation —
+  // cabinets, assemblies (project.cabinetRuns), drawing import, MDF miter,
+  // settings/method, customers, library, cut-list/nesting overrides and
+  // manual sheet placements — is exactly one history entry. Tabs no longer
+  // keep their own stacks; they receive `undoRedoControls` for their buttons.
+  // Selection/view/autosave changes never push an entry (content signature).
+  type GlobalSnap = {
+    settings: Settings;
+    cabinets: Cabinet[];
+    project: ProjectInfo;
+    customers: Customer[];
+    library: LibraryItem[];
+    grain: GrainOverrides;
+    rotation: RotationOverrides;
+    skipNest: SkipNestOverrides;
+    sizeOverride: SizeOverrides;
+    cutListOverrides: CutListOverrides;
+    manualSheetPlacements: ManualSheetPlacementMap;
+    selectedId: string | null;
   };
-  const globalPastRef = useRef<GlobalSnap[]>([]);
-  const globalFutureRef = useRef<GlobalSnap[]>([]);
-  const settledHistoryRef = useRef<GlobalSnap>({ cabinets: boot.state.cabinets, project: boot.state.project });
-  const historyBurstTimerRef = useRef<number | null>(null);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
+  const currentGlobalSnap = useCallback(
+    (): GlobalSnap => ({ ...stateRef.current, selectedId: selectedIdRef.current }),
+    [],
+  );
+  const globalSnapSignature = (snap: GlobalSnap): string => projectHistorySignature(snap);
+  const historyStacksRef = useRef<HistoryStacks<GlobalSnap>>(emptyHistory());
+  const settledHistoryRef = useRef<GlobalSnap>({ ...boot.state, selectedId: boot.state.cabinets[0]?.id ?? null });
+  const settledHistorySigRef = useRef<string>("");
+  const historyBurstRef = useRef<{
+    coalesceKey: string;
+    lastSnap: GlobalSnap;
+    lastSig: string;
+    timer: number;
+  } | null>(null);
   const skipHistoryRef = useRef(false);
-  const [historyCounts, setHistoryCounts] = useState({ past: 0, future: 0 });
-
-  const resetGlobalHistory = useCallback((nextCabs: Cabinet[], nextProject: ProjectInfo) => {
-    if (historyBurstTimerRef.current !== null) {
-      window.clearTimeout(historyBurstTimerRef.current);
-      historyBurstTimerRef.current = null;
-    }
-    skipHistoryRef.current = true;
-    globalPastRef.current = [];
-    globalFutureRef.current = [];
-    settledHistoryRef.current = cloneSnap({ cabinets: nextCabs, project: nextProject });
-    setHistoryCounts({ past: 0, future: 0 });
+  const [historyCounts, setHistoryCounts] = useState<{
+    past: number;
+    future: number;
+    undoLabel: string | null;
+    redoLabel: string | null;
+  }>({ past: 0, future: 0, undoLabel: null, redoLabel: null });
+  const syncHistoryCounts = useCallback(() => {
+    const stacks = historyStacksRef.current;
+    setHistoryCounts({
+      past: stacks.past.length,
+      future: stacks.future.length,
+      undoLabel: stacks.past[stacks.past.length - 1]?.label ?? null,
+      redoLabel: stacks.future[0]?.label ?? null,
+    });
   }, []);
+  const clearHistoryBurst = useCallback(() => {
+    if (historyBurstRef.current) {
+      window.clearTimeout(historyBurstRef.current.timer);
+      historyBurstRef.current = null;
+    }
+  }, []);
+  /** The next state change is a restore/reset, not a user edit. The timeout
+   *  clears a stale flag if the restore turns out to change nothing. */
+  const armSkipHistory = useCallback(() => {
+    skipHistoryRef.current = true;
+    window.setTimeout(() => {
+      skipHistoryRef.current = false;
+    }, 0);
+  }, []);
+
+  /** Loading a project / switching user / new project: history starts fresh
+   *  from the loaded state (undo never crosses into another project/user). */
+  const resetGlobalHistory = useCallback(
+    (next: Partial<GlobalSnap> & Pick<GlobalSnap, "cabinets" | "project">) => {
+      clearHistoryBurst();
+      const full: GlobalSnap = {
+        ...currentGlobalSnap(),
+        ...next,
+        selectedId: next.selectedId !== undefined ? next.selectedId : (next.cabinets[0]?.id ?? null),
+      };
+      historyStacksRef.current = emptyHistory();
+      settledHistoryRef.current = cloneSnapshot(full);
+      settledHistorySigRef.current = globalSnapSignature(full);
+      armSkipHistory();
+      syncHistoryCounts();
+    },
+    [armSkipHistory, clearHistoryBurst, currentGlobalSnap, syncHistoryCounts],
+  );
 
   const historyMountedRef = useRef(false);
+  useEffect(() => () => clearHistoryBurst(), [clearHistoryBurst]);
+
+  // Selection alone is not an edit, but remember it so undo restores the
+  // selection the user had before the undone action.
   useEffect(() => {
-    return () => {
-      if (historyBurstTimerRef.current !== null) {
-        window.clearTimeout(historyBurstTimerRef.current);
-        historyBurstTimerRef.current = null;
-      }
-    };
-  }, []);
+    if (!historyBurstRef.current) settledHistoryRef.current.selectedId = selectedId;
+  }, [selectedId]);
 
   useEffect(() => {
+    const current = currentGlobalSnap();
+    const sig = globalSnapSignature(current);
     if (!historyMountedRef.current) {
       historyMountedRef.current = true;
-      settledHistoryRef.current = cloneSnap({ cabinets, project });
+      settledHistoryRef.current = cloneSnapshot(current);
+      settledHistorySigRef.current = sig;
       return;
     }
     if (skipHistoryRef.current) {
       skipHistoryRef.current = false;
-      settledHistoryRef.current = cloneSnap({ cabinets, project });
+      settledHistoryRef.current = cloneSnapshot(current);
+      settledHistorySigRef.current = sig;
       return;
     }
-    if (historyBurstTimerRef.current === null) {
-      globalPastRef.current = [...globalPastRef.current.slice(-34), settledHistoryRef.current];
-      globalFutureRef.current = [];
-      setHistoryCounts({ past: globalPastRef.current.length, future: 0 });
-    } else {
-      window.clearTimeout(historyBurstTimerRef.current);
+    if (sig === settledHistorySigRef.current) {
+      // No-op rebuild/autosave, or the user manually reverted a burst
+      // (e.g. typed then erased): drop the burst entry, push nothing.
+      if (historyBurstRef.current) {
+        clearHistoryBurst();
+        const stacks = historyStacksRef.current;
+        const top = stacks.past[stacks.past.length - 1];
+        if (top && globalSnapSignature(top.snapshot) === sig) {
+          historyStacksRef.current = { past: stacks.past.slice(0, -1), future: [] };
+          syncHistoryCounts();
+        }
+      }
+      return;
     }
-    historyBurstTimerRef.current = window.setTimeout(() => {
-      historyBurstTimerRef.current = null;
-      settledHistoryRef.current = cloneSnap({ cabinets, project });
-    }, 450);
-  }, [cabinets, project]);
+    const burst = historyBurstRef.current;
+    const settleBurst = () => {
+      const b = historyBurstRef.current;
+      if (!b) return;
+      settledHistoryRef.current = b.lastSnap;
+      settledHistorySigRef.current = b.lastSig;
+      historyBurstRef.current = null;
+    };
+    if (burst) {
+      const stepChange = deriveProjectHistoryChange(burst.lastSnap, current);
+      if (stepChange.coalesceKey === burst.coalesceKey) {
+        // Same action continuing (typing / dragging / sliding): still ONE
+        // entry; just refresh its label to describe the whole action.
+        window.clearTimeout(burst.timer);
+        burst.lastSnap = cloneSnapshot(current);
+        burst.lastSig = sig;
+        burst.timer = window.setTimeout(settleBurst, HISTORY_COALESCE_MS);
+        const stacks = historyStacksRef.current;
+        const top = stacks.past[stacks.past.length - 1];
+        if (top) {
+          top.label = deriveProjectHistoryChange(settledHistoryRef.current, current).label;
+          syncHistoryCounts();
+        }
+        return;
+      }
+      // A different action inside the window: settle the previous burst and
+      // record this action as its own entry.
+      window.clearTimeout(burst.timer);
+      settledHistoryRef.current = burst.lastSnap;
+      settledHistorySigRef.current = burst.lastSig;
+      historyBurstRef.current = null;
+    }
+    const change = deriveProjectHistoryChange(settledHistoryRef.current, current);
+    historyStacksRef.current = recordHistory(
+      historyStacksRef.current,
+      cloneSnapshot(settledHistoryRef.current),
+      change.label,
+    );
+    historyBurstRef.current = {
+      coalesceKey: change.coalesceKey,
+      lastSnap: cloneSnapshot(current),
+      lastSig: sig,
+      timer: window.setTimeout(settleBurst, HISTORY_COALESCE_MS),
+    };
+    syncHistoryCounts();
+  }, [
+    cabinets,
+    project,
+    settings,
+    customers,
+    library,
+    grain,
+    rotation,
+    skipNest,
+    sizeOverride,
+    cutListOverrides,
+    manualSheetPlacements,
+    clearHistoryBurst,
+    currentGlobalSnap,
+    syncHistoryCounts,
+  ]);
+
+  /** Restore an exact snapshot without recording it as a new edit. */
+  const restoreGlobalSnap = useCallback(
+    (snap: GlobalSnap) => {
+      clearHistoryBurst();
+      const restored: GlobalSnap = {
+        ...cloneSnapshot(snap),
+        cabinets: snap.cabinets.map(migrateCabinet),
+        project: sanitizeProject(cloneSnapshot(snap.project)),
+      };
+      armSkipHistory();
+      settledHistoryRef.current = cloneSnapshot(restored);
+      settledHistorySigRef.current = globalSnapSignature(restored);
+      setSettingsState(restored.settings);
+      setCabinetsState(restored.cabinets);
+      setProjectState(restored.project);
+      setCustomersState(restored.customers);
+      setLibraryState(restored.library);
+      setGrainState(restored.grain);
+      setRotationState(restored.rotation);
+      setSkipNestState(restored.skipNest);
+      setSizeOverrideState(restored.sizeOverride);
+      setCutListOverridesState(restored.cutListOverrides);
+      setManualSheetPlacementsState(restored.manualSheetPlacements);
+      const sel =
+        restored.selectedId && restored.cabinets.some((c) => c.id === restored.selectedId)
+          ? restored.selectedId
+          : (restored.cabinets[0]?.id ?? null);
+      setSelectedId(sel);
+      setSelectedZone(null);
+      setCheckedCabinetIds((prev) => new Set([...prev].filter((id) => restored.cabinets.some((c) => c.id === id))));
+    },
+    [armSkipHistory, clearHistoryBurst],
+  );
 
   const performGlobalUndo = useCallback(() => {
-    if (globalPastRef.current.length === 0) return;
-    if (historyBurstTimerRef.current !== null) {
-      window.clearTimeout(historyBurstTimerRef.current);
-      historyBurstTimerRef.current = null;
-    }
-    const prevSnap = globalPastRef.current[globalPastRef.current.length - 1];
-    const currentSnap = cloneSnap({ cabinets: stateRef.current.cabinets, project: stateRef.current.project });
-    globalPastRef.current = globalPastRef.current.slice(0, -1);
-    globalFutureRef.current = [currentSnap, ...globalFutureRef.current.slice(0, 34)];
-    skipHistoryRef.current = true;
-    settledHistoryRef.current = cloneSnap(prevSnap);
-    setCabinetsState(prevSnap.cabinets.map(migrateCabinet));
-    setProjectState(sanitizeProject(prevSnap.project));
-    setSelectedId((cur) => (cur && prevSnap.cabinets.some((c) => c.id === cur) ? cur : (prevSnap.cabinets[0]?.id ?? null)));
-    setHistoryCounts({ past: globalPastRef.current.length, future: globalFutureRef.current.length });
-    showToast("Undid last change", "ok");
-  }, [showToast]);
+    const step = undoHistory(historyStacksRef.current, cloneSnapshot(currentGlobalSnap()));
+    if (!step) return;
+    historyStacksRef.current = step.stacks;
+    restoreGlobalSnap(step.snapshot);
+    syncHistoryCounts();
+    showToast(`Undid: ${step.label}`, "ok");
+  }, [currentGlobalSnap, restoreGlobalSnap, showToast, syncHistoryCounts]);
 
   const performGlobalRedo = useCallback(() => {
-    if (globalFutureRef.current.length === 0) return;
-    if (historyBurstTimerRef.current !== null) {
-      window.clearTimeout(historyBurstTimerRef.current);
-      historyBurstTimerRef.current = null;
-    }
-    const nextSnap = globalFutureRef.current[0];
-    const currentSnap = cloneSnap({ cabinets: stateRef.current.cabinets, project: stateRef.current.project });
-    globalFutureRef.current = globalFutureRef.current.slice(1);
-    globalPastRef.current = [...globalPastRef.current.slice(-34), currentSnap];
-    skipHistoryRef.current = true;
-    settledHistoryRef.current = cloneSnap(nextSnap);
-    setCabinetsState(nextSnap.cabinets.map(migrateCabinet));
-    setProjectState(sanitizeProject(nextSnap.project));
-    setSelectedId((cur) => (cur && nextSnap.cabinets.some((c) => c.id === cur) ? cur : (nextSnap.cabinets[0]?.id ?? null)));
-    setHistoryCounts({ past: globalPastRef.current.length, future: globalFutureRef.current.length });
-    showToast("Redid change", "ok");
-  }, [showToast]);
+    const step = redoHistory(historyStacksRef.current, cloneSnapshot(currentGlobalSnap()));
+    if (!step) return;
+    historyStacksRef.current = step.stacks;
+    restoreGlobalSnap(step.snapshot);
+    syncHistoryCounts();
+    showToast(`Redid: ${step.label}`, "ok");
+  }, [currentGlobalSnap, restoreGlobalSnap, showToast, syncHistoryCounts]);
+
+  /** The same controls for every toolbar (Easy HUD, Studio, AI Import, …). */
+  const undoRedoControls: UndoRedoControls = {
+    onUndo: performGlobalUndo,
+    onRedo: performGlobalRedo,
+    canUndo: historyCounts.past > 0,
+    canRedo: historyCounts.future > 0,
+    undoLabel: historyCounts.undoLabel,
+    redoLabel: historyCounts.redoLabel,
+  };
 
   const deletedUserIdsRef = useRef<Set<string>>(new Set());
 
@@ -1394,7 +1576,7 @@ export default function App() {
       const st = loadPersistedForUser(id, targetUser);
       setActiveUserIdState(id);
       setUsers(allUsers);
-      resetGlobalHistory(st.cabinets, st.project);
+      resetGlobalHistory({ ...st, selectedId: st.cabinets[0]?.id ?? null });
       setSettingsState(st.settings);
       setCabinetsState(st.cabinets);
       setProjectState(st.project);
@@ -2122,7 +2304,17 @@ export default function App() {
       } catch {}
     }
     const freshProj = defaultProject();
-    resetGlobalHistory([], freshProj);
+    resetGlobalHistory({
+      cabinets: [],
+      project: freshProj,
+      grain: {},
+      rotation: {},
+      skipNest: {},
+      sizeOverride: {},
+      cutListOverrides: {},
+      manualSheetPlacements: {},
+      selectedId: null,
+    });
     setCabinetsState([]);
     setProjectState(freshProj);
     setGrainState({});
@@ -2276,7 +2468,7 @@ export default function App() {
         activeSettings,
       );
       const loadedProj = sanitizeProject({ ...defaultProject(), ...(data.project ?? {}) });
-      resetGlobalHistory(loadedCabs, loadedProj);
+      resetGlobalHistory({ cabinets: loadedCabs, project: loadedProj, selectedId: loadedCabs[0]?.id ?? null });
       setCabinetsState(loadedCabs);
       setProjectState(loadedProj);
       setCustomersState(data.customers ?? []);
@@ -2381,7 +2573,7 @@ export default function App() {
             activeSettings,
           );
           const loadedProj = sanitizeProject({ ...defaultProject(), ...res.project });
-          resetGlobalHistory(loadedCabs, loadedProj);
+          resetGlobalHistory({ cabinets: loadedCabs, project: loadedProj, selectedId: loadedCabs[0]?.id ?? null });
           setCabinetsState(loadedCabs);
           setProjectState(loadedProj);
           setGrainState(res.overrides?.grain ?? {});
@@ -2501,25 +2693,61 @@ export default function App() {
         return;
       }
 
-      if (!(e.ctrlKey || e.metaKey)) return;
-      if (gateOpen || wizardOpen || methodsModalOpen || confirmDialog || saveAsDialog?.open || cloudProjectsOpen || commandPaletteOpen || shortcutsOpen || revisionsOpen) return;
-      if (activeDocId === "room3d" || activeDocId === "cnc") return;
-      if (isEditing) return;
-      if (k === "z" && !e.shiftKey) {
-        if (globalPastRef.current.length > 0) {
-          e.preventDefault();
-          performGlobalUndo();
-        }
-      } else if ((k === "z" && e.shiftKey) || k === "y") {
-        if (globalFutureRef.current.length > 0) {
-          e.preventDefault();
-          performGlobalRedo();
-        }
+      // Undo/redo everywhere: every tab and mode, one central history.
+      // Capture phase + stopImmediatePropagation so legacy per-tab key
+      // handlers can never double-undo. Native text undo wins in editable
+      // fields (undoRedoActionForKey returns null there).
+      const action = undoRedoActionForKey(e);
+      if (!action) return;
+      // A local draft scope is open (BUILD LAYERS plan / corner-shape
+      // editor): its own undo handles the key, project stays untouched.
+      if (document.querySelector('[data-undo-scope="local"]')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      // Never undo the project behind a modal dialog.
+      if (
+        gateOpen ||
+        wizardOpen ||
+        methodsModalOpen ||
+        confirmDialog ||
+        saveAsDialog?.open ||
+        cloudProjectsOpen ||
+        commandPaletteOpen ||
+        shortcutsOpen ||
+        revisionsOpen ||
+        cornerStudioState ||
+        workshopPackOpen ||
+        globalAuditOpen ||
+        startModeOpen ||
+        roleChooserOpen ||
+        customPartModalOpen
+      ) {
+        return;
       }
+      if (action === "undo") performGlobalUndo();
+      else performGlobalRedo();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeDocId, cloudProjectsOpen, commandPaletteOpen, confirmDialog, gateOpen, methodsModalOpen, performGlobalRedo, performGlobalUndo, revisionsOpen, saveAsDialog?.open, shortcutsOpen, wizardOpen]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [
+    cloudProjectsOpen,
+    commandPaletteOpen,
+    confirmDialog,
+    cornerStudioState,
+    customPartModalOpen,
+    gateOpen,
+    globalAuditOpen,
+    methodsModalOpen,
+    performGlobalRedo,
+    performGlobalUndo,
+    revisionsOpen,
+    roleChooserOpen,
+    saveAsDialog?.open,
+    shortcutsOpen,
+    startModeOpen,
+    wizardOpen,
+    workshopPackOpen,
+  ]);
 
   // Global fallback context menu (fires only when no specific surface handled right-click
   // and target is not a native text input / editable / G-code viewer).
@@ -2568,7 +2796,7 @@ export default function App() {
           { kind: "separator", id: "sep-hist" },
           {
             id: "global-undo",
-            label: "Undo",
+            label: historyCounts.undoLabel ? `Undo: ${historyCounts.undoLabel}` : "Undo",
             icon: <Undo2 size={13} />,
             shortcut: "Ctrl+Z",
             disabled: historyCounts.past === 0,
@@ -2577,7 +2805,7 @@ export default function App() {
           },
           {
             id: "global-redo",
-            label: "Redo",
+            label: historyCounts.redoLabel ? `Redo: ${historyCounts.redoLabel}` : "Redo",
             icon: <Redo2 size={13} />,
             shortcut: "Ctrl+Y",
             disabled: historyCounts.future === 0,
@@ -2610,7 +2838,7 @@ export default function App() {
     };
     window.addEventListener("contextmenu", onContextMenu);
     return () => window.removeEventListener("contextmenu", onContextMenu);
-  }, [activeDocId, historyCounts.future, historyCounts.past, layoutView, navigateToLegacyTab, nestView, openContextMenu, performGlobalRedo, performGlobalUndo, stage, uiTheme]);
+  }, [activeDocId, historyCounts.future, historyCounts.past, historyCounts.redoLabel, historyCounts.undoLabel, layoutView, navigateToLegacyTab, nestView, openContextMenu, performGlobalRedo, performGlobalUndo, stage, uiTheme]);
 
   const commandPaletteItems = useMemo<CommandPaletteItem[]>(() => {
     const navItems: CommandPaletteItem[] = DOC_TABS.map((tab) => ({
@@ -2795,6 +3023,8 @@ export default function App() {
           onRedo={performGlobalRedo}
           canUndo={historyCounts.past > 0}
           canRedo={historyCounts.future > 0}
+          undoLabel={historyCounts.undoLabel}
+          redoLabel={historyCounts.redoLabel}
           onToast={(msg, tone) => showToast(msg, tone ?? "ok")}
         />
         <WorkshopPackModal
@@ -3892,7 +4122,7 @@ export default function App() {
                 type="button"
                 disabled={historyCounts.past === 0}
                 onClick={performGlobalUndo}
-                title="Undo last project change (Ctrl+Z)"
+                title={historyCounts.undoLabel ? `Undo: ${historyCounts.undoLabel} (Ctrl+Z)` : "Undo last project change (Ctrl+Z)"}
                 aria-label="Undo last project change"
                 className="cad-toolbtn !px-1.5 disabled:opacity-35 disabled:pointer-events-none"
               >
@@ -3902,7 +4132,7 @@ export default function App() {
                 type="button"
                 disabled={historyCounts.future === 0}
                 onClick={performGlobalRedo}
-                title="Redo project change (Ctrl+Y / Ctrl+Shift+Z)"
+                title={historyCounts.redoLabel ? `Redo: ${historyCounts.redoLabel} (Ctrl+Y / Ctrl+Shift+Z)` : "Redo project change (Ctrl+Y / Ctrl+Shift+Z)"}
                 aria-label="Redo project change"
                 className="cad-toolbtn !px-1.5 disabled:opacity-35 disabled:pointer-events-none"
               >
@@ -4270,6 +4500,7 @@ export default function App() {
               </div>
             ) : (
               <EditTab
+              undoRedo={undoRedoControls}
                 cabinets={cabinets}
                 settings={settings}
                 selectedId={selectedId}
@@ -4323,6 +4554,7 @@ export default function App() {
 
           {stage === "design" && designView === "assembly" && (
             <AssemblyStudioTab
+              undoRedo={undoRedoControls}
               cabinets={cabinets}
               settings={settings}
               project={project}
@@ -4343,6 +4575,7 @@ export default function App() {
 
           {stage === "design" && designView === "drawingImport" && (
             <DrawingImportTab
+              undoRedo={undoRedoControls}
               cabinets={cabinets}
               setCabinets={setCabinets}
               project={project}
@@ -4362,6 +4595,7 @@ export default function App() {
 
           {stage === "design" && designView === "miter" && (
             <MiterDesignerTab
+              undoRedo={undoRedoControls}
               project={project}
               setProject={setProjectState}
               settings={settings}
@@ -4372,6 +4606,7 @@ export default function App() {
 
           {stage === "design" && designView === "project" && (
             <ProjectTab
+              undoRedo={undoRedoControls}
               cabinets={cabinets}
               settings={settings}
               setCabinets={setCabinets}
@@ -4397,6 +4632,7 @@ export default function App() {
 
           {stage === "design" && designView === "settings" && (
             <SettingsTab
+              undoRedo={undoRedoControls}
               settings={settings}
               setSettings={setSettingsFromUi}
               onSaveSettings={saveActiveUserNow}
@@ -4509,6 +4745,7 @@ export default function App() {
 
           {stage === "layout" && layoutView === "room3d" && (
             <RoomPlannerTab
+              undoRedo={undoRedoControls}
               cabinets={cabinets}
               settings={settings}
               setSettings={setSettingsFromUi}
@@ -4570,6 +4807,7 @@ export default function App() {
 
           {stage === "nest" && nestView === "nest" && (
             <NestingTab
+              undoRedo={undoRedoControls}
               cabinets={cabinets}
               settings={settings}
               grain={grain}
@@ -4598,6 +4836,7 @@ export default function App() {
 
           {stage === "nest" && nestView === "clamps" && (
             <ClampHolesTab
+              undoRedo={undoRedoControls}
               settings={settings}
               setSettings={setSettingsFromUi}
               project={project}
@@ -4663,6 +4902,7 @@ export default function App() {
 
           {stage === "cam" && camView === "cnc" && (
             <CncTab
+              undoRedo={undoRedoControls}
               cabinets={cabinets}
               settings={settings}
               grain={grain}
@@ -4791,14 +5031,12 @@ export default function App() {
         panels={panels}
         settings={settings}
         onRestore={(snap) => {
-          if (historyBurstTimerRef.current !== null) {
-            window.clearTimeout(historyBurstTimerRef.current);
-            historyBurstTimerRef.current = null;
-          }
-          const currentSnap = cloneSnap({ cabinets: stateRef.current.cabinets, project: stateRef.current.project });
-          globalPastRef.current = [...globalPastRef.current.slice(-34), currentSnap];
-          globalFutureRef.current = [];
-          skipHistoryRef.current = true;
+          // Restoring a revision is itself one undoable action.
+          historyStacksRef.current = recordHistory(
+            historyStacksRef.current,
+            cloneSnapshot(currentGlobalSnap()),
+            "Restore revision",
+          );
           const curUser = activeUserRef.current;
           const restoredSettings = snap.settings
             ? applyUserLinkedMethod(migrateSettings(snap.settings), curUser, false).settings
@@ -4812,12 +5050,14 @@ export default function App() {
             ...snap.project,
             panels: Array.isArray(snap.panels) ? snap.panels.map(migratePanel) : (snap.project?.panels ?? []),
           });
-          settledHistoryRef.current = cloneSnap({ cabinets: nextCabs, project: nextProj });
-          setCabinetsState(nextCabs);
-          setProjectState(nextProj);
-          if (snap.settings) setSettingsState(restoredSettings);
-          setSelectedId((cur) => (cur && nextCabs.some((c) => c.id === cur) ? cur : (nextCabs[0]?.id ?? null)));
-          setHistoryCounts({ past: globalPastRef.current.length, future: 0 });
+          restoreGlobalSnap({
+            ...currentGlobalSnap(),
+            settings: restoredSettings,
+            cabinets: nextCabs,
+            project: nextProj,
+            selectedId: nextCabs[0]?.id ?? null,
+          });
+          syncHistoryCounts();
         }}
       />
       <SyncConflictBanner

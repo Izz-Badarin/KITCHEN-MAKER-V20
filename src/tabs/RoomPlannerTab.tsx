@@ -58,6 +58,7 @@ import {
   snapCabinetInRoom,
 } from "../lib/roomPlanner";
 import { emitToast } from "../lib/toast";
+import type { UndoRedoControls } from "../lib/projectHistory";
 import {
   autoFillMultiWallKitchen,
   autoFillWallCabinets,
@@ -114,6 +115,7 @@ export function RoomPlannerTab({
   onSetAllGroupsVisible,
   viewGroupFilter = "all",
   onChangeViewGroupFilter,
+  undoRedo,
 }: {
   cabinets: Cabinet[];
   settings: Settings;
@@ -131,6 +133,8 @@ export function RoomPlannerTab({
   onSetAllGroupsVisible?: (visible: boolean) => void;
   viewGroupFilter?: ViewGroupFilter;
   onChangeViewGroupFilter?: (next: ViewGroupFilter) => void;
+  /** Central project history (App) instead of the local room stack. */
+  undoRedo?: UndoRedoControls;
 }) {
   const viewer = useRef<CabinetViewer | null>(null);
   const room = useMemo(() => migrateRoomConfig(project.room), [project.room]);
@@ -260,10 +264,11 @@ export function RoomPlannerTab({
   );
 
   const pushHistory = useCallback((label = "Edit room") => {
+    if (undoRedo) return; // central history records the project change
     const snap = cloneSnapshotData(roomRef.current, cabinetsRef.current);
     setUndoStack((prev) => [...prev.slice(-29), { ...snap, label }]);
     setRedoStack([]);
-  }, []);
+  }, [undoRedo]);
 
   const commitRoom = useCallback(
     (nextRoom: RoomConfig, historyLabel?: string) => {
@@ -290,6 +295,10 @@ export function RoomPlannerTab({
   );
 
   const handleUndo = useCallback(() => {
+    if (undoRedo) {
+      undoRedo.onUndo();
+      return;
+    }
     if (undoStack.length === 0) return;
     const entry = undoStack[undoStack.length - 1]!;
     const currentSnap = cloneSnapshotData(roomRef.current, cabinetsRef.current);
@@ -298,9 +307,13 @@ export function RoomPlannerTab({
     setProject((prev) => ({ ...prev, room: migrateRoomConfig(entry.room) }));
     setCabinets(() => entry.cabinets);
     setStatusBanner(`Undid: ${entry.label}`);
-  }, [setCabinets, setProject, undoStack]);
+  }, [setCabinets, setProject, undoStack, undoRedo]);
 
   const handleRedo = useCallback(() => {
+    if (undoRedo) {
+      undoRedo.onRedo();
+      return;
+    }
     if (redoStack.length === 0) return;
     const entry = redoStack[redoStack.length - 1]!;
     const currentSnap = cloneSnapshotData(roomRef.current, cabinetsRef.current);
@@ -309,7 +322,7 @@ export function RoomPlannerTab({
     setProject((prev) => ({ ...prev, room: migrateRoomConfig(entry.room) }));
     setCabinets(() => entry.cabinets);
     setStatusBanner(`Redid: ${entry.label}`);
-  }, [redoStack, setCabinets, setProject]);
+  }, [redoStack, setCabinets, setProject, undoRedo]);
 
   const handleDeleteCabinetDirect = useCallback(
     (id: string) => {
@@ -427,15 +440,19 @@ export function RoomPlannerTab({
       const isEditingText = tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable;
       if (isEditingText) return;
 
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
+      if (!undoRedo && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        if (e.shiftKey ? redoStack.length > 0 : undoStack.length > 0) {
+          e.preventDefault();
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+        }
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
-        e.preventDefault();
-        handleRedo();
+      if (!undoRedo && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
+        if (redoStack.length > 0) {
+          e.preventDefault();
+          handleRedo();
+        }
         return;
       }
       if (e.key === "Escape") {
@@ -487,7 +504,7 @@ export function RoomPlannerTab({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [commitRoom, confirmAutoArrange, handleDeleteCabinetDirect, handleRedo, handleSelect, handleUndo, lightboxPng, quickRoomOpen, selection, snapPopoverOpen, tool]);
+  }, [commitRoom, confirmAutoArrange, handleDeleteCabinetDirect, handleRedo, handleSelect, handleUndo, lightboxPng, quickRoomOpen, redoStack.length, selection, snapPopoverOpen, tool, undoRedo, undoStack.length]);
 
   const projectGroups = useMemo(() => getCabinetGroups(project), [project]);
   const visibleCabinets = useMemo(
@@ -935,18 +952,26 @@ export function RoomPlannerTab({
         <button
           type="button"
           className="cad-toolbtn"
-          disabled={undoStack.length === 0}
+          disabled={undoRedo ? !undoRedo.canUndo : undoStack.length === 0}
           onClick={handleUndo}
-          title={undoStack.length ? `Undo ${undoStack[undoStack.length - 1]!.label} (Ctrl+Z)` : "Nothing to undo"}
+          title={
+            undoRedo
+              ? undoRedo.canUndo
+                ? `Undo${undoRedo.undoLabel ? `: ${undoRedo.undoLabel}` : ""} (Ctrl+Z)`
+                : "Nothing to undo"
+              : undoStack.length
+                ? `Undo ${undoStack[undoStack.length - 1]!.label} (Ctrl+Z)`
+                : "Nothing to undo"
+          }
         >
           <Undo2 size={12} /> Undo
         </button>
         <button
           type="button"
           className="cad-toolbtn"
-          disabled={redoStack.length === 0}
+          disabled={undoRedo ? !undoRedo.canRedo : redoStack.length === 0}
           onClick={handleRedo}
-          title="Redo (Ctrl+Y)"
+          title={undoRedo?.canRedo && undoRedo.redoLabel ? `Redo: ${undoRedo.redoLabel} (Ctrl+Y)` : "Redo (Ctrl+Y)"}
         >
           <Redo2 size={12} />
         </button>
@@ -1066,6 +1091,9 @@ export function RoomPlannerTab({
             </button>
             <button type="button" className="cad-toolbtn" onClick={() => viewer.current?.setView("top")}>
               Top
+            </button>
+            <button type="button" className="cad-toolbtn" onClick={() => viewer.current?.setView("bottom")}>
+              Bottom
             </button>
             <button type="button" className="cad-toolbtn" onClick={() => viewer.current?.setView("front")}>
               Front

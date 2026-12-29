@@ -72,6 +72,8 @@ import { collectRunCabinetIds, resetRunShelfAlignment } from "../lib/shelfAlignm
 import { getCabinetTypeInfo } from "../lib/workshopTypes";
 import { emitToast } from "../lib/toast";
 import { Btn, Empty, Field, Num } from "../components/ui";
+import type { UndoRedoControls } from "../lib/projectHistory";
+import { UndoRedoButtons } from "../components/UndoRedoButtons";
 import { useContextMenu, type ContextMenuItem } from "../components/ContextMenu";
 import { ThreeCanvas } from "../components/ThreeCanvas";
 import type { CabinetViewer } from "../three/scene";
@@ -198,6 +200,8 @@ interface AssemblyStudioTabProps {
   onEditCabinet: (id: string) => void;
   selectedCabinetId?: string | null;
   onSelectCabinet?: (id: string) => void;
+  /** Central project history (App): move/create/delete assembly undo. */
+  undoRedo?: UndoRedoControls;
 }
 
 export function AssemblyStudioTab({
@@ -209,6 +213,7 @@ export function AssemblyStudioTab({
   onEditCabinet,
   selectedCabinetId = null,
   onSelectCabinet,
+  undoRedo,
 }: AssemblyStudioTabProps) {
   const { openContextMenu } = useContextMenu();
   const viewerRef = useRef<CabinetViewer | null>(null);
@@ -1113,6 +1118,7 @@ export function AssemblyStudioTab({
                 <FolderInput size={12} /> Group <ChevronDown size={11} />
               </Btn>
             )}
+            {undoRedo && <UndoRedoButtons controls={undoRedo} />}
             <Btn size="sm" variant="primary" onClick={() => handleCreateRun()}>
               <Plus size={12} /> New
             </Btn>
@@ -1466,6 +1472,9 @@ export function AssemblyStudioTab({
                     <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.setView("top")}>
                       Top
                     </Btn>
+                    <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.setView("bottom")} title="Look up at the underside / kick / bottom panels">
+                      Bottom
+                    </Btn>
                     {drawingRoom.runs.map((r) => (
                       <Btn
                         key={r.runId}
@@ -1582,6 +1591,9 @@ export function AssemblyStudioTab({
                     </Btn>
                     <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.setView("top")}>
                       Top
+                    </Btn>
+                    <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.setView("bottom")} title="Look up at the underside / kick / bottom panels">
+                      Bottom
                     </Btn>
                     <Btn size="sm" variant="ghost" onClick={() => viewerRef.current?.setView("front")}>
                       Front

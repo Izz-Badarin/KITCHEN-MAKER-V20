@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { UndoRedoControls } from "../lib/projectHistory";
 import type { Dispatch, SetStateAction } from "react";
 import {
   AlertTriangle,
@@ -155,6 +156,7 @@ export function ClampHolesTab({
   savedNestingScope,
   onGoToNesting,
   onGoToCnc,
+  undoRedo,
 }: {
   settings: Settings;
   setSettings?: (s: Settings) => void;
@@ -164,6 +166,8 @@ export function ClampHolesTab({
   savedNestingScope: string;
   onGoToNesting: () => void;
   onGoToCnc: () => void;
+  /** Central project history (App); placements/settings are in its snapshot. */
+  undoRedo?: UndoRedoControls;
 }) {
   const theme = useUiTheme();
   const isDark = theme === "dark";
@@ -501,30 +505,40 @@ export function ClampHolesTab({
   const commitPlacementsWithUndo = useCallback(
     (updater: (prev: ManualSheetPlacementMap) => ManualSheetPlacementMap) => {
       if (!setManualSheetPlacements) return;
-      setUndoStack((s) => [...s.slice(-19), { ...manualSheetPlacements }]);
-      setRedoStack([]);
+      if (!undoRedo) {
+        setUndoStack((s) => [...s.slice(-19), { ...manualSheetPlacements }]);
+        setRedoStack([]);
+      }
       setManualSheetPlacements(updater);
     },
-    [setManualSheetPlacements, manualSheetPlacements],
+    [setManualSheetPlacements, manualSheetPlacements, undoRedo],
   );
 
   const handleUndo = useCallback(() => {
+    if (undoRedo) {
+      undoRedo.onUndo();
+      return;
+    }
     if (!setManualSheetPlacements || undoStack.length === 0) return;
     const prevSnap = undoStack[undoStack.length - 1];
     setUndoStack((s) => s.slice(0, -1));
     setRedoStack((r) => [...r.slice(-19), { ...manualSheetPlacements }]);
     setManualSheetPlacements(() => prevSnap);
     showNotice("Undid last manual sheet edit.", "ok");
-  }, [setManualSheetPlacements, undoStack, manualSheetPlacements, showNotice]);
+  }, [setManualSheetPlacements, undoStack, manualSheetPlacements, showNotice, undoRedo]);
 
   const handleRedo = useCallback(() => {
+    if (undoRedo) {
+      undoRedo.onRedo();
+      return;
+    }
     if (!setManualSheetPlacements || redoStack.length === 0) return;
     const nextSnap = redoStack[redoStack.length - 1];
     setRedoStack((r) => r.slice(0, -1));
     setUndoStack((s) => [...s.slice(-19), { ...manualSheetPlacements }]);
     setManualSheetPlacements(() => nextSnap);
     showNotice("Redid manual sheet edit.", "ok");
-  }, [setManualSheetPlacements, redoStack, manualSheetPlacements, showNotice]);
+  }, [setManualSheetPlacements, redoStack, manualSheetPlacements, showNotice, undoRedo]);
 
   const commitManualHoles = useCallback(
     (clampKey: string, nextList: Array<{ x: number; y: number; side?: "bottom" | "left" }> | null) => {
@@ -1194,7 +1208,7 @@ export function ClampHolesTab({
         else if (activeSelectionKeys.size > 0) clearPartSelection();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+      if (!undoRedo && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         if (e.shiftKey) {
           if (redoStack.length > 0) {
             e.preventDefault();
@@ -1206,7 +1220,7 @@ export function ClampHolesTab({
         }
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
+      if (!undoRedo && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
         if (redoStack.length > 0) {
           e.preventDefault();
           handleRedo();
@@ -1846,9 +1860,9 @@ export function ClampHolesTab({
               <Btn
                 size="sm"
                 variant="ghost"
-                disabled={undoStack.length === 0 || !canEditParts}
+                disabled={(undoRedo ? !undoRedo.canUndo : undoStack.length === 0) || !canEditParts}
                 onClick={handleUndo}
-                title="Undo last manual edit (Ctrl+Z)"
+                title={undoRedo?.canUndo && undoRedo.undoLabel ? `Undo: ${undoRedo.undoLabel} (Ctrl+Z)` : "Undo last manual edit (Ctrl+Z)"}
                 className="whitespace-nowrap"
               >
                 <Undo2 size={12} />
@@ -1856,9 +1870,9 @@ export function ClampHolesTab({
               <Btn
                 size="sm"
                 variant="ghost"
-                disabled={redoStack.length === 0 || !canEditParts}
+                disabled={(undoRedo ? !undoRedo.canRedo : redoStack.length === 0) || !canEditParts}
                 onClick={handleRedo}
-                title="Redo manual edit (Ctrl+Y / Ctrl+Shift+Z)"
+                title={undoRedo?.canRedo && undoRedo.redoLabel ? `Redo: ${undoRedo.redoLabel} (Ctrl+Y)` : "Redo manual edit (Ctrl+Y / Ctrl+Shift+Z)"}
                 className="whitespace-nowrap"
               >
                 <Redo2 size={12} />
