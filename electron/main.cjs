@@ -9,7 +9,7 @@ const { spawn } = require("child_process");
 const isDev = !!process.env.ELECTRON_DEV_URL;
 const APP_TITLE = "CNC Cabinet Designer Pro";
 const BG_COLOR = "#f1f5f9";
-const GITHUB_REPO_SLUG = "Izz-Badarin/KITCHEN-MAKER-V15";
+const GITHUB_REPO_SLUG = "Izz-Badarin/KITCHEN-MAKER-V20";
 const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO_SLUG}`;
 const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 

@@ -1,6 +1,6 @@
 # Upgrade Audit — What Needs Upgrading
 
-This checklist tracks real, verified items from inspecting the **CNC Cabinet Designer Pro** (`Izz-Badarin/KITCHEN-MAKER-V15`) repository. It mirrors the in-app **Settings → Updates & Audit** panel and is appended to every GitHub Release.
+This checklist tracks real, verified items from inspecting the **CNC Cabinet Designer Pro** (`Izz-Badarin/KITCHEN-MAKER-V20`) repository. It mirrors the in-app **Settings → Updates & Audit** panel and is appended to every GitHub Release.
 
 ## Blockers (Fix First)
 

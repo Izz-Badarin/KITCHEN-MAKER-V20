@@ -8,7 +8,7 @@ export const OFFLINE_CACHE_VERSION = "v28";
 export const OFFLINE_CACHE_NAME = `cnc-cabinet-designer-${OFFLINE_CACHE_VERSION}`;
 
 export const GITHUB_REPO_OWNER = "Izz-Badarin";
-export const GITHUB_REPO_NAME = "KITCHEN-MAKER-V15";
+export const GITHUB_REPO_NAME = "KITCHEN-MAKER-V20";
 export const GITHUB_REPO_SLUG = `${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}`;
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO_SLUG}`;
 export const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;

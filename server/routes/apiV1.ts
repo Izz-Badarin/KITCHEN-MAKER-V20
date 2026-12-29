@@ -245,7 +245,7 @@ export function createApiV1Router(): Router {
   });
 
   // Fast cached GitHub update check proxy (ETag + 45s TTL + in-flight dedup + tight timeouts)
-  const GITHUB_REPO_SLUG = "Izz-Badarin/KITCHEN-MAKER-V15";
+  const GITHUB_REPO_SLUG = "Izz-Badarin/KITCHEN-MAKER-V20";
   const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO_SLUG}`;
   const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
   const UPDATE_CACHE_TTL_MS = 45_000;
