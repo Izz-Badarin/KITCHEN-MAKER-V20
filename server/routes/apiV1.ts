@@ -369,8 +369,8 @@ export function createApiV1Router(): Router {
       inFlightUpdateCheck = (async () => {
         const apiBase = `https://api.github.com/repos/${GITHUB_REPO_SLUG}`;
         const [releasesRes, commitsRes] = await Promise.all([
-          fetchGithubJson(`${apiBase}/releases?per_page=5`, releasesEtag, 5500),
-          fetchGithubJson(`${apiBase}/commits?sha=main&per_page=5`, commitsEtag, 3500),
+          fetchGithubJson(`${apiBase}/releases?per_page=5`, force ? "" : releasesEtag, 5500),
+          fetchGithubJson(`${apiBase}/commits?sha=main&per_page=5`, force ? "" : commitsEtag, 3500),
         ]);
 
         if (!releasesRes.ok && releasesRes.status !== 404) {
