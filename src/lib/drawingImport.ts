@@ -467,6 +467,58 @@ export function reconcileDrawingCabinets(
   return result;
 }
 
+/**
+ * Re-importing a Damo result for a page REPLACES that page's cabinets
+ * instead of appending duplicates. reconcileDrawingCabinets deliberately
+ * does not merge same page/view (two distinct cabinets can share a callout
+ * style), so importing the same result twice doubled 40 cabinets to 80.
+ * Here every existing item sourced from `pageId` is removed and the
+ * incoming set takes its place; other pages' items are untouched. The
+ * link to an already-generated cabinet (and its generated/verified
+ * status) survives by matching normalized drawingId, so regeneration
+ * replaces the same parametric cabinets instead of duplicating them, and
+ * corrected values in the new result (e.g. kick 100 after a bad 1000)
+ * win because the incoming item is kept as-is.
+ */
+export function replacePageDrawingCabinets(
+  existing: DrawingExtractedCabinet[],
+  pageId: string,
+  incoming: DrawingExtractedCabinet[],
+): DrawingExtractedCabinet[] {
+  const kept: DrawingExtractedCabinet[] = [];
+  const removedByDrawingId = new Map<string, DrawingExtractedCabinet>();
+  for (const item of existing) {
+    if (!item.sourceRefs.some((ref) => ref.pageId === pageId)) {
+      kept.push(item);
+      continue;
+    }
+    const key = normalizeDrawingId(item.drawingId);
+    if (!key) continue;
+    const previous = removedByDrawingId.get(key);
+    // If duplicates already exist (the old doubling bug), prefer the copy
+    // that is linked to a generated cabinet.
+    if (!previous || (!previous.generatedCabinetId && item.generatedCabinetId)) {
+      removedByDrawingId.set(key, item);
+    }
+  }
+
+  const replaced = incoming.map((item) => {
+    const key = normalizeDrawingId(item.drawingId);
+    const previous = key ? removedByDrawingId.get(key) : undefined;
+    if (!previous?.generatedCabinetId) return item;
+    return {
+      ...item,
+      generatedCabinetId: previous.generatedCabinetId,
+      status:
+        previous.status === "generated" || previous.status === "verified"
+          ? previous.status
+          : item.status,
+    };
+  });
+
+  return [...kept, ...replaced];
+}
+
 export function deriveInitialCabinetStatus(item: DrawingExtractedCabinet): DrawingCabinetStatus {
   const missingDim = item.widthMm == null || item.heightMm == null || item.depthMm == null;
   const hasConflict =

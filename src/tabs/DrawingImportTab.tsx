@@ -53,6 +53,7 @@ import {
   makeDrawingImageKey,
   normalizeAiAnalysisResult,
   reconcileDrawingCabinets,
+  replacePageDrawingCabinets,
   saveDrawingPageImage,
   translateDrawingTextToEnglish,
   validateDimensionChains,
@@ -662,7 +663,9 @@ export function DrawingImportTab({
             rawCabinets: resultPage.cabinets ?? [],
             rawChains: resultPage.dimensionChains ?? [],
           });
-          runningCabinets = reconcileDrawingCabinets(runningCabinets, normalized.cabinets);
+          // Re-importing a Damo result replaces this page's cabinets
+          // (reconcile would append duplicates: 40 -> 80).
+          runningCabinets = replacePageDrawingCabinets(runningCabinets, pg.id, normalized.cabinets);
           const otherChains = runningChains.filter((ch) => ch.pageId !== pg.id);
           runningChains = validateDimensionChains([...otherChains, ...normalized.chains], runningCabinets);
           runningPages = runningPages.map((pp) =>

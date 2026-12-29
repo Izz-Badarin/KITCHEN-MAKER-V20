@@ -10,6 +10,7 @@ import {
   inferCabinetTypeFromText,
   normalizeAiAnalysisResult,
   reconcileDrawingCabinets,
+  replacePageDrawingCabinets,
   sanitizeDrawingImportState,
   translateDrawingTextToEnglish,
   validateDimensionChains,
@@ -667,5 +668,69 @@ const { cabinet: k03Cab } = generateCabinetFromDrawingItem(k03, "imp-mm-fields",
 assert.equal(k03Cab.hasToeKick, false);
 assert.equal(k03Cab.kickHeight, 0);
 assert.equal(k03Cab.rows.reduce((sum, row) => sum + row.h, 0), 2480);
+
+// 15. Regression: re-importing a Damo result for the same page replaces
+// that page's cabinets instead of doubling them (live bug: 40 -> 80).
+const makeMapPage = () =>
+  normalizeAiAnalysisResult({
+    pageId: "pg-map",
+    pageIndex: 0,
+    viewKind: "elevation",
+    defaultWallLabel: "A1 Tall Wall",
+    detectedUnit: "cm",
+    rawCabinets: Array.from({ length: 40 }, (_, i) => ({
+      drawingId: `C${String(i + 1).padStart(2, "0")}`,
+      name: `Cabinet ${i + 1}`,
+      cabinetType: "base",
+      width: 60, height: 87, depth: 60, unit: "cm",
+      wallLabel: "A1 Tall Wall", orderIndex: i,
+      xPositionMm: i * 600, elevationMm: 0, stackLevel: 0,
+      isUpper: false, hasToeKick: true, toeKickHeightMm: 100,
+      drawerCount: 0, shelfCount: 1, dividerCount: 0, doorKind: "single",
+      confidence: 0.95, box: { x: 0.05, y: 0.6, w: 0.02, h: 0.3 },
+    })),
+    rawChains: [],
+  }).cabinets;
+const otherPageItems = normalizeAiAnalysisResult({
+  pageId: "pg-other",
+  pageIndex: 1,
+  viewKind: "elevation",
+  defaultWallLabel: "B1 Glass Cabinet",
+  detectedUnit: "cm",
+  rawCabinets: [
+    {
+      drawingId: "G01", name: "Glass Cabinet", cabinetType: "tall",
+      width: 60, height: 325, depth: 40, unit: "cm",
+      wallLabel: "B1 Glass Cabinet", orderIndex: 0,
+      isUpper: false, hasToeKick: true, toeKickHeightMm: 100,
+      drawerCount: 0, shelfCount: 4, dividerCount: 0, doorKind: "glass",
+      confidence: 0.95, box: { x: 0.1, y: 0.1, w: 0.1, h: 0.8 },
+    },
+  ],
+  rawChains: [],
+}).cabinets;
+
+// First import: 40 map cabinets + 1 other-page cabinet.
+let mapState = replacePageDrawingCabinets(otherPageItems, "pg-map", makeMapPage());
+assert.equal(mapState.length, 41);
+// Simulate generation + the old stored bad kick on the first cabinet.
+mapState = mapState.map((item) =>
+  item.drawingId === "C01"
+    ? { ...item, generatedCabinetId: "cab-c01", status: "generated" as const, toeKickHeightMm: 1000 }
+    : item,
+);
+// Second import of the same result: count must NOT grow to 81.
+mapState = replacePageDrawingCabinets(mapState, "pg-map", makeMapPage());
+assert.equal(mapState.length, 41);
+assert.equal(mapState.filter((c) => c.sourceRefs.some((r) => r.pageId === "pg-map")).length, 40);
+const reimportedC01 = mapState.find((c) => c.drawingId === "C01")!;
+assert.equal(reimportedC01.generatedCabinetId, "cab-c01"); // link preserved by drawingId
+assert.equal(reimportedC01.status, "generated"); // generated status preserved
+assert.equal(reimportedC01.toeKickHeightMm, 100); // corrected kick wins over stored 1000
+// Other page's item is kept untouched (same object).
+assert.equal(mapState.find((c) => c.drawingId === "G01"), otherPageItems[0]);
+// Third import still stable.
+mapState = replacePageDrawingCabinets(mapState, "pg-map", makeMapPage());
+assert.equal(mapState.length, 41);
 
 console.log("PASS: drawingImport.test.ts — all AI Drawing Import checks passed.");
