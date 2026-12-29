@@ -376,8 +376,15 @@ export function migrateManufacturingMethods(raw?: Partial<ManufacturingMethod>[]
             ? { ...matchingBuiltin.workshopSettings }
             : undefined;
         if (!rawWs) return {};
+        const customKeys = new Set(Array.isArray(rawWs.customizedSettingsKeys) ? rawWs.customizedSettingsKeys : []);
         if (item.id === QARNAWI_METHOD_ID) {
+          const hasShelfCustom =
+            customKeys.has("shelfHoleCenter") ||
+            customKeys.has("shelfHolesPerSide") ||
+            customKeys.has("shelfFrontSetback") ||
+            customKeys.has("shelfGapMin");
           const isLegacyWorkshopWs =
+            !hasShelfCustom &&
             rawWs.shelfHoleCenter === 39 &&
             rawWs.shelfHolesPerSide === 3 &&
             rawWs.shelfFrontSetback === 5 &&
@@ -390,23 +397,31 @@ export function migrateManufacturingMethods(raw?: Partial<ManufacturingMethod>[]
                   ...rawWs,
                   holeDiameter: rawWs.holeDiameter ?? 4.9,
                   slideHoleDiameter: rawWs.slideHoleDiameter ?? 4.9,
-                  railHoleDiameter: rawWs.railHoleDiameter == null || Math.abs(rawWs.railHoleDiameter - 4.02) < 0.005 ? 4 : rawWs.railHoleDiameter,
+                  railHoleDiameter:
+                    !customKeys.has("railHoleDiameter") && (rawWs.railHoleDiameter == null || Math.abs(rawWs.railHoleDiameter - 4.02) < 0.005)
+                      ? 4
+                      : (rawWs.railHoleDiameter ?? 4),
                   railHoleTopOffset1: rawWs.railHoleTopOffset1 ?? 70,
                   railHoleTopOffset2: rawWs.railHoleTopOffset2 ?? 102,
                   railHoleDepth: rawWs.railHoleDepth ?? 1,
                   kickHeight: rawWs.kickHeight ?? 115,
-                  slotWidth: rawWs.slotWidth == null || rawWs.slotWidth === 18.5 ? 18 : rawWs.slotWidth,
+                  slotWidth:
+                    !customKeys.has("slotWidth") && (rawWs.slotWidth == null || rawWs.slotWidth === 18.5)
+                      ? 18
+                      : (rawWs.slotWidth ?? 18),
                   slotFromFront: rawWs.slotFromFront ?? 80,
-                  kickInNesting: true,
+                  kickInNesting: customKeys.has("kickInNesting") ? rawWs.kickInNesting : true,
                 },
           };
         }
         if (item.id === IZZAT_METHOD_ID || item.id === WORKSHOP_METHOD_ID) {
           const isIzzat = item.id === IZZAT_METHOD_ID;
+          const isKitchenCustom = Boolean(rawWs.kitchenSlideHolePatternCustom || customKeys.has("kitchenSlideHolePattern"));
           const nextKitchenPattern = isIzzat
             ? !Array.isArray(rawWs.kitchenSlideHolePattern) ||
               rawWs.kitchenSlideHolePattern.length === 0 ||
-              sameSlidePattern(rawWs.kitchenSlideHolePattern, DEFAULT_KITCHEN_SLIDE_PATTERN)
+              (!isKitchenCustom &&
+                sameSlidePattern(rawWs.kitchenSlideHolePattern, DEFAULT_KITCHEN_SLIDE_PATTERN))
               ? [...IZZAT_KITCHEN_SLIDE_PATTERN]
               : rawWs.kitchenSlideHolePattern.map(Number)
             : rawWs.kitchenSlideHolePattern;
@@ -417,14 +432,20 @@ export function migrateManufacturingMethods(raw?: Partial<ManufacturingMethod>[]
               holeDiameter: rawWs.holeDiameter ?? 4.9,
               slideHoleDiameter: rawWs.slideHoleDiameter ?? 4.9,
               ...(nextKitchenPattern ? { kitchenSlideHolePattern: nextKitchenPattern } : {}),
-              railHoleDiameter: rawWs.railHoleDiameter == null || Math.abs(rawWs.railHoleDiameter - 4.02) < 0.005 ? 4 : rawWs.railHoleDiameter,
+              railHoleDiameter:
+                !customKeys.has("railHoleDiameter") && (rawWs.railHoleDiameter == null || Math.abs(rawWs.railHoleDiameter - 4.02) < 0.005)
+                  ? 4
+                  : (rawWs.railHoleDiameter ?? 4),
               railHoleTopOffset1: rawWs.railHoleTopOffset1 ?? 70,
               railHoleTopOffset2: rawWs.railHoleTopOffset2 ?? 102,
               railHoleDepth: rawWs.railHoleDepth ?? 1,
               kickHeight: rawWs.kickHeight ?? 115,
-              slotWidth: rawWs.slotWidth == null || rawWs.slotWidth === 18.5 ? 18 : rawWs.slotWidth,
+              slotWidth:
+                !customKeys.has("slotWidth") && (rawWs.slotWidth == null || rawWs.slotWidth === 18.5)
+                  ? 18
+                  : (rawWs.slotWidth ?? 18),
               slotFromFront: rawWs.slotFromFront ?? 80,
-              kickInNesting: true,
+              kickInNesting: customKeys.has("kickInNesting") ? rawWs.kickInNesting : true,
             },
           };
         }
@@ -644,6 +665,15 @@ export function applyMethodWorkshopSettings(S: Settings, method: ManufacturingMe
     dividerDeduct: ws.dividerDeduct ?? S.dividerDeduct,
     holeDiameter: ws.holeDiameter ?? S.holeDiameter,
     slideHoleDiameter: ws.slideHoleDiameter ?? S.slideHoleDiameter,
+    shelfPinDepth: ws.shelfPinDepth ?? S.shelfPinDepth,
+    slideHoleDepth: ws.slideHoleDepth ?? S.slideHoleDepth,
+    drawerCornerHoleDepth: ws.drawerCornerHoleDepth ?? S.drawerCornerHoleDepth,
+    drawerHoleYStart: ws.drawerHoleYStart ?? S.drawerHoleYStart,
+    drawerHoleYStep: ws.drawerHoleYStep ?? S.drawerHoleYStep,
+    kitchenHoleYStart: ws.kitchenHoleYStart ?? S.kitchenHoleYStart,
+    kitchenHoleLastOffset: ws.kitchenHoleLastOffset ?? S.kitchenHoleLastOffset,
+    drawerBoxBackDeduct: ws.drawerBoxBackDeduct ?? S.drawerBoxBackDeduct,
+    drawerBoxDepthFix: ws.drawerBoxDepthFix ?? S.drawerBoxDepthFix,
     ...(Array.isArray(ws.kitchenSlideHolePattern) && ws.kitchenSlideHolePattern.length > 0
       ? {
           slideHolePatterns: {
@@ -652,10 +682,21 @@ export function applyMethodWorkshopSettings(S: Settings, method: ManufacturingMe
           },
         }
       : {}),
+    kitchenSlideHolePatternCustom: ws.kitchenSlideHolePatternCustom,
+    customizedSettingsKeys: ws.customizedSettingsKeys?.length ? [...ws.customizedSettingsKeys] : undefined,
     railHoleDiameter: ws.railHoleDiameter ?? S.railHoleDiameter ?? 4,
     railHoleTopOffset1: ws.railHoleTopOffset1 ?? S.railHoleTopOffset1 ?? 70,
     railHoleTopOffset2: ws.railHoleTopOffset2 ?? S.railHoleTopOffset2 ?? 102,
     railHoleDepth: ws.railHoleDepth ?? S.railHoleDepth ?? 1,
+    linearSlotOverhangMm: ws.linearSlotOverhangMm ?? S.linearSlotOverhangMm,
+    drawerGrooveOverhangMm: ws.drawerGrooveOverhangMm ?? S.drawerGrooveOverhangMm,
+    drawerSideLengthMode: ws.drawerSideLengthMode ?? S.drawerSideLengthMode,
+    drawerSideExtraLengthMm: ws.drawerSideExtraLengthMm ?? S.drawerSideExtraLengthMm,
+    edgeBandDeductionEnabled: ws.edgeBandDeductionEnabled ?? S.edgeBandDeductionEnabled,
+    edgeBandThicknessMm: ws.edgeBandThicknessMm ?? S.edgeBandThicknessMm,
+    ...(typeof ws.grooveDepth === "number" && Number.isFinite(ws.grooveDepth) && S.cncSimulation
+      ? { cncSimulation: { ...S.cncSimulation, grooveDepth: ws.grooveDepth } }
+      : {}),
     kickHeight: ws.kickHeight ?? S.kickHeight,
     shelfGapMin: ws.shelfGapMin ?? S.shelfGapMin,
     shelfGapMax: ws.shelfGapMax ?? S.shelfGapMax,
@@ -706,14 +747,17 @@ export function resolveCabinetShelfSettings(
     (effectiveCabMethodId ? list.find((m) => m.id === effectiveCabMethodId) : undefined) ??
     list.find((m) => m.id === S.activeMethodId);
   if (!method) return S;
+  // Always let live Settings govern the active method (even for Qarnawi) since
+  // Settings edits sync straight into the active method's workshopSettings snapshot.
+  // Only override from a method snapshot when a cabinet explicitly specifies a DIFFERENT method.
   const isExplicitCabMethod = Boolean(effectiveCabMethodId && effectiveCabMethodId !== S.activeMethodId);
+  if (!isExplicitCabMethod) return S;
   const isQarnawi = method.id === QARNAWI_METHOD_ID;
   const ws = isQarnawi
     ? { ...QARNAWI_WORKSHOP_SNAPSHOT, ...(method.workshopSettings ?? {}) }
     : method.workshopSettings;
-  if (!ws && !isExplicitCabMethod) return S;
-  const effectiveWs = ws ?? (isExplicitCabMethod && S.activeMethodId === QARNAWI_METHOD_ID ? STANDARD_SHELF_BASELINE : undefined);
-  if (!effectiveWs || (!isExplicitCabMethod && !isQarnawi)) return S;
+  const effectiveWs = ws ?? (S.activeMethodId === QARNAWI_METHOD_ID ? STANDARD_SHELF_BASELINE : undefined);
+  if (!effectiveWs) return S;
   return {
     ...S,
     shelfGapMin: effectiveWs.shelfGapMin ?? S.shelfGapMin,

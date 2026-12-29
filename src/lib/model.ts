@@ -632,7 +632,7 @@ export function columnFaceX(lay: ColLayout, S: Settings): number {
 
 /* ================= drawer math ================= */
 
-function methodDefaultProfileId(
+export function methodDefaultProfileId(
   dr: { profileId?: string },
   S: Settings,
   cab?: Cabinet,
@@ -670,15 +670,34 @@ export function drawerSettingsFor(
   const length = Math.round(drawer.slideDepthCm);
   const sharedKitchenLength = isKitchen && (length === 45 || length === 50);
   const key = String(sharedKitchenLength ? 50 : length);
-  const params: DrawerLengthParameters = sharedKitchenLength
+  const rawParams: DrawerLengthParameters = sharedKitchenLength
     ? { ...profile.parametersByLength?.["45"], ...profile.parametersByLength?.["50"] }
     : profile.parametersByLength?.[key] ?? {};
-  const pattern = effectiveId ? params.holePatternX : undefined;
+  // Keep explicit non-Universal brand profiles authoritative; for Universal/default drawers,
+  // never let built-in profile snapshots silently shadow fields the user edited in Settings.
+  const isUniversalOrDefault = !effectiveId || effectiveId === UNIVERSAL_PROFILE_ID;
+  const customSet = isUniversalOrDefault && S.customizedSettingsKeys?.length ? new Set(S.customizedSettingsKeys) : null;
+  const params: DrawerLengthParameters = customSet ? { ...rawParams } : rawParams;
+  if (customSet) {
+    for (const k of Object.keys(params) as Array<keyof DrawerLengthParameters>) {
+      if (customSet.has(k)) delete params[k];
+    }
+    if (customSet.has("kitchenSlideHolePattern") && sharedKitchenLength) {
+      delete params.holePatternX;
+    }
+  }
+  const useLiveBackDeduct = customSet?.has("drawerBoxBackDeduct");
+  const useLiveDepthFix = customSet?.has("drawerBoxDepthFix");
+  const pattern = effectiveId && !(isUniversalOrDefault && sharedKitchenLength) ? params.holePatternX : undefined;
   return {
     ...S,
     ...params,
-    drawerBoxBackDeduct: params.drawerBoxBackDeduct ?? profile.boxBackDeductByLength?.[key] ?? profile.boxBackDeduct ?? S.drawerBoxBackDeduct,
-    drawerBoxDepthFix: params.drawerBoxDepthFix ?? profile.boxDepthFixByLength?.[key] ?? profile.boxDepthFix ?? S.drawerBoxDepthFix,
+    drawerBoxBackDeduct: useLiveBackDeduct
+      ? S.drawerBoxBackDeduct
+      : (params.drawerBoxBackDeduct ?? profile.boxBackDeductByLength?.[key] ?? profile.boxBackDeduct ?? S.drawerBoxBackDeduct),
+    drawerBoxDepthFix: useLiveDepthFix
+      ? S.drawerBoxDepthFix
+      : (params.drawerBoxDepthFix ?? profile.boxDepthFixByLength?.[key] ?? profile.boxDepthFix ?? S.drawerBoxDepthFix),
     slideHolePatterns: pattern ? { ...S.slideHolePatterns, [key]: pattern } : S.slideHolePatterns,
   };
 }
@@ -823,7 +842,8 @@ export function resolveSlidePatternX(
   const dCm = Math.round(dr.slideDepthCm);
   const key = String(dCm);
   const effectiveId = methodDefaultProfileId(dr, S, cab);
-  if (effectiveId) {
+  const isSharedKitchenLen = isKitchen && (dCm === 45 || dCm === KITCHEN_SLIDE_CM);
+  if (effectiveId && !(isSharedKitchenLen && effectiveId === UNIVERSAL_PROFILE_ID)) {
     const profile = drawerProfileOf(dr, S, cab);
     let profileKey = key;
     if (isKitchen && (dCm === 45 || dCm === 50)) {
@@ -833,12 +853,15 @@ export function resolveSlidePatternX(
     if (pat && pat.length) return pat;
   }
   const pats = normalizeSlidePatterns(S.slideHolePatterns);
-  if (isKitchen && (dCm === 45 || dCm === KITCHEN_SLIDE_CM)) {
+  if (isSharedKitchenLen) {
     const isIzzatMethod =
       S.activeMethodId === IZZAT_METHOD_ID ||
       (cab ? resolveCabinetMethod(cab, S).id === IZZAT_METHOD_ID : false);
     if (isIzzatMethod) {
       const curK = pats["kitchen"];
+      if ((S.kitchenSlideHolePatternCustom || S.customizedSettingsKeys?.includes("kitchenSlideHolePattern")) && curK?.length) {
+        return curK;
+      }
       if (!curK?.length || sameSlidePattern(curK, KITCHEN_SLIDE_PATTERN)) {
         const methodK = (cab
           ? resolveCabinetMethod(cab, S)

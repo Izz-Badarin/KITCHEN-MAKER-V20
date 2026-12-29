@@ -646,16 +646,13 @@ export function CncTab({
       lastAutoSigRef.current = currentCncNestSig;
       return;
     }
-    // Keep frozen/staged cut sheets locked unless explicitly re-nesting or marking/restoring Cut in Cut List
-    if (!isExplicitRenest && !skipChanged && (activeCut.frozenSheets.length > 0 || activeCut.stagedCutKeys.length > 0)) {
-      lastAutoSigRef.current = currentCncNestSig;
-      return;
-    }
+    // Auto-update un-cut sheets whenever parts or Settings change, while strictly
+    // keeping frozen/cut sheets locked and untouched.
     if (!isExplicitRenest && lastAutoSigRef.current === currentCncNestSig) {
       return;
     }
     lastAutoSigRef.current = currentCncNestSig;
-    const preserveFrozenOnly = !isExplicitRenest && skipChanged && activeCut.frozenSheets.length > 0;
+    const preserveFrozenOnly = !isExplicitRenest && activeCut.frozenSheets.length > 0;
     const useCutPlan = preserveFrozenOnly || (isExplicitRenest && (activeCut.stagedCutKeys.length > 0 || activeCut.frozenSheets.length > 0));
     const effectiveCutState = preserveFrozenOnly
       ? { ...activeCut, stagedCutKeys: activeCut.frozenSheets.map((s) => s.sheetKey) }

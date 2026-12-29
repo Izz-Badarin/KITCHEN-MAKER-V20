@@ -16,8 +16,13 @@ import { renderPartLabelCardHtml } from "../src/lib/labelTemplate";
 import {
   buildPartTransformPlacement,
   buildResetSheetMirrorPatch,
+  buildSafeExactCenterMirrorPatch,
   buildSheetMirrorPatch,
   formatPlacementTransformBadge,
+  resolveArrowStepMm,
+  resolveSheetSafeBounds,
+  solveExactGapAxisStep,
+  visualArrowToCanonDelta,
 } from "../src/lib/sheetMirror";
 import type { Part } from "../src/types";
 
@@ -215,6 +220,197 @@ for (const rotDeg of rots) {
 
   assert.equal(formatPlacementTransformBadge({ rotated: true, rotDeg: 90, mirrorX: true, mirrorY: false }, "symbols"), "↻90° ↔X");
   assert.equal(formatPlacementTransformBadge({ rotated: false, rotDeg: 180, mirrorX: false, mirrorY: true }, "ascii"), "↻180° MY");
+}
+
+// 4. Precision exact-center un-mirrored mirror (0.01mm gap, asymmetric margins, clearing mirrorX/Y)
+{
+  const gapSettings = { ...DEFAULT_SETTINGS, sheetMargin: 0, bitDiameter: 4, partGap: 4.01, sheetW: 1220, sheetH: 2440 };
+  const pLeft: PlacedPart = {
+    part: { ...part, name: "Side L", partNumber: 1, w: 300, h: 400 },
+    x: 10,
+    y: 20,
+    w: 300,
+    h: 400,
+    rotated: false,
+    rotDeg: 0,
+    mirrorX: true,
+    mirrorY: false,
+    instanceKey: "k-left",
+  };
+  const pRight: PlacedPart = {
+    part: { ...part, name: "Side R", partNumber: 2, w: 300, h: 400 },
+    x: 314.01, // exact 4.01mm gap
+    y: 20,
+    w: 300,
+    h: 400,
+    rotated: false,
+    rotDeg: 0,
+    mirrorX: false,
+    mirrorY: true,
+    instanceKey: "k-right",
+  };
+  const sheet = makeSheetWithPart(pLeft, 1220, 2440);
+  sheet.placed = [pLeft, pRight];
+  const bounds = resolveSheetSafeBounds(sheet, gapSettings, "X");
+  assert.ok(bounds.minGapMm >= 4.009, `Expected exact 4.01mm gap, got ${bounds.minGapMm}`);
+
+  const mirX = buildSafeExactCenterMirrorPatch(sheet, "x", null, bounds, { flipPartFlags: false });
+  assert.equal(mirX.ok, true, mirX.message);
+  assert.equal(mirX.patch["k-left"].mirrorX, false, "Must explicitly clear mirrorX to false");
+  assert.equal(mirX.patch["k-left"].mirrorY, false, "Must explicitly clear mirrorY to false");
+  assert.equal(mirX.patch["k-right"].mirrorX, false);
+  assert.equal(mirX.patch["k-right"].mirrorY, false);
+  assert.equal(mirX.unmirroredCount, 2);
+  const gapAfter = mirX.patch["k-left"].x - (mirX.patch["k-right"].x + pRight.w);
+  approxEq(gapAfter, 4.01, 0.015, "Mirror X preserves exact 4.01mm gap without shrinking");
+
+  // Asymmetric margin reflection reflects around exact (minX + maxRight)/2
+  const asymBounds = {
+    ...bounds,
+    minX: 20,
+    maxRight: 1020,
+    minY: 10,
+    maxTop: 2010,
+    cx: 520,
+    cy: 1010,
+  };
+  const mirAsym = buildSafeExactCenterMirrorPatch(
+    { ...sheet, placed: [{ ...pLeft, x: 40, w: 300, mirrorX: false }] },
+    "x",
+    null,
+    asymBounds,
+    { flipPartFlags: false },
+  );
+  assert.equal(mirAsym.ok, true);
+  // 20mm from minX (20 + 20 = 40) -> 20mm from maxRight (1020 - 20 = 1000) => x = 700
+  approxEq(mirAsym.patch["k-left"].x, 700, 0.01, "Asymmetric X center reflection");
+
+  // Whole-sheet mirror blocked if any CNC-locked part exists
+  const blockedLocked = buildSafeExactCenterMirrorPatch(sheet, "x", null, bounds, {
+    lockedInstanceKeys: new Set(["k-right"]),
+    flipPartFlags: false,
+  });
+  assert.equal(blockedLocked.ok, false);
+  assert.equal(blockedLocked.reason, "locked");
+}
+
+// 5. Exact-gap hard-stop stepper (single & group, never overlaps, never shoves)
+{
+  const gapSettings = { ...DEFAULT_SETTINGS, sheetMargin: 0, bitDiameter: 4, partGap: 4.01, sheetW: 1220, sheetH: 2440 };
+  const p1: PlacedPart = { part: { ...part, name: "P1", w: 200, h: 300 }, x: 10, y: 10, w: 200, h: 300, rotated: false, rotDeg: 0, instanceKey: "p1" };
+  const p2: PlacedPart = { part: { ...part, name: "P2", w: 200, h: 300 }, x: 216.01, y: 10, w: 200, h: 300, rotated: false, rotDeg: 0, instanceKey: "p2" };
+  const sheet = makeSheetWithPart(p1, 1220, 2440);
+  sheet.placed = [p1, p2];
+  const bounds = { ...resolveSheetSafeBounds(sheet, gapSettings, "X"), minX: 4, minY: 4, maxRight: 1216, maxTop: 2436, minGapMm: 4.01 };
+
+  // Gap between p1 (right=210) and p2 (left=216.01) is 6.01mm; minGap is 4.01mm -> max move right is 2.00mm
+  const stepRight = solveExactGapAxisStep(sheet, new Set(["p1"]), 4.01, 0, bounds);
+  assert.equal(stepRight.clamped, true);
+  assert.equal(stepRight.stopReason, "part");
+  approxEq(stepRight.appliedDx, 2.0, 0.015, "Stops at exact 4.01mm gap before neighbor");
+  approxEq(p2.x - (stepRight.patch["p1"].x + p1.w), 4.01, 0.015, "Remaining gap equals minGap");
+
+  // Moving left toward edge (minX=4, current x=10) with requested step 10 -> stops at x=4 (dx=-6)
+  const stepLeft = solveExactGapAxisStep(sheet, new Set(["p1"]), -10, 0, bounds);
+  assert.equal(stepLeft.clamped, true);
+  assert.equal(stepLeft.stopReason, "edge");
+  approxEq(stepLeft.patch["p1"].x, 4, 0.015, "Stops at safe left margin");
+
+  // Moving into a locked neighbor reports stopReason === "locked"
+  const stepLocked = solveExactGapAxisStep(sheet, new Set(["p1"]), 4.01, 0, bounds, {
+    lockedInstanceKeys: new Set(["p2"]),
+  });
+  assert.equal(stepLocked.stopReason, "locked");
+  approxEq(stepLocked.appliedDx, 2.0, 0.015, "Stops at exact gap before locked part");
+
+  // Group move right moves both parts rigidly together without changing spacing between them
+  const grpStep = solveExactGapAxisStep(sheet, new Set(["p1", "p2"]), 10, 0, bounds);
+  assert.equal(grpStep.movedCount, 2);
+  approxEq(grpStep.appliedDx, 10, 0.015);
+  approxEq(grpStep.patch["p2"].x - grpStep.patch["p1"].x, p2.x - p1.x, 0.01, "Group preserves internal spacing");
+}
+
+// 6. Arrow step sizing & nestFrom-aligned direction mapping
+{
+  assert.equal(resolveArrowStepMm("gap", 4.01, {}), 4.01);
+  assert.equal(resolveArrowStepMm("gap", 4.01, { shiftKey: true }), 40.1);
+  assert.equal(resolveArrowStepMm("gap", 4.01, { altKey: true }), 1);
+  assert.equal(resolveArrowStepMm("1", 4.01, {}), 1);
+  assert.equal(resolveArrowStepMm("1", 4.01, { shiftKey: true }), 10);
+  assert.equal(resolveArrowStepMm("10", 4.01, {}), 10);
+
+  assert.deepEqual(visualArrowToCanonDelta("ArrowRight", 4.01, "bottom left"), { dx: 4.01, dy: 0 });
+  assert.deepEqual(visualArrowToCanonDelta("ArrowRight", 4.01, "bottom right"), { dx: -4.01, dy: 0 });
+  assert.deepEqual(visualArrowToCanonDelta("ArrowUp", 4.01, "bottom left"), { dx: 0, dy: 4.01 });
+  assert.deepEqual(visualArrowToCanonDelta("ArrowUp", 4.01, "top left"), { dx: 0, dy: -4.01 });
+}
+
+// 7. Interlocked L-shape polygons: single-axis mirror blocked, rigid 180° rotation succeeds
+{
+  const lPolyA: Array<[number, number]> = [
+    [0, 0],
+    [300, 0],
+    [300, 100],
+    [100, 100],
+    [100, 300],
+    [0, 300],
+  ];
+  const lPolyB: Array<[number, number]> = [
+    [0, 0],
+    [190, 0],
+    [190, 190],
+    [0, 190],
+  ];
+  const pA: PlacedPart = {
+    part: { ...part, name: "L-Shape", w: 300, h: 300, shape: "poly", outline: lPolyA },
+    x: 10,
+    y: 10,
+    w: 300,
+    h: 300,
+    rotated: false,
+    rotDeg: 0,
+    instanceKey: "poly-a",
+  };
+  const pB: PlacedPart = {
+    part: { ...part, name: "Nested In Pocket", w: 190, h: 190, shape: "poly", outline: lPolyB },
+    x: 120,
+    y: 120,
+    w: 190,
+    h: 190,
+    rotated: false,
+    rotDeg: 0,
+    instanceKey: "poly-b",
+  };
+  const sheet = makeSheetWithPart(pA, 600, 600);
+  sheet.placed = [pA, pB];
+  const bounds = {
+    sheetW: 600,
+    sheetH: 600,
+    baseMargin: 0,
+    bitMm: 4,
+    minGapMm: 4.01,
+    margins: { left: 4, right: 4, bottom: 4, top: 4 },
+    minX: 4,
+    minY: 4,
+    maxRight: 596,
+    maxTop: 596,
+    cx: 300,
+    cy: 300,
+  };
+  const singleAxis = buildSafeExactCenterMirrorPatch(sheet, "x", null, bounds, { flipPartFlags: false });
+  assert.equal(singleAxis.ok, false, "Position-only X mirror must reject interlocked L-shape collision");
+  assert.equal(singleAxis.reason, "polygon-collision");
+
+  const rot180 = buildSafeExactCenterMirrorPatch(sheet, "xy", null, bounds, {
+    flipPartFlags: false,
+    forceRotate180: true,
+  });
+  assert.equal(rot180.ok, true, rot180.message);
+  assert.equal(rot180.usedRotate180, true);
+  assert.equal(rot180.patch["poly-a"].rotDeg, 180);
+  assert.equal(rot180.patch["poly-b"].rotDeg, 180);
+  assert.equal(rot180.patch["poly-a"].mirrorX, false);
+  assert.equal(rot180.patch["poly-b"].mirrorY, false);
 }
 
 console.log("mirrorCncParity.regression.test: ALL PASSED");

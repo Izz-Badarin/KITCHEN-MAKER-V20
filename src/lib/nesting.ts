@@ -89,11 +89,14 @@ export function nestingPartsSig(parts: Part[]): string {
     }
     if (p.holes.length) {
       s += ":h";
-      for (const h of p.holes) s += `${Math.round(h.x * 100)},${Math.round(h.y * 100)},${Math.round(h.dia * 100)};`;
+      for (const h of p.holes) s += `${Math.round(h.x * 100)},${Math.round(h.y * 100)},${Math.round(h.dia * 100)},${Math.round((h.depth ?? 0) * 100)},${h.kind ?? ""};`;
     }
     if (p.grooves.length) {
       s += ":g";
       for (const g of p.grooves) s += `${Math.round(g.x1 * 100)},${Math.round(g.y1 * 100)},${Math.round(g.x2 * 100)},${Math.round(g.y2 * 100)},${Math.round(g.width * 100)},${g.kind ?? ""};`;
+    }
+    if (p.edgeThicknessMm != null) {
+      s += `:eb${Math.round(p.edgeThicknessMm * 100)}`;
     }
     if (p.shape && p.shape !== "rect") {
       s += `:sh${p.shape}`;
@@ -226,6 +229,24 @@ export function nestingSettingsSig(S: Settings): string {
     S.nestObjective ?? "min_sheets",
     (S.spareKickMaterials ?? ["plywood"]).slice().sort().join(","),
     S.qarnawiBottomClampHolesEnabled ? 1 : 0,
+    S.clampHoles ? 1 : 0,
+    S.bandMarkers !== false ? 1 : 0,
+    S.edgeBandDeductionEnabled ? 1 : 0,
+    S.edgeBandThicknessMm ?? 0,
+    S.slotWidth ?? 0,
+    S.slotFromFront ?? 0,
+    S.linearSlotOverhangMm ?? 0,
+    S.drawerGrooveOverhangMm ?? 0,
+    S.cncSimulation?.grooveDepth ?? 0,
+    S.holeDiameter ?? 0,
+    S.slideHoleDiameter ?? 0,
+    S.shelfPinDepth ?? 0,
+    S.slideHoleDepth ?? 0,
+    S.drawerCornerHoleDepth ?? 0,
+    S.railHoleDiameter ?? 0,
+    S.railHoleTopOffset1 ?? 0,
+    S.railHoleTopOffset2 ?? 0,
+    S.railHoleDepth ?? 0,
     S.activeMachineProfileId ?? "",
     hasQarnawiClampPilotToolInSettings(S) ? 1 : 0,
     mats,

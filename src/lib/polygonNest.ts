@@ -474,9 +474,9 @@ export function polygonsClear(
     if (pointInPolygon(b[j][0], b[j][1], a)) return false;
   }
   const ca = polygonCentroid(a);
-  if (pointInPolygon(ca[0], ca[1], b)) return false;
+  if (pointInPolygon(ca[0], ca[1], a) && pointInPolygon(ca[0], ca[1], b)) return false;
   const cb = polygonCentroid(b);
-  if (pointInPolygon(cb[0], cb[1], a)) return false;
+  if (pointInPolygon(cb[0], cb[1], b) && pointInPolygon(cb[0], cb[1], a)) return false;
 
   if (req <= EPS) return true;
   const reqSq = req * req;

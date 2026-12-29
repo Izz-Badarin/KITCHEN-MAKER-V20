@@ -2,11 +2,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
+  CornerDownLeft,
   Crosshair,
+  FlipHorizontal2,
+  FlipVertical2,
   Grid,
   Inbox,
   Lock,
@@ -15,19 +20,27 @@ import {
   Move,
   PackageMinus,
   Plus,
+  Redo2,
   RotateCcw,
   RotateCw,
+  Snowflake,
   Trash2,
   Undo2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { ManualSheetPlacementMap, PartMaterial, Settings } from "../types";
+import type { ManualSheetPlacementMap, PartMaterial, ProjectInfo, Settings } from "../types";
 import { MATERIAL_LABEL } from "../types";
 import {
   clampPilotDepthForProfile,
   isIzzatProfile,
 } from "../lib/atcTools";
+import { partCanonicalKey } from "../lib/camEngine";
+import {
+  isFrozenPlacedPartKey,
+  isSheetFrozen,
+  normalizeCutSheetState,
+} from "../lib/cutSheets";
 import {
   QARNAWI_CLAMP_MIN_CENTER_OFFSET,
   clampPilotDiameterForProfile,
@@ -45,6 +58,7 @@ import {
   effectiveRotDeg,
   evaluateSheetPlacements,
   findFirstClearPlacementOnSheet,
+  isCncPlacementLocked,
   isSpareToeKickPart,
   minCutBitSpacing,
   nestSheetEdgeMargins,
@@ -56,6 +70,17 @@ import {
   type RotDeg,
   type Sheet,
 } from "../lib/nesting";
+import {
+  buildGroupAlignPatch,
+  buildGroupRotatePatch,
+  buildLargestBottomLeftPatch,
+  buildSafeExactCenterMirrorPatch,
+  resolveArrowStepMm,
+  resolveSheetSafeBounds,
+  solveExactGapAxisStep,
+  visualArrowToCanonDelta,
+  type NestStepMode,
+} from "../lib/sheetMirror";
 import { getSavedNesting, hydrateSavedNesting } from "../lib/savedNesting";
 import { useUiTheme } from "../lib/theme";
 import { Btn } from "../components/ui";
@@ -124,6 +149,7 @@ function mirrorDelta(dx: number, dy: number, nestFrom: Settings["nestFrom"]) {
 export function ClampHolesTab({
   settings,
   setSettings,
+  project,
   manualSheetPlacements,
   setManualSheetPlacements,
   savedNestingScope,
@@ -132,6 +158,7 @@ export function ClampHolesTab({
 }: {
   settings: Settings;
   setSettings?: (s: Settings) => void;
+  project?: ProjectInfo | null;
   manualSheetPlacements: ManualSheetPlacementMap;
   setManualSheetPlacements?: Dispatch<SetStateAction<ManualSheetPlacementMap>>;
   savedNestingScope: string;
@@ -148,12 +175,22 @@ export function ClampHolesTab({
   // Sticky Add-Hole mode: preserved across Prev/Next arrows, keyboard arrows, and sheet dropdown.
   const [clampAddMode, setClampAddMode] = useState(false);
   const [selectedPartKey, setSelectedPartKey] = useState<string | null>(null);
+  const [selectedGroupKeys, setSelectedGroupKeys] = useState<Set<string>>(() => new Set());
+  const [nudgeStepMode, setNudgeStepMode] = useState<NestStepMode>("gap");
+  const [mirrorPreviewAxis, setMirrorPreviewAxis] = useState<"x" | "y" | null>(null);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [trayOpen, setTrayOpen] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [fitBox, setFitBox] = useState<{ w: number; h: number }>({ w: 960, h: 560 });
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "warn" | "err" } | null>(null);
   const [undoStack, setUndoStack] = useState<ManualSheetPlacementMap[]>([]);
+  const [redoStack, setRedoStack] = useState<ManualSheetPlacementMap[]>([]);
+  const [coordDrafts, setCoordDrafts] = useState<{ blx: string; bly: string; brx: string; tly: string }>({
+    blx: "",
+    bly: "",
+    brx: "",
+    tly: "",
+  });
 
   const zoomViewportRef = useRef<HTMLDivElement>(null);
   const holeDragRef = useRef<{ idx: number; pointerId: number } | null>(null);
@@ -185,6 +222,13 @@ export function ClampHolesTab({
     blocked: boolean;
     outside: boolean;
   } | null>(null);
+  const marqueeRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    shift: boolean;
+  } | null>(null);
+  const [marqueeBox, setMarqueeBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const frozenStageRef = useRef<{ minVx: number; minVy: number; vw: number; vh: number; dispW: number; dispH: number } | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
@@ -233,6 +277,24 @@ export function ClampHolesTab({
     const applied = applyManualPlacementsToGroups(rawGroups, manualSheetPlacements, settings);
     return [...applied].sort(compareNestGroups);
   }, [rawGroups, manualSheetPlacements, settings]);
+
+  const cutState = useMemo(() => normalizeCutSheetState(project?.cutSheets), [project?.cutSheets]);
+  const cncLockedPlacements = project?.cncState?.lockedPlacements;
+  const cncLockedInstanceKeys = useMemo(() => {
+    const set = new Set<string>();
+    if (!cncLockedPlacements) return set;
+    for (const g of liveGroups) {
+      for (const s of g.sheets) {
+        for (const p of s.placed) {
+          if (!p.instanceKey) continue;
+          if (isCncPlacementLocked(cncLockedPlacements, partCanonicalKey(p.part), p.instanceKey)) {
+            set.add(p.instanceKey);
+          }
+        }
+      }
+    }
+    return set;
+  }, [liveGroups, cncLockedPlacements]);
 
   // Catalog of all raw placed parts (with stamped instanceKeys) so parked Unplaced parts remain recoverable.
   const rawInstanceCatalog = useMemo(() => {
@@ -387,10 +449,60 @@ export function ClampHolesTab({
     return entries.filter((e) => e.group.key === activeEntry.group.key);
   }, [entries, activeEntry]);
 
+  const activeSheetFrozen = useMemo(() => {
+    if (!activeEntry) return false;
+    return (
+      isSheetFrozen(cutState, activeEntry.group.key, activeEntry.sheet.index) ||
+      activeEntry.sheet.placed.some((p) => isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey))
+    );
+  }, [activeEntry, cutState]);
+
+  const activeSelectionKeys = useMemo(() => {
+    if (!activeEntry) return new Set<string>();
+    const valid = new Set(activeEntry.sheet.placed.map((p) => p.instanceKey).filter((k): k is string => Boolean(k)));
+    if (selectedGroupKeys.size > 0) {
+      const filtered = new Set<string>();
+      for (const k of selectedGroupKeys) {
+        if (valid.has(k)) filtered.add(k);
+      }
+      if (filtered.size > 0) return filtered;
+    }
+    if (selectedPartKey && valid.has(selectedPartKey)) {
+      return new Set([selectedPartKey]);
+    }
+    return new Set<string>();
+  }, [activeEntry, selectedGroupKeys, selectedPartKey]);
+
+  const isGroupSelected = activeSelectionKeys.size > 1;
+
+  const getSheetBounds = useCallback(
+    (sheet: Sheet, clampAxis: "X" | "Y") =>
+      resolveSheetSafeBounds(
+        {
+          ...sheet,
+          sheetW: sheet.sheetW || settings.sheetW,
+          sheetH: sheet.sheetH || settings.sheetH,
+        },
+        settings,
+        clampAxis,
+      ),
+    [settings],
+  );
+
+  const cycleNudgeStepMode = useCallback(() => {
+    setNudgeStepMode((m) => (m === "gap" ? "1" : m === "1" ? "10" : "gap"));
+  }, []);
+
+  const clearPartSelection = useCallback(() => {
+    setSelectedPartKey(null);
+    setSelectedGroupKeys(new Set());
+  }, []);
+
   const commitPlacementsWithUndo = useCallback(
     (updater: (prev: ManualSheetPlacementMap) => ManualSheetPlacementMap) => {
       if (!setManualSheetPlacements) return;
       setUndoStack((s) => [...s.slice(-19), { ...manualSheetPlacements }]);
+      setRedoStack([]);
       setManualSheetPlacements(updater);
     },
     [setManualSheetPlacements, manualSheetPlacements],
@@ -400,9 +512,19 @@ export function ClampHolesTab({
     if (!setManualSheetPlacements || undoStack.length === 0) return;
     const prevSnap = undoStack[undoStack.length - 1];
     setUndoStack((s) => s.slice(0, -1));
+    setRedoStack((r) => [...r.slice(-19), { ...manualSheetPlacements }]);
     setManualSheetPlacements(() => prevSnap);
     showNotice("Undid last manual sheet edit.", "ok");
-  }, [setManualSheetPlacements, undoStack, showNotice]);
+  }, [setManualSheetPlacements, undoStack, manualSheetPlacements, showNotice]);
+
+  const handleRedo = useCallback(() => {
+    if (!setManualSheetPlacements || redoStack.length === 0) return;
+    const nextSnap = redoStack[redoStack.length - 1];
+    setRedoStack((r) => r.slice(0, -1));
+    setUndoStack((s) => [...s.slice(-19), { ...manualSheetPlacements }]);
+    setManualSheetPlacements(() => nextSnap);
+    showNotice("Redid manual sheet edit.", "ok");
+  }, [setManualSheetPlacements, redoStack, manualSheetPlacements, showNotice]);
 
   const commitManualHoles = useCallback(
     (clampKey: string, nextList: Array<{ x: number; y: number; side?: "bottom" | "left" }> | null) => {
@@ -428,13 +550,14 @@ export function ClampHolesTab({
     (delta: -1 | 1) => {
       setHoleDragPreview(null);
       setPartDragPreview(null);
-      setSelectedPartKey(null);
+      setMirrorPreviewAxis(null);
+      clearPartSelection();
       setActiveFlatIndex((cur) => {
         const next = cur + delta;
         return next >= 0 && next < entries.length ? next : cur;
       });
     },
-    [entries.length],
+    [entries.length, clearPartSelection],
   );
 
   const jumpToSheet = useCallback(
@@ -442,10 +565,11 @@ export function ClampHolesTab({
       if (nextIndex < 0 || nextIndex >= entries.length) return;
       setHoleDragPreview(null);
       setPartDragPreview(null);
-      setSelectedPartKey(null);
+      setMirrorPreviewAxis(null);
+      clearPartSelection();
       setActiveFlatIndex(nextIndex);
     },
-    [entries.length],
+    [entries.length, clearPartSelection],
   );
 
   const handleSwitchMode = useCallback((mode: EditorMode) => {
@@ -453,14 +577,15 @@ export function ClampHolesTab({
     setHoleDragPreview(null);
     setHoleHoverPreview(null);
     setPartDragPreview(null);
+    setMirrorPreviewAxis(null);
     if (mode === "move") {
       // Prevent accidental hole drops while editing parts.
       setClampAddMode(false);
     } else {
-      setSelectedPartKey(null);
+      clearPartSelection();
       setTrayOpen(false);
     }
-  }, []);
+  }, [clearPartSelection]);
 
   const checkPartClearance = useCallback(
     (sheet: Sheet, ignoreKey: string, x: number, y: number, w: number, h: number, clampAxis: "X" | "Y") => {
@@ -538,14 +663,268 @@ export function ClampHolesTab({
     [settings, margin, origin, snapEnabled],
   );
 
-  const handleNudgeSelected = useCallback(
-    (dx: number, dy: number) => {
+  const handleExactGapNudge = useCallback(
+    (keys: ReadonlySet<string>, dx: number, dy: number) => {
+      if (!activeEntry || !canEditParts || keys.size === 0) return;
+      if (activeSheetFrozen) {
+        showNotice("This board is marked Cut (Frozen) — unmark and re-nest uncut parts to unlock.", "warn");
+        return;
+      }
+      const clampAxis = activeEntry.group.clampAxis ?? (settings.nestDirection === "Y" ? "Y" : "X");
+      const bounds = getSheetBounds(activeEntry.sheet, clampAxis);
+      const res = solveExactGapAxisStep(activeEntry.sheet, keys, dx, dy, bounds, {
+        lockedInstanceKeys: cncLockedInstanceKeys,
+      });
+      if (res.movedCount === 0) {
+        if (res.stopReason === "locked") {
+          showNotice(
+            res.hitPartName
+              ? `Blocked by CNC-locked "${res.hitPartName}" (${bounds.minGapMm.toFixed(2)}mm gap).`
+              : "Selected part is locked in CNC Output.",
+            "warn",
+          );
+        } else if (res.stopReason === "edge") {
+          showNotice("Stopped at safe sheet margin.", "warn");
+        } else if (res.stopReason === "part" || res.stopReason === "polygon") {
+          showNotice(
+            `Stopped at ${res.hitPartName || "neighbor"} (${bounds.minGapMm.toFixed(2)}mm gap).`,
+            "warn",
+          );
+        }
+        return;
+      }
+      commitPlacementsWithUndo((prev) => ({ ...prev, ...res.patch }));
+      if (res.clamped) {
+        const why =
+          res.stopReason === "edge"
+            ? "safe sheet margin"
+            : `${res.hitPartName || "neighbor"} (${bounds.minGapMm.toFixed(2)}mm gap)`;
+        showNotice(`Moved ${res.appliedDist.toFixed(2)}mm — stopped at ${why}.`, "ok");
+      }
+    },
+    [activeEntry, canEditParts, activeSheetFrozen, settings.nestDirection, getSheetBounds, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice],
+  );
+
+  const handleMirrorScope = useCallback(
+    (axis: "x" | "y" | "xy", scopeKeys: ReadonlySet<string> | null) => {
+      if (!activeEntry || !canEditParts) return;
+      if (activeSheetFrozen) {
+        showNotice("This board is marked Cut (Frozen) — unmark and re-nest uncut parts to unlock.", "warn");
+        return;
+      }
+      const clampAxis = activeEntry.group.clampAxis ?? (settings.nestDirection === "Y" ? "Y" : "X");
+      const bounds = getSheetBounds(activeEntry.sheet, clampAxis);
+      const res = buildSafeExactCenterMirrorPatch(activeEntry.sheet, axis, scopeKeys, bounds, {
+        lockedInstanceKeys: cncLockedInstanceKeys,
+        flipPartFlags: false,
+        forceRotate180: axis === "xy",
+      });
+      if (!res.ok) {
+        showNotice(res.message ?? "Cannot mirror — collision or locked part.", "warn");
+        return;
+      }
+      commitPlacementsWithUndo((prev) => ({ ...prev, ...res.patch }));
+      const scopeLabel = scopeKeys ? `${res.mirroredCount} selected part${res.mirroredCount === 1 ? "" : "s"}` : `Sheet #${activeEntry.sheet.index + 1}`;
+      const modeLabel = res.usedRotate180 ? "rotated 180° (rigid)" : axis === "x" ? "horizontally (X)" : "vertically (Y)";
+      const unmirNote = res.unmirroredCount > 0 ? ` · cleared ${res.unmirroredCount} flipped flag${res.unmirroredCount === 1 ? "" : "s"}` : "";
+      showNotice(
+        `Mirrored ${scopeLabel} ${modeLabel} around exact center (${bounds.minGapMm.toFixed(2)}mm gap kept${unmirNote}).`,
+        "ok",
+      );
+    },
+    [activeEntry, canEditParts, activeSheetFrozen, settings.nestDirection, getSheetBounds, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice],
+  );
+
+  const handleLargestBottomLeft = useCallback(() => {
+    if (!activeEntry || !canEditParts) return;
+    if (activeSheetFrozen) {
+      showNotice("This board is marked Cut (Frozen) — unmark and re-nest uncut parts to unlock.", "warn");
+      return;
+    }
+    const res = buildLargestBottomLeftPatch(activeEntry.sheet, margin, settings.nestFrom, {
+      lockedInstanceKeys: cncLockedInstanceKeys,
+    });
+    if (res.blockedByLockedCount > 0) {
+      showNotice(`Cannot flip — ${res.blockedByLockedCount} part${res.blockedByLockedCount === 1 ? " is" : "s are"} locked in CNC Output.`, "warn");
+      return;
+    }
+    if (!res.flipped) {
+      showNotice(
+        res.targetName
+          ? `Largest part ("${res.targetName}") is already closest to Bottom-Left.`
+          : "Largest part is already closest to Bottom-Left.",
+        "ok",
+      );
+      return;
+    }
+    commitPlacementsWithUndo((prev) => ({ ...prev, ...res.patch }));
+    const mode = res.rotate180
+      ? "rotated 180° (rigid)"
+      : [res.flipX ? "X" : "", res.flipY ? "Y" : ""].filter(Boolean).join("+");
+    showNotice(`Placed largest part closest to Bottom-Left (${mode}, un-mirrored).`, "ok");
+  }, [activeEntry, canEditParts, activeSheetFrozen, margin, settings.nestFrom, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice]);
+
+  const handleGroupRotate = useCallback(() => {
+    if (!activeEntry || !canEditParts || activeSelectionKeys.size < 2) return;
+    if (activeSheetFrozen) {
+      showNotice("This board is marked Cut (Frozen) — unmark to unlock.", "warn");
+      return;
+    }
+    const res = buildGroupRotatePatch(activeEntry.sheet, activeSelectionKeys, {
+      lockedInstanceKeys: cncLockedInstanceKeys,
+    });
+    if (res.count === 0) {
+      showNotice(res.skippedLockedCount > 0 ? "Selected parts are locked in CNC Output." : "No movable parts selected.", "warn");
+      return;
+    }
+    commitPlacementsWithUndo((prev) => ({ ...prev, ...res.patch }));
+    const notes: string[] = [];
+    if (res.skippedGrainCount > 0) notes.push(`${res.skippedGrainCount} grain-locked kept upright`);
+    if (res.skippedLockedCount > 0) notes.push(`${res.skippedLockedCount} CNC-locked skipped`);
+    showNotice(`Rotated ${res.count} parts 90°${notes.length ? ` (${notes.join(", ")})` : ""}.`, "ok");
+  }, [activeEntry, canEditParts, activeSelectionKeys, activeSheetFrozen, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice]);
+
+  const handleGroupAlign = useCallback(
+    (edge: "left" | "right" | "top" | "bottom") => {
+      if (!activeEntry || !canEditParts || activeSelectionKeys.size < 2) return;
+      if (activeSheetFrozen) {
+        showNotice("This board is marked Cut (Frozen) — unmark to unlock.", "warn");
+        return;
+      }
+      const res = buildGroupAlignPatch(activeEntry.sheet, activeSelectionKeys, edge, {
+        lockedInstanceKeys: cncLockedInstanceKeys,
+      });
+      if (res.count < 2) {
+        showNotice("Need at least 2 unlocked parts to align.", "warn");
+        return;
+      }
+      commitPlacementsWithUndo((prev) => ({ ...prev, ...res.patch }));
+      showNotice(`Aligned ${res.count} parts to ${edge} edge.`, "ok");
+    },
+    [activeEntry, canEditParts, activeSelectionKeys, activeSheetFrozen, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice],
+  );
+
+  const handleResetSheet = useCallback(() => {
+    if (!activeEntry || !canEditParts) return;
+    if (activeSheetFrozen) {
+      showNotice("This board is marked Cut (Frozen) — cannot reset.", "warn");
+      return;
+    }
+    const sheetKeys = new Set(activeEntry.sheet.placed.map((p) => p.instanceKey).filter((k): k is string => Boolean(k)));
+    let cleared = 0;
+    const next: ManualSheetPlacementMap = {};
+    for (const [k, v] of Object.entries(manualSheetPlacements)) {
+      if (sheetKeys.has(k) && !v.removed && !v.unplaced && !cncLockedInstanceKeys.has(k)) {
+        cleared++;
+        continue;
+      }
+      next[k] = v;
+    }
+    if (cleared === 0) {
+      showNotice("Sheet is already at its nested layout (or all overrides are locked).", "ok");
+      return;
+    }
+    commitPlacementsWithUndo(() => next);
+    showNotice(`Reset ${cleared} part${cleared === 1 ? "" : "s"} on Sheet #${activeEntry.sheet.index + 1}.`, "ok");
+  }, [activeEntry, canEditParts, activeSheetFrozen, manualSheetPlacements, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice]);
+
+  const handleResetSelectedKeys = useCallback(
+    (keys: ReadonlySet<string>) => {
+      if (!activeEntry || !canEditParts || keys.size === 0) return;
+      if (activeSheetFrozen) {
+        showNotice("This board is marked Cut (Frozen) — cannot reset.", "warn");
+        return;
+      }
+      const toClear = [...keys].filter((k) => manualSheetPlacements[k] && !manualSheetPlacements[k]!.removed && !cncLockedInstanceKeys.has(k));
+      if (toClear.length === 0) {
+        showNotice("Already at nested position (or locked in CNC Output).", "ok");
+        return;
+      }
+      commitPlacementsWithUndo((prev) => {
+        const next = { ...prev };
+        for (const k of toClear) delete next[k];
+        return next;
+      });
+      showNotice(`Reset ${toClear.length} part${toClear.length === 1 ? "" : "s"} to nested layout.`, "ok");
+    },
+    [activeEntry, canEditParts, activeSheetFrozen, manualSheetPlacements, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice],
+  );
+
+  const handleRotateSelected = useCallback(
+    (stepDeg: 90 | 180 = 90) => {
       if (!activeEntry || !selectedPlaced || !canEditParts) return;
       const { pp } = selectedPlaced;
       const key = pp.instanceKey!;
-      const nx = roundMm2(pp.x + dx);
-      const ny = roundMm2(pp.y + dy);
+      if (activeSheetFrozen || isFrozenPlacedPartKey(cutState.frozenSheets, key)) {
+        showNotice("This part is on a Cut (Frozen) sheet — unmark to unlock.", "warn");
+        return;
+      }
+      if (cncLockedInstanceKeys.has(key)) {
+        showNotice("Part is locked in CNC Output — unlock it there first.", "warn");
+        return;
+      }
+      const curDeg = effectiveRotDeg(pp);
+      const nextDeg = ((curDeg + stepDeg) % 360) as RotDeg;
+      const nextDims = rotatedDims(pp.part.w, pp.part.h, nextDeg);
       const clampAxis = activeEntry.group.clampAxis ?? (settings.nestDirection === "Y" ? "Y" : "X");
+      const bounds = getSheetBounds(activeEntry.sheet, clampAxis);
+      const cx = pp.x + pp.w / 2;
+      const cy = pp.y + pp.h / 2;
+      const maxX = Math.max(bounds.minX, bounds.maxRight - nextDims.w);
+      const maxY = Math.max(bounds.minY, bounds.maxTop - nextDims.h);
+      const nx = roundMm2(Math.max(bounds.minX, Math.min(maxX, cx - nextDims.w / 2)));
+      const ny = roundMm2(Math.max(bounds.minY, Math.min(maxY, cy - nextDims.h / 2)));
+      const check = checkPartClearance(activeEntry.sheet, key, nx, ny, nextDims.w, nextDims.h, clampAxis);
+      commitPlacementsWithUndo((prev) => ({
+        ...prev,
+        [key]: {
+          ...(prev[key] ?? {}),
+          sheetIndex: activeEntry.sheet.index,
+          x: nx,
+          y: ny,
+          rotated: nextDeg === 90 || nextDeg === 270,
+          rotDeg: nextDeg,
+          mirrorX: Boolean(pp.mirrorX),
+          mirrorY: Boolean(pp.mirrorY),
+          unplaced: false,
+        },
+      }));
+      showNotice(
+        check.blocked
+          ? `Rotated to ${nextDeg}° — check clearance (min gap ${bounds.minGapMm.toFixed(2)}mm).`
+          : `Rotated part to ${nextDeg}°.`,
+        check.blocked ? "warn" : "ok",
+      );
+    },
+    [activeEntry, selectedPlaced, canEditParts, activeSheetFrozen, cutState.frozenSheets, cncLockedInstanceKeys, settings.nestDirection, getSheetBounds, checkPartClearance, commitPlacementsWithUndo, showNotice],
+  );
+
+  const handleCommitCoord = useCallback(
+    (field: "blx" | "bly" | "brx" | "tly", raw: string) => {
+      if (!activeEntry || !selectedPlaced || !canEditParts) return;
+      const num = Number.parseFloat(raw);
+      if (!Number.isFinite(num)) return;
+      const { pp } = selectedPlaced;
+      const key = pp.instanceKey!;
+      if (activeSheetFrozen || isFrozenPlacedPartKey(cutState.frozenSheets, key)) {
+        showNotice("This part is on a Cut (Frozen) sheet — unmark to unlock.", "warn");
+        return;
+      }
+      if (cncLockedInstanceKeys.has(key)) {
+        showNotice("Part is locked in CNC Output — unlock it there first.", "warn");
+        return;
+      }
+      const clampAxis = activeEntry.group.clampAxis ?? (settings.nestDirection === "Y" ? "Y" : "X");
+      const bounds = getSheetBounds(activeEntry.sheet, clampAxis);
+      let nx = pp.x;
+      let ny = pp.y;
+      if (field === "blx") nx = num;
+      else if (field === "bly") ny = num;
+      else if (field === "brx") nx = bounds.maxRight - num - pp.w;
+      else if (field === "tly") ny = bounds.maxTop - num - pp.h;
+      nx = roundMm2(Math.max(bounds.minX, Math.min(Math.max(bounds.minX, bounds.maxRight - pp.w), nx)));
+      ny = roundMm2(Math.max(bounds.minY, Math.min(Math.max(bounds.minY, bounds.maxTop - pp.h), ny)));
+      if (Math.abs(nx - pp.x) < 0.005 && Math.abs(ny - pp.y) < 0.005) return;
       const check = checkPartClearance(activeEntry.sheet, key, nx, ny, pp.w, pp.h, clampAxis);
       const deg = effectiveRotDeg(pp);
       commitPlacementsWithUndo((prev) => ({
@@ -557,79 +936,44 @@ export function ClampHolesTab({
           y: ny,
           rotated: deg === 90 || deg === 270,
           rotDeg: deg,
+          mirrorX: Boolean(pp.mirrorX),
+          mirrorY: Boolean(pp.mirrorY),
           unplaced: false,
         },
       }));
       if (check.blocked) {
-        showNotice(`Moved into tight/blocked zone (min gap ${check.gap.toFixed(2)}mm).`, "warn");
+        showNotice(`Placed at X${nx} Y${ny} — check clearance (min gap ${bounds.minGapMm.toFixed(2)}mm).`, "warn");
       }
     },
-    [activeEntry, selectedPlaced, canEditParts, settings.nestDirection, checkPartClearance, commitPlacementsWithUndo, showNotice],
+    [activeEntry, selectedPlaced, canEditParts, activeSheetFrozen, cutState.frozenSheets, cncLockedInstanceKeys, settings.nestDirection, getSheetBounds, checkPartClearance, commitPlacementsWithUndo, showNotice],
   );
-
-  const handleRotateSelected = useCallback(() => {
-    if (!activeEntry || !selectedPlaced || !canEditParts) return;
-    const { pp } = selectedPlaced;
-    const key = pp.instanceKey!;
-    const curDeg = effectiveRotDeg(pp);
-    const nextDeg = (((curDeg + 90) % 360) as RotDeg);
-    const nextDims = rotatedDims(pp.part.w, pp.part.h, nextDeg);
-    const clampAxis = activeEntry.group.clampAxis ?? (settings.nestDirection === "Y" ? "Y" : "X");
-    const cx = pp.x + pp.w / 2;
-    const cy = pp.y + pp.h / 2;
-    const cutParams = resolveSheetCutParams(activeEntry.sheet, settings);
-    const gap = minCutBitSpacing(cutParams.bitMm, cutParams.gapMm);
-    const margins = activeEntry.sheet.minSheetMarginFallback
-      ? { left: 4, right: 4, bottom: 4, top: 4 }
-      : nestSheetEdgeMargins(margin, gap, origin, clampAxis);
-    const minX = Math.max(0, margins.left - margin);
-    const minY = Math.max(0, margins.bottom - margin);
-    const maxX = Math.max(minX, activeEntry.sheet.sheetW - margin - margins.right - nextDims.w);
-    const maxY = Math.max(minY, activeEntry.sheet.sheetH - margin - margins.top - nextDims.h);
-    const nx = roundMm2(Math.max(minX, Math.min(maxX, cx - nextDims.w / 2)));
-    const ny = roundMm2(Math.max(minY, Math.min(maxY, cy - nextDims.h / 2)));
-    const check = checkPartClearance(activeEntry.sheet, key, nx, ny, nextDims.w, nextDims.h, clampAxis);
-    commitPlacementsWithUndo((prev) => ({
-      ...prev,
-      [key]: {
-        ...(prev[key] ?? {}),
-        sheetIndex: activeEntry.sheet.index,
-        x: nx,
-        y: ny,
-        rotated: nextDeg === 90 || nextDeg === 270,
-        rotDeg: nextDeg,
-        unplaced: false,
-      },
-    }));
-    showNotice(
-      check.blocked
-        ? `Rotated to ${nextDeg}° — check clearance (min gap ${gap.toFixed(2)}mm).`
-        : `Rotated part to ${nextDeg}°.`,
-      check.blocked ? "warn" : "ok",
-    );
-  }, [activeEntry, selectedPlaced, canEditParts, settings, margin, origin, checkPartClearance, commitPlacementsWithUndo, showNotice]);
 
   const handlePullInside = useCallback(() => {
     if (!activeEntry || !canEditParts) return;
+    if (activeSheetFrozen) {
+      showNotice("This board is marked Cut (Frozen) — unmark to unlock.", "warn");
+      return;
+    }
     const clampAxis = activeEntry.group.clampAxis ?? (settings.nestDirection === "Y" ? "Y" : "X");
-    const targets = selectedPlaced ? [selectedPlaced.pp] : activeEntry.sheet.placed;
+    const bounds = getSheetBounds(activeEntry.sheet, clampAxis);
+    const targets = activeSelectionKeys.size > 0
+      ? activeEntry.sheet.placed.filter((p) => p.instanceKey && activeSelectionKeys.has(p.instanceKey))
+      : activeEntry.sheet.placed;
     if (!targets.length) return;
     let moved = 0;
+    let skippedLocked = 0;
     const nextPatch: ManualSheetPlacementMap = {};
     for (const pp of targets) {
       const key = pp.instanceKey;
       if (!key) continue;
-      const cutParams = resolveSheetCutParams(activeEntry.sheet, settings);
-      const gap = minCutBitSpacing(cutParams.bitMm, cutParams.gapMm);
-      const margins = activeEntry.sheet.minSheetMarginFallback
-        ? { left: 4, right: 4, bottom: 4, top: 4 }
-        : nestSheetEdgeMargins(margin, gap, origin, clampAxis);
-      const minX = roundMm2(Math.max(0, margins.left - margin));
-      const minY = roundMm2(Math.max(0, margins.bottom - margin));
-      const maxX = roundMm2(Math.max(minX, activeEntry.sheet.sheetW - margin - margins.right - pp.w));
-      const maxY = roundMm2(Math.max(minY, activeEntry.sheet.sheetH - margin - margins.top - pp.h));
-      const nx = roundMm2(Math.max(minX, Math.min(maxX, pp.x)));
-      const ny = roundMm2(Math.max(minY, Math.min(maxY, pp.y)));
+      if (cncLockedInstanceKeys.has(key)) {
+        skippedLocked++;
+        continue;
+      }
+      const maxX = roundMm2(Math.max(bounds.minX, bounds.maxRight - pp.w));
+      const maxY = roundMm2(Math.max(bounds.minY, bounds.maxTop - pp.h));
+      const nx = roundMm2(Math.max(bounds.minX, Math.min(maxX, pp.x)));
+      const ny = roundMm2(Math.max(bounds.minY, Math.min(maxY, pp.y)));
       if (Math.abs(nx - pp.x) > 0.01 || Math.abs(ny - pp.y) > 0.01) {
         moved++;
         const deg = effectiveRotDeg(pp);
@@ -640,23 +984,40 @@ export function ClampHolesTab({
           y: ny,
           rotated: deg === 90 || deg === 270,
           rotDeg: deg,
+          mirrorX: Boolean(pp.mirrorX),
+          mirrorY: Boolean(pp.mirrorY),
           unplaced: false,
         };
       }
     }
     if (moved === 0) {
-      showNotice("Already inside safe sheet margins.", "ok");
+      showNotice(skippedLocked > 0 ? "Skipped CNC-locked parts — already inside safe margins." : "Already inside safe sheet margins.", "ok");
       return;
     }
     commitPlacementsWithUndo((prev) => ({ ...prev, ...nextPatch }));
-    showNotice(`Pulled ${moved} part${moved === 1 ? "" : "s"} inside safe margins.`, "ok");
-  }, [activeEntry, canEditParts, selectedPlaced, settings, margin, origin, manualSheetPlacements, commitPlacementsWithUndo, showNotice]);
+    showNotice(
+      `Pulled ${moved} part${moved === 1 ? "" : "s"} inside safe margins${skippedLocked ? ` (${skippedLocked} locked skipped)` : ""}.`,
+      "ok",
+    );
+  }, [activeEntry, canEditParts, activeSheetFrozen, activeSelectionKeys, settings.nestDirection, getSheetBounds, cncLockedInstanceKeys, manualSheetPlacements, commitPlacementsWithUndo, showNotice]);
 
   const handleMovePartToSheet = useCallback(
     (targetSheetIdx: number, createOverflow = false) => {
       if (!activeEntry || !selectedPlaced || !canEditParts) return;
       const { pp } = selectedPlaced;
       const key = pp.instanceKey!;
+      if (activeSheetFrozen || isFrozenPlacedPartKey(cutState.frozenSheets, key)) {
+        showNotice("This part is on a Cut (Frozen) sheet — unmark to move.", "warn");
+        return;
+      }
+      if (cncLockedInstanceKeys.has(key)) {
+        showNotice("Part is locked in CNC Output — unlock it there first.", "warn");
+        return;
+      }
+      if (isSheetFrozen(cutState, activeEntry.group.key, targetSheetIdx)) {
+        showNotice(`Destination Sheet #${targetSheetIdx + 1} is Cut (Frozen).`, "warn");
+        return;
+      }
       const clampAxis = activeEntry.group.clampAxis ?? (settings.nestDirection === "Y" ? "Y" : "X");
       const existingTarget = activeEntry.group.sheets.find((s) => s.index === targetSheetIdx);
       const deg = effectiveRotDeg(pp);
@@ -686,6 +1047,8 @@ export function ClampHolesTab({
           y: ny,
           rotated: deg === 90 || deg === 270,
           rotDeg: deg,
+          mirrorX: Boolean(pp.mirrorX),
+          mirrorY: Boolean(pp.mirrorY),
           unplaced: false,
         },
       }));
@@ -696,24 +1059,33 @@ export function ClampHolesTab({
       } else {
         showNotice(`Moved "${pp.part.name}" to Sheet #${targetSheetIdx + 1}.`, "ok");
       }
-      // Navigate to the destination sheet on next render frame after entries recompute.
       const targetFlat = entries.find((e) => e.group.key === activeEntry.group.key && e.sheet.index === targetSheetIdx);
       if (targetFlat) {
         setActiveFlatIndex(targetFlat.flatIndex);
         setSelectedPartKey(key);
+        setSelectedGroupKeys(new Set());
       } else if (createOverflow) {
         const groupLast = entries.filter((e) => e.group.key === activeEntry.group.key).pop();
         if (groupLast) setActiveFlatIndex(groupLast.flatIndex + 1);
         setSelectedPartKey(key);
+        setSelectedGroupKeys(new Set());
       }
     },
-    [activeEntry, selectedPlaced, canEditParts, settings, activeGapMm, margin, origin, commitPlacementsWithUndo, entries, showNotice],
+    [activeEntry, selectedPlaced, canEditParts, activeSheetFrozen, cutState, cncLockedInstanceKeys, settings, activeGapMm, margin, origin, commitPlacementsWithUndo, entries, showNotice],
   );
 
   const handleRemoveSelectedToTray = useCallback(() => {
     if (!activeEntry || !selectedPlaced || !canEditParts) return;
     const { pp } = selectedPlaced;
     const key = pp.instanceKey!;
+    if (activeSheetFrozen || isFrozenPlacedPartKey(cutState.frozenSheets, key)) {
+      showNotice("This part is on a Cut (Frozen) sheet — unmark to remove.", "warn");
+      return;
+    }
+    if (cncLockedInstanceKeys.has(key)) {
+      showNotice("Part is locked in CNC Output — unlock it there first.", "warn");
+      return;
+    }
     const deg = effectiveRotDeg(pp);
     const isSpare = isSpareToeKickPart(pp.part);
     commitPlacementsWithUndo((prev) => ({
@@ -725,17 +1097,19 @@ export function ClampHolesTab({
         y: pp.y,
         rotated: deg === 90 || deg === 270,
         rotDeg: deg,
+        mirrorX: Boolean(pp.mirrorX),
+        mirrorY: Boolean(pp.mirrorY),
         ...(isSpare ? { removed: true } : { unplaced: true }),
       },
     }));
-    setSelectedPartKey(null);
+    clearPartSelection();
     if (!isSpare) {
       setTrayOpen(true);
       showNotice(`Removed "${pp.part.name}" to Unplaced tray.`, "ok");
     } else {
       showNotice(`Deleted bonus spare strip "${pp.part.name}".`, "ok");
     }
-  }, [activeEntry, selectedPlaced, canEditParts, commitPlacementsWithUndo, showNotice]);
+  }, [activeEntry, selectedPlaced, canEditParts, activeSheetFrozen, cutState.frozenSheets, cncLockedInstanceKeys, commitPlacementsWithUndo, clearPartSelection, showNotice]);
 
   const handlePlaceUnplacedOnCurrentSheet = useCallback(
     (item: UnplacedItem) => {
@@ -793,7 +1167,22 @@ export function ClampHolesTab({
     showNotice(`Restored ${unplacedItems.length} part${unplacedItems.length === 1 ? "" : "s"} to original sheets.`, "ok");
   }, [unplacedItems, canEditParts, commitPlacementsWithUndo, showNotice]);
 
+  // Keep numeric coordinate drafts synced with the selected part position.
+  useEffect(() => {
+    if (!activeEntry || !selectedPlaced) return;
+    const clampAxis = activeEntry.group.clampAxis ?? (settings.nestDirection === "Y" ? "Y" : "X");
+    const bounds = getSheetBounds(activeEntry.sheet, clampAxis);
+    const { pp } = selectedPlaced;
+    setCoordDrafts({
+      blx: String(roundMm2(pp.x)),
+      bly: String(roundMm2(pp.y)),
+      brx: String(roundMm2(bounds.maxRight - (pp.x + pp.w))),
+      tly: String(roundMm2(bounds.maxTop - (pp.y + pp.h))),
+    });
+  }, [activeEntry, selectedPlaced, settings.nestDirection, getSheetBounds]);
+
   // Keyboard shortcuts: sticky Add-Hole stays ON across ArrowLeft / ArrowRight sheet navigation.
+  // In Move & Mirror mode, arrows step selected part(s) by exact sheet gap along the visual nestFrom direction.
   useEffect(() => {
     if (viewLayout !== "sheet" || !activeEntry) return;
     const onKey = (e: KeyboardEvent) => {
@@ -802,53 +1191,57 @@ export function ClampHolesTab({
       if (inInput) return;
       if (e.key === "Escape") {
         if (clampAddMode) setClampAddMode(false);
-        else if (selectedPartKey) setSelectedPartKey(null);
+        else if (activeSelectionKeys.size > 0) clearPartSelection();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
-        if (undoStack.length > 0) {
+        if (e.shiftKey) {
+          if (redoStack.length > 0) {
+            e.preventDefault();
+            handleRedo();
+          }
+        } else if (undoStack.length > 0) {
           e.preventDefault();
           handleUndo();
         }
         return;
       }
-      if (editorMode === "move" && selectedPlaced) {
-        const step = e.shiftKey ? 10 : 1;
-        if (e.key === "ArrowLeft" && !e.altKey) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "y") {
+        if (redoStack.length > 0) {
           e.preventDefault();
-          handleNudgeSelected(origin.includes("right") ? step : -step, 0);
-          return;
+          handleRedo();
         }
-        if (e.key === "ArrowRight" && !e.altKey) {
+        return;
+      }
+      if (editorMode === "move" && activeSelectionKeys.size > 0) {
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") {
           e.preventDefault();
-          handleNudgeSelected(origin.includes("right") ? -step : step, 0);
-          return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          handleNudgeSelected(0, origin.includes("top") ? -step : step);
-          return;
-        }
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          handleNudgeSelected(0, origin.includes("top") ? step : -step);
+          const stepMm = resolveArrowStepMm(nudgeStepMode, activeGapMm, {
+            shiftKey: e.shiftKey,
+            altKey: e.altKey,
+          });
+          const { dx, dy } = visualArrowToCanonDelta(e.key, stepMm, settings.nestFrom);
+          handleExactGapNudge(activeSelectionKeys, dx, dy);
           return;
         }
         if (e.key.toLowerCase() === "r") {
           e.preventDefault();
-          handleRotateSelected();
+          if (activeSelectionKeys.size > 1) handleGroupRotate();
+          else handleRotateSelected(90);
           return;
         }
-        if (e.key === "Delete" || e.key === "Backspace") {
+        if ((e.key === "Delete" || e.key === "Backspace") && activeSelectionKeys.size === 1) {
           e.preventDefault();
           handleRemoveSelectedToTray();
           return;
         }
       }
-      if ((e.key === "ArrowLeft" || e.key === "[") && activeEntry.flatIndex > 0) {
+      // Never switch sheets with ArrowLeft/ArrowRight while a part or group is selected in Move mode.
+      const allowArrowSheetNav = !(editorMode === "move" && activeSelectionKeys.size > 0);
+      if (((allowArrowSheetNav && e.key === "ArrowLeft") || e.key === "[") && activeEntry.flatIndex > 0) {
         e.preventDefault();
         navigateSheet(-1);
-      } else if ((e.key === "ArrowRight" || e.key === "]") && activeEntry.flatIndex < entries.length - 1) {
+      } else if (((allowArrowSheetNav && e.key === "ArrowRight") || e.key === "]") && activeEntry.flatIndex < entries.length - 1) {
         e.preventDefault();
         navigateSheet(1);
       }
@@ -859,15 +1252,20 @@ export function ClampHolesTab({
     viewLayout,
     activeEntry,
     clampAddMode,
-    selectedPartKey,
-    selectedPlaced,
+    activeSelectionKeys,
     editorMode,
-    origin,
+    nudgeStepMode,
+    activeGapMm,
+    settings.nestFrom,
     entries.length,
     undoStack.length,
+    redoStack.length,
+    clearPartSelection,
     navigateSheet,
     handleUndo,
-    handleNudgeSelected,
+    handleRedo,
+    handleExactGapNudge,
+    handleGroupRotate,
     handleRotateSelected,
     handleRemoveSelectedToTray,
   ]);
@@ -927,7 +1325,7 @@ export function ClampHolesTab({
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18] px-4 py-3">
           <div className="flex items-center gap-2">
             <Crosshair size={15} className="text-sky-600 dark:text-sky-400 shrink-0" />
-            <h1 className="font-display text-[15px] font-semibold text-ink-100">Sheet &amp; Clamp Holes</h1>
+            <h1 className="font-display text-[15px] font-semibold text-ink-100">Sheet Prep</h1>
           </div>
           <div className="flex items-center gap-2">
             <Btn size="sm" variant="default" onClick={onGoToNesting}>
@@ -1010,7 +1408,7 @@ export function ClampHolesTab({
           ) : (
             <div className="flex items-center gap-2">
               <Crosshair size={14} className="text-sky-600 dark:text-sky-400 shrink-0" />
-              <h1 className="font-display text-[14px] font-semibold text-ink-100 whitespace-nowrap">Sheet &amp; Clamp Holes</h1>
+              <h1 className="font-display text-[14px] font-semibold text-ink-100 whitespace-nowrap">Sheet Prep</h1>
               <span className="font-mono text-[11px] tabular-nums text-ink-400 whitespace-nowrap">
                 {entries.length} sheets · {sheetsWithHoles} with holes
                 {totalWarnSheets > 0 ? ` · ${totalWarnSheets} warning${totalWarnSheets === 1 ? "" : "s"}` : ""}
@@ -1040,7 +1438,7 @@ export function ClampHolesTab({
                   : "text-ink-300 hover:text-ink-100"
               }`}
             >
-              <Move size={12} /> Move Parts
+              <Move size={12} /> Move &amp; Mirror
             </button>
             <button
               type="button"
@@ -1153,16 +1551,266 @@ export function ClampHolesTab({
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-              <Btn
-                size="sm"
-                variant="default"
-                disabled={!selectedPlaced || !canEditParts}
-                onClick={handleRotateSelected}
-                title="Rotate selected part 90° (R)"
-                className="whitespace-nowrap"
-              >
-                <RotateCw size={12} /> Rotate 90°
-              </Btn>
+              {activeSheetFrozen && (
+                <span className="inline-flex items-center gap-1 rounded-[4px] border border-sky-500/40 bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-800 dark:bg-sky-950/60 dark:text-sky-200 whitespace-nowrap">
+                  <Snowflake size={11} /> Cut (Frozen)
+                </span>
+              )}
+
+              {/* Sheet-level Mirror, Rotate 180°, Largest → BL */}
+              <div className="inline-flex items-center gap-1 rounded-[4px] border border-slate-200 dark:border-white/12 bg-white/80 dark:bg-white/[0.03] px-1 py-0.5">
+                <button
+                  type="button"
+                  disabled={!canEditParts || activeSheetFrozen}
+                  onClick={() => handleMirrorScope("x", null)}
+                  onMouseEnter={() => setMirrorPreviewAxis("x")}
+                  onMouseLeave={() => setMirrorPreviewAxis(null)}
+                  title="Mirror whole sheet horizontally (X) around exact usable center — parts stay un-mirrored"
+                  className="inline-flex h-6 items-center gap-1 rounded-[3px] px-1.5 text-[11px] font-medium text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] disabled:opacity-35 cursor-pointer whitespace-nowrap"
+                >
+                  <FlipHorizontal2 size={12} /> X
+                </button>
+                <button
+                  type="button"
+                  disabled={!canEditParts || activeSheetFrozen}
+                  onClick={() => handleMirrorScope("y", null)}
+                  onMouseEnter={() => setMirrorPreviewAxis("y")}
+                  onMouseLeave={() => setMirrorPreviewAxis(null)}
+                  title="Mirror whole sheet vertically (Y) around exact usable center — parts stay un-mirrored"
+                  className="inline-flex h-6 items-center gap-1 rounded-[3px] px-1.5 text-[11px] font-medium text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] disabled:opacity-35 cursor-pointer whitespace-nowrap"
+                >
+                  <FlipVertical2 size={12} /> Y
+                </button>
+                <button
+                  type="button"
+                  disabled={!canEditParts || activeSheetFrozen}
+                  onClick={() => handleMirrorScope("xy", null)}
+                  title="Rotate whole sheet 180° rigidly (safe for interlocked polygons, parts stay un-mirrored)"
+                  className="inline-flex h-6 items-center gap-1 rounded-[3px] px-1.5 text-[11px] font-medium text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] disabled:opacity-35 cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCw size={11} /> 180°
+                </button>
+                <button
+                  type="button"
+                  disabled={!canEditParts || activeSheetFrozen}
+                  onClick={handleLargestBottomLeft}
+                  title="Move largest part closest to Bottom-Left (un-mirrored)"
+                  className="inline-flex h-6 items-center gap-1 rounded-[3px] px-1.5 text-[11px] font-medium text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.08] disabled:opacity-35 cursor-pointer whitespace-nowrap"
+                >
+                  <CornerDownLeft size={11} /> Largest→BL
+                </button>
+              </div>
+
+              {/* Step toggle & exact-gap nudge arrows (visible when part or group selected) */}
+              {activeSelectionKeys.size > 0 && (() => {
+                const stepNow = resolveArrowStepMm(nudgeStepMode, activeGapMm);
+                const stepLabel =
+                  nudgeStepMode === "gap"
+                    ? `Gap ${activeGapMm.toFixed(2)}mm`
+                    : `${stepNow}mm`;
+                return (
+                  <div className="inline-flex items-center gap-0.5 rounded-[4px] border border-sky-500/40 bg-sky-50/70 dark:bg-sky-950/40 px-1 py-0.5">
+                    <button
+                      type="button"
+                      onClick={cycleNudgeStepMode}
+                      title="Click to cycle arrow step: Exact Sheet Gap → 1mm → 10mm (Shift=10×, Alt=1mm)"
+                      className="h-6 rounded-[3px] bg-white/90 dark:bg-white/[0.08] px-1.5 font-mono text-[10.5px] font-semibold tabular-nums text-sky-800 dark:text-sky-200 hover:bg-white dark:hover:bg-white/[0.14] cursor-pointer whitespace-nowrap"
+                    >
+                      {stepLabel}
+                    </button>
+                    {([
+                      { key: "ArrowLeft" as const, icon: <ArrowLeft size={12} />, label: "Step left" },
+                      { key: "ArrowUp" as const, icon: <ArrowUp size={12} />, label: "Step up" },
+                      { key: "ArrowDown" as const, icon: <ArrowDown size={12} />, label: "Step down" },
+                      { key: "ArrowRight" as const, icon: <ArrowRight size={12} />, label: "Step right" },
+                    ]).map((btn) => (
+                      <button
+                        key={btn.key}
+                        type="button"
+                        disabled={!canEditParts || activeSheetFrozen}
+                        aria-label={btn.label}
+                        title={`${btn.label} by ${stepLabel} (stops at exact gap)`}
+                        onClick={() => {
+                          const { dx, dy } = visualArrowToCanonDelta(btn.key, stepNow, settings.nestFrom);
+                          handleExactGapNudge(activeSelectionKeys, dx, dy);
+                        }}
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-[3px] text-sky-900 dark:text-sky-100 hover:bg-white dark:hover:bg-white/[0.14] disabled:opacity-35 cursor-pointer"
+                      >
+                        {btn.icon}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {/* Multi-select Group Controls */}
+              {isGroupSelected && (
+                <div className="inline-flex flex-wrap items-center gap-1 rounded-[4px] border border-sky-500/40 bg-sky-50/70 dark:bg-sky-950/35 px-1.5 py-0.5">
+                  <span className="font-mono text-[10.5px] font-bold text-sky-800 dark:text-sky-200 whitespace-nowrap">
+                    {activeSelectionKeys.size} selected
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!canEditParts || activeSheetFrozen}
+                    onClick={handleGroupRotate}
+                    title="Rotate group 90° CW (R)"
+                    className="h-6 rounded-[3px] px-1.5 text-[11px] font-medium text-ink-100 hover:bg-white dark:hover:bg-white/[0.1] disabled:opacity-35 cursor-pointer whitespace-nowrap"
+                  >
+                    ↻ 90°
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canEditParts || activeSheetFrozen}
+                    onClick={() => handleMirrorScope("x", activeSelectionKeys)}
+                    title="Mirror selected group horizontally (un-mirrored)"
+                    className="h-6 rounded-[3px] px-1.5 text-[11px] font-medium text-ink-100 hover:bg-white dark:hover:bg-white/[0.1] disabled:opacity-35 cursor-pointer whitespace-nowrap"
+                  >
+                    Mir X
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canEditParts || activeSheetFrozen}
+                    onClick={() => handleMirrorScope("y", activeSelectionKeys)}
+                    title="Mirror selected group vertically (un-mirrored)"
+                    className="h-6 rounded-[3px] px-1.5 text-[11px] font-medium text-ink-100 hover:bg-white dark:hover:bg-white/[0.1] disabled:opacity-35 cursor-pointer whitespace-nowrap"
+                  >
+                    Mir Y
+                  </button>
+                  {(["left", "right", "top", "bottom"] as const).map((edge) => (
+                    <button
+                      key={edge}
+                      type="button"
+                      disabled={!canEditParts || activeSheetFrozen}
+                      onClick={() => handleGroupAlign(edge)}
+                      title={`Align selected parts to ${edge} edge`}
+                      className="h-6 rounded-[3px] px-1 text-[10.5px] font-mono uppercase text-ink-200 hover:bg-white dark:hover:bg-white/[0.1] disabled:opacity-35 cursor-pointer"
+                    >
+                      {edge[0]}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    disabled={!canEditParts || activeSheetFrozen}
+                    onClick={() => handleResetSelectedKeys(activeSelectionKeys)}
+                    title="Reset selected parts to nested layout"
+                    className="h-6 rounded-[3px] px-1.5 text-[11px] text-ink-200 hover:bg-white dark:hover:bg-white/[0.1] disabled:opacity-35 cursor-pointer whitespace-nowrap"
+                  >
+                    Reset
+                  </button>
+                  <button
+                    type="button"
+                    onClick={clearPartSelection}
+                    className="h-6 rounded-[3px] px-1 text-[10.5px] text-ink-400 hover:text-ink-100 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+
+              {/* Single-part controls */}
+              {!isGroupSelected && selectedPlaced && (() => {
+                const ikey = selectedPlaced.pp.instanceKey ?? "";
+                const partLocked = cncLockedInstanceKeys.has(ikey);
+                const partDisabled = !canEditParts || activeSheetFrozen || partLocked;
+                return (
+                  <>
+                    <Btn
+                      size="sm"
+                      variant="default"
+                      disabled={partDisabled}
+                      onClick={() => handleRotateSelected(90)}
+                      title="Rotate selected part 90° (R)"
+                      className="whitespace-nowrap"
+                    >
+                      <RotateCw size={12} /> 90°
+                    </Btn>
+                    <Btn
+                      size="sm"
+                      variant="default"
+                      disabled={partDisabled}
+                      onClick={() => handleRotateSelected(180)}
+                      title="Rotate selected part 180°"
+                      className="whitespace-nowrap"
+                    >
+                      180°
+                    </Btn>
+                    <div className="inline-flex items-center gap-1 rounded-[4px] border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0d1522] px-1.5 py-0.5 font-mono text-[10.5px]">
+                      {([
+                        { field: "blx" as const, label: "BL X" },
+                        { field: "bly" as const, label: "BL Y" },
+                        { field: "brx" as const, label: "BR X" },
+                        { field: "tly" as const, label: "TL Y" },
+                      ]).map(({ field, label }) => (
+                        <label key={field} className="inline-flex items-center gap-0.5 text-ink-400">
+                          <span className="text-[9.5px]">{label}</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            disabled={partDisabled}
+                            value={coordDrafts[field]}
+                            onChange={(e) => setCoordDrafts((prev) => ({ ...prev, [field]: e.target.value }))}
+                            onBlur={() => handleCommitCoord(field, coordDrafts[field])}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.currentTarget.blur();
+                              }
+                            }}
+                            className="w-14 rounded-[3px] border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] px-1 py-0.5 text-[10.5px] tabular-nums text-ink-100 outline-none focus:border-sky-500 disabled:opacity-45"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    {!partDisabled && (
+                      <select
+                        aria-label="Move selected part to sheet"
+                        value=""
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (!val) return;
+                          if (val === "__new__") {
+                            const maxIdx = activeEntry.group.sheets.reduce((m, s) => Math.max(m, s.index), -1);
+                            handleMovePartToSheet(maxIdx + 1, true);
+                          } else {
+                            handleMovePartToSheet(Number(val), false);
+                          }
+                        }}
+                        className="h-7 rounded-[4px] border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1522] px-2 text-[11px] font-medium text-ink-100 outline-none cursor-pointer"
+                      >
+                        <option value="">Move to Sheet…</option>
+                        {groupSheetEntries
+                          .filter((ge) => ge.sheet.index !== activeEntry.sheet.index)
+                          .map((ge) => (
+                            <option key={ge.clampKey} value={ge.sheet.index}>
+                              Sheet #{ge.sheet.index + 1} ({ge.sheet.placed.length} parts)
+                            </option>
+                          ))}
+                        <option value="__new__">+ New Overflow Sheet</option>
+                      </select>
+                    )}
+                    <Btn
+                      size="sm"
+                      variant="ghost"
+                      disabled={partDisabled || !manualSheetPlacements[ikey]}
+                      onClick={() => handleResetSelectedKeys(new Set([ikey]))}
+                      title="Reset this part to its nested position"
+                      className="whitespace-nowrap"
+                    >
+                      <RotateCcw size={11} /> Reset
+                    </Btn>
+                    <Btn
+                      size="sm"
+                      variant="danger"
+                      disabled={partDisabled}
+                      onClick={handleRemoveSelectedToTray}
+                      title="Remove part to Unplaced tray (Delete)"
+                      className="whitespace-nowrap"
+                    >
+                      <PackageMinus size={12} /> To Tray
+                    </Btn>
+                  </>
+                );
+              })()}
+
               <button
                 type="button"
                 onClick={() => setSnapEnabled((v) => !v)}
@@ -1178,49 +1826,22 @@ export function ClampHolesTab({
               <Btn
                 size="sm"
                 variant="default"
-                disabled={!canEditParts}
+                disabled={!canEditParts || activeSheetFrozen}
                 onClick={handlePullInside}
-                title="Clamp selected part (or all parts) inside safe sheet margins"
+                title="Clamp selected part(s) (or all parts) inside safe sheet margins"
                 className="whitespace-nowrap"
               >
                 Pull Inside
               </Btn>
-              {selectedPlaced && canEditParts && (
-                <select
-                  aria-label="Move selected part to sheet"
-                  value=""
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (!val) return;
-                    if (val === "__new__") {
-                      const maxIdx = activeEntry.group.sheets.reduce((m, s) => Math.max(m, s.index), -1);
-                      handleMovePartToSheet(maxIdx + 1, true);
-                    } else {
-                      handleMovePartToSheet(Number(val), false);
-                    }
-                  }}
-                  className="h-7 rounded-[4px] border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1522] px-2 text-[11px] font-medium text-ink-100 outline-none cursor-pointer"
-                >
-                  <option value="">Move to Sheet…</option>
-                  {groupSheetEntries
-                    .filter((ge) => ge.sheet.index !== activeEntry.sheet.index)
-                    .map((ge) => (
-                      <option key={ge.clampKey} value={ge.sheet.index}>
-                        Sheet #{ge.sheet.index + 1} ({ge.sheet.placed.length} parts)
-                      </option>
-                    ))}
-                  <option value="__new__">+ New Overflow Sheet</option>
-                </select>
-              )}
               <Btn
                 size="sm"
-                variant="danger"
-                disabled={!selectedPlaced || !canEditParts}
-                onClick={handleRemoveSelectedToTray}
-                title="Remove part to Unplaced tray (Delete)"
+                variant="ghost"
+                disabled={!canEditParts || activeSheetFrozen}
+                onClick={handleResetSheet}
+                title="Reset all unlocked manual moves on this sheet"
                 className="whitespace-nowrap"
               >
-                <PackageMinus size={12} /> Remove to Tray
+                <RotateCcw size={11} /> Reset Sheet
               </Btn>
               <Btn
                 size="sm"
@@ -1230,7 +1851,17 @@ export function ClampHolesTab({
                 title="Undo last manual edit (Ctrl+Z)"
                 className="whitespace-nowrap"
               >
-                <Undo2 size={12} /> Undo
+                <Undo2 size={12} />
+              </Btn>
+              <Btn
+                size="sm"
+                variant="ghost"
+                disabled={redoStack.length === 0 || !canEditParts}
+                onClick={handleRedo}
+                title="Redo manual edit (Ctrl+Y / Ctrl+Shift+Z)"
+                className="whitespace-nowrap"
+              >
+                <Redo2 size={12} />
               </Btn>
             </div>
           )}
@@ -1443,12 +2074,73 @@ export function ClampHolesTab({
                               : "cursor-crosshair"
                             : ""
                         }`}
+                        onPointerDown={(e) => {
+                          if (editorMode === "move" && e.button === 0 && !partDragRef.current) {
+                            const svg = e.currentTarget;
+                            const ctm = svg.getScreenCTM();
+                            if (!ctm) return;
+                            const pt = svg.createSVGPoint();
+                            pt.x = e.clientX;
+                            pt.y = e.clientY;
+                            const sp = pt.matrixTransform(ctm.inverse());
+                            marqueeRef.current = { pointerId: e.pointerId, startX: sp.x, startY: sp.y, shift: e.shiftKey };
+                            svg.setPointerCapture?.(e.pointerId);
+                          }
+                        }}
                         onPointerMove={(e) => {
+                          if (marqueeRef.current && marqueeRef.current.pointerId === e.pointerId) {
+                            const svg = e.currentTarget;
+                            const ctm = svg.getScreenCTM();
+                            if (!ctm) return;
+                            const pt = svg.createSVGPoint();
+                            pt.x = e.clientX;
+                            pt.y = e.clientY;
+                            const sp = pt.matrixTransform(ctm.inverse());
+                            const x = Math.min(marqueeRef.current.startX, sp.x);
+                            const y = Math.min(marqueeRef.current.startY, sp.y);
+                            const w = Math.abs(sp.x - marqueeRef.current.startX);
+                            const h = Math.abs(sp.y - marqueeRef.current.startY);
+                            if (w > 4 || h > 4) setMarqueeBox({ x, y, w, h });
+                            return;
+                          }
                           if (editorMode === "clamps" && clampAddMode && activeEntry.eligible && !holeDragRef.current) {
                             const pt = clientToCanon(e.currentTarget, activeEntry, e.clientX, e.clientY);
                             if (pt) {
                               setHoleHoverPreview({ x: pt.x, y: pt.y, check: validateClampPoint(activeEntry, pt.x, pt.y) });
                             }
+                          }
+                        }}
+                        onPointerUp={(e) => {
+                          const m = marqueeRef.current;
+                          if (!m || m.pointerId !== e.pointerId) return;
+                          marqueeRef.current = null;
+                          try { e.currentTarget.releasePointerCapture?.(e.pointerId); } catch {}
+                          const box = marqueeBox;
+                          setMarqueeBox(null);
+                          if (!box || (box.w < 6 && box.h < 6)) {
+                            if (!m.shift) clearPartSelection();
+                            return;
+                          }
+                          const hits = new Set<string>(m.shift ? activeSelectionKeys : []);
+                          for (const pp of activeEntry.sheet.placed) {
+                            if (!pp.instanceKey) continue;
+                            const pos = mirrorRect(pp.x + margin, pp.y + margin, pp.w, pp.h, SW, SH, settings.nestFrom);
+                            const overlaps = !(
+                              pos.x + pp.w < box.x ||
+                              pos.x > box.x + box.w ||
+                              pos.y + pp.h < box.y ||
+                              pos.y > box.y + box.h
+                            );
+                            if (overlaps) hits.add(pp.instanceKey);
+                          }
+                          if (hits.size === 1) {
+                            setSelectedPartKey([...hits][0]);
+                            setSelectedGroupKeys(new Set());
+                          } else if (hits.size > 1) {
+                            setSelectedPartKey(null);
+                            setSelectedGroupKeys(hits);
+                          } else if (!m.shift) {
+                            clearPartSelection();
                           }
                         }}
                         onPointerLeave={() => {
@@ -1471,8 +2163,6 @@ export function ClampHolesTab({
                             }));
                             next.push({ x: pt.x, y: pt.y, side: pt.x <= pt.y ? "left" : "bottom" });
                             commitManualHoles(activeEntry.clampKey, next);
-                          } else {
-                            setSelectedPartKey(null);
                           }
                         }}
                       >
@@ -1493,16 +2183,50 @@ export function ClampHolesTab({
                           width={SW}
                           height={SH}
                           fill={isDark ? "#0f172a" : "#fcfaf6"}
-                          stroke={anyOutsideLive ? "#ef4444" : isDark ? "#475569" : "#94a3b8"}
+                          stroke={anyOutsideLive ? "#ef4444" : activeSheetFrozen ? "#0284c7" : isDark ? "#475569" : "#94a3b8"}
                           strokeWidth={anyOutsideLive ? 5 : 3}
                           strokeDasharray={anyOutsideLive ? "10 6" : undefined}
                         />
 
-                        {/* Parts Layer: interactive in Move Parts mode, locked in Clamp Holes mode */}
+                        {/* Exact usable centerline preview on Mirror X / Mirror Y hover */}
+                        {editorMode === "move" && mirrorPreviewAxis && (() => {
+                          const sb = getSheetBounds(activeEntry.sheet, activeClampAxis);
+                          const cPt = mirrorPoint(sb.cx + margin, sb.cy + margin, SW, SH, settings.nestFrom);
+                          return mirrorPreviewAxis === "x" ? (
+                            <line
+                              x1={cPt.x}
+                              y1={0}
+                              x2={cPt.x}
+                              y2={SH}
+                              stroke="#0284c7"
+                              strokeWidth={5}
+                              strokeDasharray="16 10"
+                              pointerEvents="none"
+                              opacity={0.75}
+                            />
+                          ) : (
+                            <line
+                              x1={0}
+                              y1={cPt.y}
+                              x2={SW}
+                              y2={cPt.y}
+                              stroke="#0284c7"
+                              strokeWidth={5}
+                              strokeDasharray="16 10"
+                              pointerEvents="none"
+                              opacity={0.75}
+                            />
+                          );
+                        })()}
+
+                        {/* Parts Layer: interactive in Move & Mirror mode, locked in Clamp Holes mode */}
                         <g pointerEvents={editorMode === "move" ? "auto" : "none"} opacity={editorMode === "move" ? 1 : 0.7}>
                           {activeEntry.sheet.placed.map((pp, i) => {
                             const key = pp.instanceKey ?? `p-${i}`;
-                            const isSelected = editorMode === "move" && key === selectedPartKey;
+                            const isSelected = editorMode === "move" && activeSelectionKeys.has(key);
+                            const isLockedPart = cncLockedInstanceKeys.has(key);
+                            const isFrozenPart = activeSheetFrozen || isFrozenPlacedPartKey(cutState.frozenSheets, key);
+                            const partEditable = editorMode === "move" && canEditParts && !isLockedPart && !isFrozenPart;
                             const isDragging = partDragPreview?.key === key;
                             const drawX = isDragging ? partDragPreview!.x : pp.x;
                             const drawY = isDragging ? partDragPreview!.y : pp.y;
@@ -1520,25 +2244,51 @@ export function ClampHolesTab({
                                 ? isDark ? "rgba(239,68,68,0.28)" : "rgba(239,68,68,0.2)"
                                 : isSelected
                                   ? isDark ? "rgba(56,189,248,0.28)" : "rgba(14,165,233,0.22)"
-                                  : isDark ? "rgba(100,116,139,0.26)" : "rgba(148,163,184,0.22)";
+                                  : isLockedPart
+                                    ? isDark ? "rgba(245,158,11,0.2)" : "rgba(245,158,11,0.16)"
+                                    : isDark ? "rgba(100,116,139,0.26)" : "rgba(148,163,184,0.22)";
                             const stroke = isBad
                               ? "#ef4444"
                               : isSelected
                                 ? isDark ? "#38bdf8" : "#0284c7"
-                                : "#64748b";
+                                : isLockedPart
+                                  ? "#d97706"
+                                  : "#64748b";
                             return (
                               <g
                                 key={key}
-                                style={{ cursor: editorMode === "move" && canEditParts ? (isDragging ? "grabbing" : "grab") : "default" }}
+                                style={{ cursor: partEditable ? (isDragging ? "grabbing" : "grab") : editorMode === "move" ? "pointer" : "default" }}
                                 onClick={(e) => {
                                   if (editorMode !== "move") return;
                                   e.stopPropagation();
-                                  setSelectedPartKey(key);
+                                  if (e.shiftKey) {
+                                    const next = new Set(activeSelectionKeys);
+                                    if (next.has(key)) next.delete(key);
+                                    else next.add(key);
+                                    if (next.size === 1) {
+                                      setSelectedPartKey([...next][0]);
+                                      setSelectedGroupKeys(new Set());
+                                    } else {
+                                      setSelectedPartKey(null);
+                                      setSelectedGroupKeys(next);
+                                    }
+                                  } else {
+                                    setSelectedPartKey(key);
+                                    setSelectedGroupKeys(new Set());
+                                  }
                                 }}
                                 onPointerDown={(e) => {
-                                  if (editorMode !== "move" || !canEditParts || e.button !== 0) return;
+                                  if (editorMode !== "move" || e.button !== 0) return;
+                                  if (e.shiftKey) {
+                                    e.stopPropagation();
+                                    return;
+                                  }
                                   e.stopPropagation();
-                                  setSelectedPartKey(key);
+                                  if (!activeSelectionKeys.has(key)) {
+                                    setSelectedPartKey(key);
+                                    setSelectedGroupKeys(new Set());
+                                  }
+                                  if (!partEditable) return;
                                   e.currentTarget.setPointerCapture?.(e.pointerId);
                                   frozenStageRef.current = stage;
                                   partDragRef.current = {
@@ -1608,6 +2358,8 @@ export function ClampHolesTab({
                                         y: snapped.y,
                                         rotated: deg === 90 || deg === 270,
                                         rotDeg: deg,
+                                        mirrorX: Boolean(pp.mirrorX),
+                                        mirrorY: Boolean(pp.mirrorY),
                                         unplaced: false,
                                       },
                                     }));
@@ -1626,9 +2378,22 @@ export function ClampHolesTab({
                                   height={pp.h}
                                   fill={fill}
                                   stroke={stroke}
-                                  strokeWidth={isSelected || isOut ? 4 : 2}
-                                  strokeDasharray={isBad ? "10 6" : undefined}
+                                  strokeWidth={isSelected || isOut || isLockedPart ? 4 : 2}
+                                  strokeDasharray={isBad ? "10 6" : isLockedPart ? "8 4" : undefined}
                                 />
+                                {isLockedPart && (
+                                  <text
+                                    x={pos.x + 10}
+                                    y={pos.y + 18}
+                                    fill="#b45309"
+                                    fontSize={16}
+                                    fontWeight="800"
+                                    fontFamily="JetBrains Mono, monospace"
+                                    pointerEvents="none"
+                                  >
+                                    LOCK
+                                  </text>
+                                )}
                                 <text
                                   x={pos.x + pp.w / 2}
                                   y={pos.y + pp.h / 2}
@@ -1839,6 +2604,21 @@ export function ClampHolesTab({
                             );
                           })()}
                         </g>
+
+                        {/* Marquee multi-select box in Move & Mirror mode */}
+                        {editorMode === "move" && marqueeBox && (
+                          <rect
+                            x={marqueeBox.x}
+                            y={marqueeBox.y}
+                            width={marqueeBox.w}
+                            height={marqueeBox.h}
+                            fill="rgba(14,165,233,0.12)"
+                            stroke="#0284c7"
+                            strokeWidth={3}
+                            strokeDasharray="10 6"
+                            pointerEvents="none"
+                          />
+                        )}
                       </svg>
                     </div>
                   );
@@ -1903,12 +2683,21 @@ export function ClampHolesTab({
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono tabular-nums text-ink-300 min-w-0">
-                    {selectedPlaced ? (
+                    {isGroupSelected ? (
+                      <span className="font-sans font-semibold text-sky-700 dark:text-sky-300">
+                        {activeSelectionKeys.size} parts selected · Arrows step by {nudgeStepMode === "gap" ? `${activeGapMm.toFixed(2)}mm gap` : `${resolveArrowStepMm(nudgeStepMode, activeGapMm)}mm`} (Shift=10×, Alt=1mm)
+                      </span>
+                    ) : selectedPlaced ? (
                       <>
                         <span className="font-sans font-semibold text-ink-100 truncate max-w-[200px]">
                           {selectedPlaced.pp.part.partNumber ? `#${selectedPlaced.pp.part.partNumber} ` : ""}
                           {selectedPlaced.pp.part.name}
                         </span>
+                        {cncLockedInstanceKeys.has(selectedPlaced.pp.instanceKey ?? "") && (
+                          <span className="inline-flex items-center gap-0.5 text-amber-700 dark:text-amber-300 font-sans font-semibold">
+                            <Lock size={10} /> CNC Locked
+                          </span>
+                        )}
                         <span aria-hidden="true" className="text-ink-400">·</span>
                         <span>X{roundMm2(selectedPlaced.pp.x)} Y{roundMm2(selectedPlaced.pp.y)}</span>
                         <span aria-hidden="true" className="text-ink-400">·</span>
@@ -1918,7 +2707,7 @@ export function ClampHolesTab({
                       </>
                     ) : (
                       <span className="font-sans text-ink-400">
-                        Select any part to drag, nudge (Arrows), rotate (R), move across sheets, or remove to tray.
+                        Click or drag-select parts (Shift+click for group). Arrows step by exact gap ({activeGapMm.toFixed(2)}mm) and stop cleanly before overlap.
                       </span>
                     )}
                     <span aria-hidden="true" className="text-ink-400">·</span>
@@ -2001,8 +2790,8 @@ export function ClampHolesTab({
             <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 dark:divide-white/[0.06]">
               {unplacedItems.length === 0 ? (
                 <div className="p-4 text-[12px] text-ink-400">
-                  No parked parts. Select a part in <strong className="text-ink-200">Move Parts</strong> mode and click{" "}
-                  <strong className="text-ink-200">Remove to Tray</strong> to re-nest it by hand onto any sheet.
+                  No parked parts. Select a part in <strong className="text-ink-200">Move &amp; Mirror</strong> mode and click{" "}
+                  <strong className="text-ink-200">To Tray</strong> to re-nest it by hand onto any sheet.
                 </div>
               ) : (
                 unplacedItems.map((item) => {

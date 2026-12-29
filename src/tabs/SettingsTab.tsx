@@ -20,6 +20,7 @@ import { cncProgramFormatLabel } from "../lib/gcode";
 import { isSpareToeKickFillEnabled, resolveSpareToeKickWidthMm } from "../lib/nesting";
 import { setUiDensity, useUiDensity } from "../lib/density";
 import { IZZAT_KITCHEN_SLIDE_PATTERN, IZZAT_METHOD_ID } from "../lib/polyboard";
+import { clearCustomizedSettingsKeys } from "../lib/settingsSync";
 
 const MATERIALS: { color: keyof Settings; opacity: keyof Settings; label: string }[] = [
   { color: "colorPlywood", opacity: "opacityPlywood", label: "Plywood / carcass" },
@@ -341,7 +342,13 @@ export function SettingsTab({
       bandMarkers: DEFAULT_SETTINGS.bandMarkers,
     });
     if (group === "Drilling") additionalDefaults.slideHolePatterns = DEFAULT_SETTINGS.slideHolePatterns;
-    const restored = { ...settings, ...numericDefaults, ...additionalDefaults };
+    const resetKeys = Object.keys(numericDefaults);
+    if (group === "Nesting") resetKeys.push("kickInNesting");
+    if (group === "Drilling") resetKeys.push("kitchenSlideHolePattern");
+    const restored = clearCustomizedSettingsKeys(
+      { ...settings, ...numericDefaults, ...additionalDefaults },
+      resetKeys,
+    );
     if (group === "Drilling") {
       let drillingSettings = restored;
       for (const depth of AVAILABLE_DRAWER_DEPTHS) {
@@ -353,7 +360,7 @@ export function SettingsTab({
           ? [...IZZAT_KITCHEN_SLIDE_PATTERN]
           : DEFAULT_SETTINGS.slideHolePatterns.kitchen;
       drillingSettings = updateSlideHolePattern(drillingSettings, "kitchen", kitchenDefault);
-      setSettings(drillingSettings);
+      setSettings(clearCustomizedSettingsKeys(drillingSettings, ["kitchenSlideHolePattern"]));
     } else {
       setSettings(restored);
     }
@@ -1112,7 +1119,14 @@ export function SettingsTab({
             {resetAllArmed && <Btn size="sm" variant="ghost" onClick={() => setResetAllArmed(false)}>Cancel</Btn>}
             <Btn size="sm" variant="danger" onClick={() => {
               if (!resetAllArmed) setResetAllArmed(true);
-              else { setSettings({ ...DEFAULT_SETTINGS }); setResetAllArmed(false); }
+              else {
+                setSettings({
+                  ...DEFAULT_SETTINGS,
+                  customizedSettingsKeys: undefined,
+                  kitchenSlideHolePatternCustom: false,
+                });
+                setResetAllArmed(false);
+              }
             }}><RotateCcw size={13} /> {resetAllArmed ? "Confirm restore" : "Restore all defaults"}</Btn>
           </div>
         </div>

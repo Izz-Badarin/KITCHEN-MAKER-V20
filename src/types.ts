@@ -1756,6 +1756,10 @@ export interface Settings {
   /* ---- drawer drilling & box (formerly hardcoded) ---- */
   /** drawer slide-hole X pattern per slide depth (key = cm, values = mm from the FRONT edge) */
   slideHolePatterns: Record<string, number[]>;
+  /** True once the user explicitly edits the Kitchen X pattern in Settings so auto-migration never reverts it. */
+  kitchenSlideHolePatternCustom?: boolean;
+  /** Keys explicitly edited by the user so legacy preset/migration heuristics never revert them. */
+  customizedSettingsKeys?: string[];
   /** Y of the first drawer's slide holes, measured from the panel bottom */
   drawerHoleYStart: number;
   /** Y step added to each subsequent drawer's slide holes */
@@ -1986,11 +1990,28 @@ export interface MethodWorkshopSnapshot {
   shelfIncrease?: number;
   holeDiameter?: number;
   slideHoleDiameter?: number;
+  shelfPinDepth?: number;
+  slideHoleDepth?: number;
+  drawerCornerHoleDepth?: number;
+  drawerHoleYStart?: number;
+  drawerHoleYStep?: number;
+  kitchenHoleYStart?: number;
+  kitchenHoleLastOffset?: number;
+  drawerBoxBackDeduct?: number;
+  drawerBoxDepthFix?: number;
   kitchenSlideHolePattern?: number[];
+  kitchenSlideHolePatternCustom?: boolean;
   railHoleDiameter?: number;
   railHoleTopOffset1?: number;
   railHoleTopOffset2?: number;
   railHoleDepth?: number;
+  grooveDepth?: number;
+  linearSlotOverhangMm?: number;
+  drawerGrooveOverhangMm?: number;
+  drawerSideLengthMode?: "auto" | "boxDepth" | "slidePlusExtra";
+  drawerSideExtraLengthMm?: number;
+  edgeBandDeductionEnabled?: boolean;
+  edgeBandThicknessMm?: number;
   kickHeight?: number;
   slotWidth?: number;
   slotFromFront?: number;
@@ -2001,6 +2022,7 @@ export interface MethodWorkshopSnapshot {
   plyName?: string;
   plyColor?: string;
   plySolid?: boolean;
+  customizedSettingsKeys?: string[];
 }
 
 export interface ManufacturingMethod {

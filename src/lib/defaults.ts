@@ -1215,10 +1215,15 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
   base.activeMethodId = base.manufacturingMethods.some((m) => m.id === raw?.activeMethodId)
     ? raw!.activeMethodId
     : DEFAULT_METHOD_ID;
+  const customizedKeys = new Set(Array.isArray(raw?.customizedSettingsKeys) ? raw!.customizedSettingsKeys : []);
+  if (customizedKeys.size > 0) {
+    base.customizedSettingsKeys = Array.from(customizedKeys);
+  }
   if (
-    base.activeMethodId === IZZAT_METHOD_ID ||
-    base.activeMethodId === QARNAWI_METHOD_ID ||
-    base.activeMethodId === WORKSHOP_METHOD_ID
+    !customizedKeys.has("kickInNesting") &&
+    (base.activeMethodId === IZZAT_METHOD_ID ||
+      base.activeMethodId === QARNAWI_METHOD_ID ||
+      base.activeMethodId === WORKSHOP_METHOD_ID)
   ) {
     base.kickInNesting = true;
   }
@@ -1229,12 +1234,16 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
     if (raw?.slideHoleDiameter == null || !Number.isFinite(raw.slideHoleDiameter) || raw.slideHoleDiameter <= 0) {
       base.slideHoleDiameter = 4.9;
     }
-    base.railHoleDiameter = raw?.railHoleDiameter == null || Math.abs(raw.railHoleDiameter - 4.02) < 0.005 ? 4 : raw.railHoleDiameter;
-    if (raw?.kickHeight == null || raw.kickHeight === 100) base.kickHeight = 115;
-    if (raw?.slotWidth == null || raw.slotWidth === 18.5) base.slotWidth = 18;
+    if (!customizedKeys.has("railHoleDiameter")) {
+      base.railHoleDiameter = raw?.railHoleDiameter == null || Math.abs(raw.railHoleDiameter - 4.02) < 0.005 ? 4 : raw.railHoleDiameter;
+    }
+    if (!customizedKeys.has("kickHeight") && (raw?.kickHeight == null || raw.kickHeight === 100)) base.kickHeight = 115;
+    if (!customizedKeys.has("slotWidth") && (raw?.slotWidth == null || raw.slotWidth === 18.5)) base.slotWidth = 18;
   }
   if (
     base.activeMethodId === IZZAT_METHOD_ID &&
+    !base.kitchenSlideHolePatternCustom &&
+    !customizedKeys.has("kitchenSlideHolePattern") &&
     (!base.slideHolePatterns.kitchen?.length || sameSlidePattern(base.slideHolePatterns.kitchen, DEFAULT_KITCHEN_SLIDE_PATTERN))
   ) {
     base.slideHolePatterns = {
@@ -1269,7 +1278,7 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
   if (raw?.edgeBandThicknessMm == null || !Number.isFinite(raw.edgeBandThicknessMm) || raw.edgeBandThicknessMm < 0) {
     base.edgeBandThicknessMm = 1;
   }
-  if (raw?.railHoleDiameter == null || Math.abs(raw.railHoleDiameter - 4.02) < 0.005) base.railHoleDiameter = 4;
+  if (!customizedKeys.has("railHoleDiameter") && (raw?.railHoleDiameter == null || Math.abs(raw.railHoleDiameter - 4.02) < 0.005)) base.railHoleDiameter = 4;
   if (raw?.railHoleTopOffset1 == null || !Number.isFinite(raw.railHoleTopOffset1) || raw.railHoleTopOffset1 < 8) {
     base.railHoleTopOffset1 = 70;
   }
@@ -1279,11 +1288,17 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
   if (raw?.railHoleDepth == null || !Number.isFinite(raw.railHoleDepth) || raw.railHoleDepth <= 0) {
     base.railHoleDepth = 1;
   }
-  if (raw?.cncSimulation?.grooveDepth == null || raw.cncSimulation.grooveDepth === 6) {
+  if (!customizedKeys.has("grooveDepth") && (raw?.cncSimulation?.grooveDepth == null || raw.cncSimulation.grooveDepth === 6)) {
     base.cncSimulation.grooveDepth = 10;
   }
   if (base.activeMethodId === QARNAWI_METHOD_ID) {
+    const hasShelfCustom =
+      customizedKeys.has("shelfHoleCenter") ||
+      customizedKeys.has("shelfHolesPerSide") ||
+      customizedKeys.has("shelfFrontSetback") ||
+      customizedKeys.has("shelfGapMin");
     const isLegacyQarnawi =
+      !hasShelfCustom &&
       raw?.shelfHoleCenter === 39 &&
       raw?.shelfHolesPerSide === 3 &&
       raw?.shelfFrontSetback === 5 &&
@@ -1811,7 +1826,30 @@ export function normalizeDrawerProfiles(list?: (Partial<DrawerSlideProfile> | nu
 /** Update the settings drilling table and keep the built-in Universal & DOMICILE baselines synchronized. */
 export function updateSlideHolePattern(settings: Settings, key: string, positions: number[]): Settings {
   const slideHolePatterns = normalizeSlidePatterns({ ...settings.slideHolePatterns, [key]: positions });
-  if (key === "kitchen") return { ...settings, slideHolePatterns };
+  if (key === "kitchen") {
+    const nextKitchen = [...slideHolePatterns.kitchen];
+    const activeId = settings.activeMethodId;
+    const manufacturingMethods = activeId && settings.manufacturingMethods?.length
+      ? settings.manufacturingMethods.map((m) =>
+          m.id === activeId
+            ? {
+                ...m,
+                workshopSettings: {
+                  ...(m.workshopSettings ?? {}),
+                  kitchenSlideHolePattern: nextKitchen,
+                  kitchenSlideHolePatternCustom: true,
+                },
+              }
+            : m,
+        )
+      : settings.manufacturingMethods;
+    return {
+      ...settings,
+      slideHolePatterns,
+      kitchenSlideHolePatternCustom: true,
+      ...(manufacturingMethods ? { manufacturingMethods } : {}),
+    };
+  }
   const syncIds = new Set([UNIVERSAL_PROFILE_ID, DOMICILE_PROFILE_ID]);
   const drawerProfiles = normalizeDrawerProfiles(settings.drawerProfiles).map((profile) =>
     syncIds.has(profile.id)

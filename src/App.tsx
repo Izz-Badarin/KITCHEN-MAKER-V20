@@ -63,6 +63,7 @@ import {
   type CloudProjectSummary,
 } from "./lib/firebase";
 import { clearSavedNesting } from "./lib/savedNesting";
+import { diffSettingsDomains, syncSettingsToActiveMethod } from "./lib/settingsSync";
 import { cabinetRevisionHash, useRealtimeSync, type RemoteCabinetMeta } from "./lib/realtimeSync";
 import type { Cabinet, CabinetType, ColumnSpec, Customer, ManualSheetPlacementMap, NewUserSetupParams, PanelItem, ProjectInfo, ProjectStatus, Settings, User } from "./types";
 import { normalizeBomCurrency, sanitizeBomUnitCosts } from "./lib/bomCosting";
@@ -1164,28 +1165,52 @@ export default function App() {
     });
   }, []);
 
+  const settingsToastTimerRef = useRef<number | null>(null);
+  const pendingSettingsDomainsRef = useRef<Set<string>>(new Set());
+  const pendingAffectsNestingRef = useRef(false);
+  useEffect(() => {
+    return () => {
+      if (settingsToastTimerRef.current !== null) {
+        window.clearTimeout(settingsToastTimerRef.current);
+      }
+    };
+  }, []);
+
   const setSettingsFromUi = useCallback(
     (action: Settings | ((prev: Settings) => Settings)) => {
       setSettingsState((prev) => {
-        const next = typeof action === "function" ? action(prev) : action;
-        const appearanceChanged =
-          prev.colorPlywood !== next.colorPlywood ||
-          prev.colorMdf !== next.colorMdf ||
-          prev.colorBack !== next.colorBack ||
-          prev.colorKick !== next.colorKick ||
-          prev.opacityPlywood !== next.opacityPlywood ||
-          prev.opacityMdf !== next.opacityMdf ||
-          prev.opacityBack !== next.opacityBack ||
-          prev.opacityKick !== next.opacityKick ||
-          prev.mdfFinish !== next.mdfFinish ||
-          prev.glassColor !== next.glassColor ||
-          prev.glassOpacity !== next.glassOpacity ||
-          prev.frameColor !== next.frameColor ||
-          prev.defaultPlyId !== next.defaultPlyId ||
-          (prev.plyMaterials !== next.plyMaterials &&
-            JSON.stringify(prev.plyMaterials ?? []) !== JSON.stringify(next.plyMaterials ?? []));
-        if (appearanceChanged) {
+        const rawNext = typeof action === "function" ? action(prev) : action;
+        const next = syncSettingsToActiveMethod(prev, rawNext);
+        const diff = diffSettingsDomains(prev, next);
+        if (diff.affectsAppearance) {
           queueMicrotask(revealFinishMode);
+        }
+        if (diff.shouldToast && diff.labels.length > 0) {
+          for (const lbl of diff.labels) pendingSettingsDomainsRef.current.add(lbl);
+          if (diff.affectsNesting) pendingAffectsNestingRef.current = true;
+          if (settingsToastTimerRef.current !== null) {
+            window.clearTimeout(settingsToastTimerRef.current);
+          }
+          settingsToastTimerRef.current = window.setTimeout(() => {
+            settingsToastTimerRef.current = null;
+            const labels = Array.from(pendingSettingsDomainsRef.current);
+            const touchedNesting = pendingAffectsNestingRef.current;
+            pendingSettingsDomainsRef.current.clear();
+            pendingAffectsNestingRef.current = false;
+            if (!labels.length) return;
+            const cabCount = stateRef.current.cabinets.length;
+            const frozenCount = stateRef.current.project.cutSheets?.frozenSheets?.length ?? 0;
+            const parts: string[] = [`Updated ${labels.slice(0, 3).join(", ")}${labels.length > 3 ? ` +${labels.length - 3}` : ""}`];
+            if (cabCount > 0) parts.push(`${cabCount} cabinet${cabCount === 1 ? "" : "s"} synced`);
+            if (touchedNesting) {
+              parts.push(
+                frozenCount > 0
+                  ? `un-cut sheets refresh (${frozenCount} frozen kept)`
+                  : "un-cut sheets refresh",
+              );
+            }
+            emitToast(parts.join(" · "), "ok", { durationMs: 3200 });
+          }, 700);
         }
         return next;
       });
@@ -3854,7 +3879,7 @@ export default function App() {
                   className={`cad-doctab !py-0.5 ${nestView === "clamps" ? "active" : ""}`}
                 >
                   <Crosshair size={12} />
-                  <span>Clamp Holes</span>
+                  <span>Sheet Prep</span>
                 </button>
               )}
             </div>
@@ -3955,7 +3980,7 @@ export default function App() {
             { num: 1, label: "Design & Room", target: "room3d" },
             { num: 2, label: "Cut List", target: "cut" },
             { num: 3, label: "Sheet Nesting", target: "nest" },
-            { num: 4, label: "Clamp Holes", target: "clamps" },
+            { num: 4, label: "Sheet Prep", target: "clamps" },
             { num: 5, label: "CNC Output", target: "cnc" },
           ];
           const activeNum =
@@ -4435,7 +4460,7 @@ export default function App() {
             <View2DTab
               cabinets={cabinets}
               settings={settings}
-              setSettings={setSettingsState}
+              setSettings={setSettingsFromUi}
               setCabinets={setCabinets}
               panels={panels}
               setPanels={setPanels}
@@ -4522,7 +4547,7 @@ export default function App() {
               setSizeOverride={setSizeOverrideState}
               cutListOverrides={cutListOverrides}
               setCutListOverrides={setCutListOverridesState}
-              setSettings={setSettingsState}
+              setSettings={setSettingsFromUi}
               checkedIds={checkedCabinetIds}
               onlyChecked={cutListOnlyChecked}
               onToggleOnlyChecked={setCutListOnlyChecked}
@@ -4542,7 +4567,7 @@ export default function App() {
               cabinets={cabinets}
               settings={settings}
               grain={grain}
-              setSettings={setSettingsState}
+              setSettings={setSettingsFromUi}
               panels={panels}
               project={project}
               setProject={setProjectState}
@@ -4568,7 +4593,8 @@ export default function App() {
           {stage === "nest" && nestView === "clamps" && (
             <ClampHolesTab
               settings={settings}
-              setSettings={setSettingsState}
+              setSettings={setSettingsFromUi}
+              project={project}
               manualSheetPlacements={manualSheetPlacements}
               setManualSheetPlacements={setManualSheetPlacementsState}
               savedNestingScope={userLsKey}
@@ -4581,7 +4607,7 @@ export default function App() {
             <BomTab
               cabinets={cabinets}
               settings={settings}
-              setSettings={setSettingsState}
+              setSettings={setSettingsFromUi}
               panels={panels}
               grain={grain}
               rotation={rotation}
@@ -4606,7 +4632,7 @@ export default function App() {
               sizeOverride={sizeOverride}
               cutListOverrides={cutListOverrides}
               manualSheetPlacements={manualSheetPlacements}
-              setSettings={setSettingsState}
+              setSettings={setSettingsFromUi}
               firebaseUser={firebaseUser}
               userId={activeUserId}
             />
@@ -4616,7 +4642,7 @@ export default function App() {
             <DrillTab
               cabinets={cabinets}
               settings={settings}
-              setSettings={setSettingsState}
+              setSettings={setSettingsFromUi}
               grain={grain}
               panels={panels}
               rotation={rotation}
@@ -4634,7 +4660,7 @@ export default function App() {
               cabinets={cabinets}
               settings={settings}
               grain={grain}
-              setSettings={setSettingsState}
+              setSettings={setSettingsFromUi}
               panels={panels}
               rotation={rotation}
               skipNest={skipNest}
@@ -4653,7 +4679,7 @@ export default function App() {
               cabinets={cabinets}
               settings={settings}
               grain={grain}
-              setSettings={setSettingsState}
+              setSettings={setSettingsFromUi}
               panels={panels}
               rotation={rotation}
               skipNest={skipNest}

@@ -503,8 +503,13 @@ export function applyUserLinkedMethod(
     (targetMethodId === QARNAWI_METHOD_ID && currentId === IZZAT_METHOD_ID);
   if (!shouldSwitch || currentId === targetMethodId) {
     const curK = settings.slideHolePatterns?.kitchen;
+    const isKitchenCustom = Boolean(
+      settings.kitchenSlideHolePatternCustom ||
+      settings.customizedSettingsKeys?.includes("kitchenSlideHolePattern"),
+    );
     if (
       izzat &&
+      !isKitchenCustom &&
       (!curK?.length || sameSlidePattern(curK, DEFAULT_KITCHEN_SLIDE_PATTERN))
     ) {
       return {
@@ -520,6 +525,7 @@ export function applyUserLinkedMethod(
     }
     if (
       targetMethodId === QARNAWI_METHOD_ID &&
+      !isKitchenCustom &&
       sameSlidePattern(curK, IZZAT_KITCHEN_SLIDE_PATTERN)
     ) {
       return {

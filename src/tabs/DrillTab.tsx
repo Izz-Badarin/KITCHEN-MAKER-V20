@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CornerUpRight, Crosshair, FileSpreadsheet, Download, Move, Plus, Minus, RotateCcw, RotateCw, Trash2, Pencil, Wrench, Play, Pause, ChevronDown, ChevronUp } from "lucide-react";
 import type { Cabinet, CabinetCutout, CncHoldDownMode, HoleKind, PanelItem, Part, ProjectInfo, Settings, ToolpathValidationRecord } from "../types";
 import { HOLE_COLOR, MATERIAL_LABEL } from "../types";
-import { allParts, drillOps, generateCabinetParts, glassDoorRefs, type CutListOverrides, type GrainOverrides, type RotationOverrides, type SizeOverrides, type SkipNestOverrides } from "../lib/model";
+import { allParts, drawerProfileOf, drillOps, generateCabinetParts, glassDoorRefs, methodDefaultProfileId, resolveSlidePatternX, type CutListOverrides, type GrainOverrides, type RotationOverrides, type SizeOverrides, type SkipNestOverrides } from "../lib/model";
 import { download, downloadRaw, drillingCsv } from "../lib/export";
 import { Btn, Chip, Empty } from "../components/ui";
 import { useDebounced } from "../lib/useDebounced";
-import { uid } from "../lib/defaults";
+import { UNIVERSAL_PROFILE_ID, uid } from "../lib/defaults";
 import { alignedCutoutFits, alignedCutoutPosition, type CutoutHorizontalAlign, type CutoutVerticalAlign } from "../lib/cutouts";
 import { estimatePartToolpath, formatEstimate, generateToolpaths, relativeDifferencePercent, toolpathGeometrySignature, validateToolpathSetup, type Toolpath, type ToolpathSetup, type WorkOrigin } from "../lib/toolpath";
 import { cncProgramExtension, cncProgramFormatLabel, generateCncProgram } from "../lib/gcode";
@@ -477,19 +477,103 @@ export function DrillTab({
                 {sideHint}
               </div>
             )}
-            {cur && (cur.holes.some((h) => h.kind === "slide") || /drawer/i.test(cur.name)) && (
-              <div className="mb-2 rounded-[4px] border border-sky-500/35 dark:border-sky-400/25 bg-sky-50 dark:bg-sky-400/[0.06] px-2.5 py-1.5 text-[11px] leading-relaxed text-sky-900 dark:text-sky-100">
-                <Crosshair size={11} className="mr-1 inline -mt-0.5" />
-                <b>Slide holes follow slide length from marked FRONT edge</b> (L/R panels mirror; Y upward from bottom). Ø{settings.slideHoleDiameter}mm offsets:
-                <div className="mt-1 grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-0.5">
-                  {Object.entries(settings.slideHolePatterns ?? {}).map(([depth, pat]) => (
-                    <span key={depth} className="font-mono text-[10.5px] tabular-nums">
-                      <b className="text-sky-700 dark:text-sky-300">{depth}cm</b> → {pat.join(", ")}
-                    </span>
-                  ))}
+            {cur && (cur.holes.some((h) => h.kind === "slide") || /drawer/i.test(cur.name)) && (() => {
+              const curCab = activeCabinets.find((c) => c.id === cur.cabId) ?? null;
+              const cabDrawers = curCab
+                ? curCab.rows.flatMap((r) => r.columns.flatMap((col) => (col.drawers ?? []).map((dr) => ({ dr, isKitchen: Boolean(curCab.isKitchen) }))))
+                : [];
+              const hasCustomOverride = cabDrawers.some(
+                ({ dr }) => Boolean(dr.holePatternX?.length || dr.boxBackDeductOverride != null || dr.boxDepthFixOverride != null),
+              );
+              const nonUniversalProfileNames = Array.from(
+                new Set(
+                  cabDrawers
+                    .map(({ dr }) => {
+                      if (!curCab) return null;
+                      const pid = methodDefaultProfileId(dr, dSettings, curCab);
+                      if (!pid || pid === UNIVERSAL_PROFILE_ID) return null;
+                      const prof = drawerProfileOf(dr, dSettings, curCab);
+                      return prof.brand || prof.model;
+                    })
+                    .filter((n): n is string => Boolean(n)),
+                ),
+              );
+              const resolvedRows = cabDrawers.length > 0 && curCab
+                ? Array.from(
+                    new Map(
+                      cabDrawers.map(({ dr, isKitchen }) => {
+                        const len = Math.round(dr.slideDepthCm);
+                        const label = isKitchen && (len === 45 || len === 50) ? `kitchen (${len}cm)` : `${len}cm`;
+                        const pat = resolveSlidePatternX(dr, isKitchen, dSettings, curCab);
+                        return [label, { label, pat, custom: Boolean(dr.holePatternX?.length) }];
+                      }),
+                    ).values(),
+                  )
+                : Object.entries(dSettings.slideHolePatterns ?? {}).map(([depth, pat]) => ({
+                    label: depth === "kitchen" ? "kitchen" : `${depth}cm`,
+                    pat,
+                    custom: false,
+                  }));
+              const resetCabinetDrawerOverrides = () => {
+                if (!curCab) return;
+                updateCabinet(curCab.id, (c) => ({
+                  ...c,
+                  rows: c.rows.map((r) => ({
+                    ...r,
+                    columns: r.columns.map((col) =>
+                      col.drawers?.length
+                        ? {
+                            ...col,
+                            drawers: col.drawers.map((dr) => ({
+                              ...dr,
+                              holePatternX: undefined,
+                              boxBackDeductOverride: undefined,
+                              boxDepthFixOverride: undefined,
+                            })),
+                          }
+                        : col,
+                    ),
+                  })),
+                }));
+              };
+              return (
+                <div className="mb-2 rounded-[4px] border border-sky-500/35 dark:border-sky-400/25 bg-sky-50 dark:bg-sky-400/[0.06] px-2.5 py-1.5 text-[11px] leading-relaxed text-sky-900 dark:text-sky-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <Crosshair size={11} className="mr-1 inline -mt-0.5" />
+                      <b>Slide holes follow slide length from marked FRONT edge</b> (L/R panels mirror; Y upward from bottom). Ø{dSettings.slideHoleDiameter}mm offsets:
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {hasCustomOverride ? (
+                        <Chip tone="amber">Custom override</Chip>
+                      ) : nonUniversalProfileNames.length > 0 ? (
+                        <Chip tone="slate">{nonUniversalProfileNames[0]} profile</Chip>
+                      ) : (
+                        <Chip tone="green">Following Settings</Chip>
+                      )}
+                      {hasCustomOverride && curCab && (
+                        <button
+                          type="button"
+                          onClick={resetCabinetDrawerOverrides}
+                          className="rounded-[4px] border border-amber-500/45 bg-amber-100/80 dark:bg-amber-400/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 dark:text-amber-100 hover:bg-amber-200/80 dark:hover:bg-amber-400/25"
+                          title="Clear manual drawer hole and deduction overrides on this cabinet so it follows live Settings"
+                        >
+                          Reset to Settings
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-1 grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-0.5">
+                    {resolvedRows.map((row) => (
+                      <span key={row.label} className="font-mono text-[10.5px] tabular-nums">
+                        <b className="text-sky-700 dark:text-sky-300">{row.label}</b> → {row.pat.join(", ")}
+                        {row.custom ? " *" : ""}
+                      </span>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {cur && <PartDrillPreview part={curShown!} dimMode={dimMode} grid32={grid32} />}
 

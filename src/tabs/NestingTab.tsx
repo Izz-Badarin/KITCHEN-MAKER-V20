@@ -34,11 +34,14 @@ import { FrozenSheetsModal } from "../components/FrozenSheetsModal";
 import { buildDrawerGrooveFixPatch, findMisorientedDrawerGroovesOnSheet, fixFrozenSheetDrawerGrooves, inspectPlacedDrawerGroove } from "../lib/drawerGrooveOrientation";
 import {
   buildGroupAlignPatch,
-  buildGroupMirrorPatch,
-  buildGroupMovePatch,
   buildGroupRotatePatch,
   buildLargestBottomLeftPatch,
-  buildSheetMirrorPatch,
+  buildSafeExactCenterMirrorPatch,
+  resolveArrowStepMm,
+  resolveSheetSafeBounds,
+  solveExactGapAxisStep,
+  visualArrowToCanonDelta,
+  type NestStepMode,
 } from "../lib/sheetMirror";
 import { getCabinetGroups } from "../lib/cabinetGroups";
 import { useUiTheme } from "../lib/theme";
@@ -310,7 +313,9 @@ export function NestingTab({
       return next;
     });
   };
-  const [nudgeStep, setNudgeStep] = useState<1 | 10>(10);
+  const [nudgeStepMode, setNudgeStepMode] = useState<NestStepMode>("gap");
+  const cycleNudgeStepMode = () =>
+    setNudgeStepMode((s) => (s === "gap" ? "1" : s === "1" ? "10" : "gap"));
   const [remnantMatFilter, setRemnantMatFilter] = useState<"all" | PartMaterial>("all");
   const [remnantQuery, setRemnantQuery] = useState("");
   const [lastConsumedRemnant, setLastConsumedRemnant] = useState<OffcutStockItem | null>(null);
@@ -764,24 +769,20 @@ export function NestingTab({
       lastAutoSigRef.current = currentNestSig;
       return;
     }
-    // Keep frozen/staged sheets locked for general edits — ONLY auto-renest when
-    // parts are explicitly marked Cut or Restored in Cut List (preserving frozen records),
-    // or when clearing a stale sheet-limit snapshot while maxSheets is unlimited.
-    if (!skipChanged && !staleSheetLimit && (cutState.frozenSheets.length > 0 || cutState.stagedCutKeys.length > 0)) {
-      initialAutoRanRef.current = true;
-      lastAutoSigRef.current = currentNestSig;
-      return;
-    }
+    // Auto-update un-cut sheets whenever parts or Settings change, while strictly keeping
+    // cut/frozen sheets locked and untouched (never overwriting completed shop sheets).
     if (lastAutoSigRef.current === currentNestSig) return;
     const partsChanged = Boolean(existing && existing.partsSig !== partsSig);
-    if (partsChanged && setManualSheetPlacements && Object.keys(manualSheetPlacements).length > 0) {
+    const hasFrozenOrStaged = cutState.frozenSheets.length > 0 || cutState.stagedCutKeys.length > 0;
+    // Only clear manual placements when no sheets are frozen (otherwise keep valid frozen placements intact).
+    if (partsChanged && !hasFrozenOrStaged && setManualSheetPlacements && Object.keys(manualSheetPlacements).length > 0) {
       setManualSheetPlacements(() => ({}));
     }
     initialAutoRanRef.current = true;
     lastAutoSigRef.current = currentNestSig;
     stopRef.current = false;
     if (timer.current) window.clearTimeout(timer.current);
-    const preserveFrozen = (skipChanged || staleSheetLimit) && cutState.frozenSheets.length > 0;
+    const preserveFrozen = cutState.frozenSheets.length > 0;
     timer.current = window.setTimeout(() => start("none", preserveFrozen, preserveFrozen), 180);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentNestSig, uncutNestableParts.length, cutState.frozenSheets.length, cutState.stagedCutKeys.length]);
@@ -1565,8 +1566,12 @@ export function NestingTab({
         y: safeY,
         rotated: nextRot,
         rotDeg,
-        ...(xform?.mirrorX ? { mirrorX: true } : {}),
-        ...(xform?.mirrorY ? { mirrorY: true } : {}),
+        mirrorX: xform?.mirrorX !== undefined
+          ? Boolean(xform.mirrorX)
+          : Boolean(targetSheet && targetIdx !== -1 ? targetSheet.placed[targetIdx]?.mirrorX : false),
+        mirrorY: xform?.mirrorY !== undefined
+          ? Boolean(xform.mirrorY)
+          : Boolean(targetSheet && targetIdx !== -1 ? targetSheet.placed[targetIdx]?.mirrorY : false),
       },
     };
     if (targetSheet) {
@@ -1580,8 +1585,8 @@ export function NestingTab({
           y: pm.y,
           rotated: orig.rotated,
           ...(orig.rotDeg !== undefined ? { rotDeg: orig.rotDeg } : {}),
-          ...(orig.mirrorX ? { mirrorX: true } : {}),
-          ...(orig.mirrorY ? { mirrorY: true } : {}),
+          mirrorX: Boolean(orig.mirrorX),
+          mirrorY: Boolean(orig.mirrorY),
         };
       }
       const spaced = applyAutoSpaceToPatch(targetSheet, basePatch, new Set([instanceKey]), targetClampAxis, !freeDragEnabled);
@@ -1625,8 +1630,8 @@ export function NestingTab({
           h: dimsSwap ? p.w : p.h,
           rotated: nextRot,
           rotDeg,
-          mirrorX: entry.mirrorX ? true : undefined,
-          mirrorY: entry.mirrorY ? true : undefined,
+          mirrorX: entry.mirrorX !== undefined ? Boolean(entry.mirrorX) : Boolean(p.mirrorX),
+          mirrorY: entry.mirrorY !== undefined ? Boolean(entry.mirrorY) : Boolean(p.mirrorY),
         };
       }),
     };
@@ -1664,8 +1669,8 @@ export function NestingTab({
         y: np.y,
         rotated: deg === 90 || deg === 270,
         rotDeg: deg,
-        ...(np.mirrorX ? { mirrorX: true } : {}),
-        ...(np.mirrorY ? { mirrorY: true } : {}),
+        mirrorX: Boolean(np.mirrorX),
+        mirrorY: Boolean(np.mirrorY),
       };
       autoMovedCount += 1;
     }
@@ -1680,7 +1685,69 @@ export function NestingTab({
     };
   };
 
-  const handleMirrorSheet = (sheet: Sheet, axis: "x" | "y") => {
+  const getSheetBounds = (sheet: Sheet) =>
+    resolveSheetSafeBounds(
+      { ...sheet, sheetW: sheet.sheetW || settings.sheetW, sheetH: sheet.sheetH || settings.sheetH },
+      settings,
+      settings.nestDirection === "Y" ? "Y" : "X",
+    );
+
+  const handleExactGapNudge = (
+    sheet: Sheet,
+    keys: ReadonlySet<string>,
+    dx: number,
+    dy: number,
+  ) => {
+    if (!setManualSheetPlacements || keys.size === 0) return;
+    if (
+      sheet.placed.some((p) => p.instanceKey && keys.has(p.instanceKey) && isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey)) ||
+      (sheet.key && isSheetFrozen(cutState, sheet.key, sheet.index))
+    ) {
+      emitToast("This board is marked Cut (Frozen) — unmark and click Re-nest Uncut Parts to unlock.", "warn");
+      return;
+    }
+    const normalizedSheet: Sheet = {
+      ...sheet,
+      sheetW: sheet.sheetW || settings.sheetW,
+      sheetH: sheet.sheetH || settings.sheetH,
+    };
+    const bounds = getSheetBounds(normalizedSheet);
+    const res = solveExactGapAxisStep(normalizedSheet, keys, dx, dy, bounds, {
+      lockedInstanceKeys: cncLockedInstanceKeys,
+    });
+    if (res.movedCount === 0) {
+      if (res.stopReason === "locked") {
+        emitToast(
+          res.hitPartName
+            ? `Stopped at locked "${res.hitPartName}" (${bounds.minGapMm.toFixed(2)}mm gap).`
+            : "Selected part is locked in CNC Output — unlock it before moving.",
+          "warn",
+        );
+        return;
+      }
+      if (res.clamped) {
+        const why =
+          res.stopReason === "edge"
+            ? `safe sheet margin`
+            : `${res.hitPartName || "neighbor"} at exact ${bounds.minGapMm.toFixed(2)}mm gap`;
+        emitToast(`Stopped at ${why}.`, "ok");
+      }
+      return;
+    }
+    pushUndoSnapshot();
+    setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, res.patch));
+    if (res.clamped) {
+      const why =
+        res.stopReason === "edge"
+          ? `safe sheet margin`
+          : res.stopReason === "locked"
+            ? `locked "${res.hitPartName || "neighbor"}" (${bounds.minGapMm.toFixed(2)}mm gap)`
+            : `${res.hitPartName || "neighbor"} (${bounds.minGapMm.toFixed(2)}mm gap)`;
+      emitToast(`Moved ${res.appliedDist.toFixed(2)}mm — stopped at ${why}.`, "ok");
+    }
+  };
+
+  const handleMirrorSheet = (sheet: Sheet, axis: "x" | "y" | "xy") => {
     if (!setManualSheetPlacements) return;
     if (sheet.placed.some((p) => isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey)) || (sheet.key && isSheetFrozen(cutState, sheet.key, sheet.index))) {
       emitToast("This board is marked Cut (Frozen) — unmark and click Re-nest Uncut Parts to unlock.", "warn");
@@ -1691,20 +1758,27 @@ export function NestingTab({
       sheetW: sheet.sheetW || settings.sheetW,
       sheetH: sheet.sheetH || settings.sheetH,
     };
-    const res = buildSheetMirrorPatch(normalizedSheet, axis, settings.sheetMargin, {
-      flipPartFlags: false,
+    const bounds = getSheetBounds(normalizedSheet);
+    const res = buildSafeExactCenterMirrorPatch(normalizedSheet, axis, null, bounds, {
       lockedInstanceKeys: cncLockedInstanceKeys,
+      flipPartFlags: false,
+      forceRotate180: axis === "xy",
     });
-    if (res.mirroredCount === 0) {
-      emitToast(`No parts found to rearrange on Sheet #${sheet.index + 1}.`, "warn");
+    if (!res.ok) {
+      emitToast(res.message ?? `Cannot mirror Sheet #${sheet.index + 1}.`, "warn");
       return;
     }
     pushUndoSnapshot();
-    const spaced = applyAutoSpaceToPatch(normalizedSheet, res.patch, new Set(), settings.nestDirection === "Y" ? "Y" : "X", true);
-    setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, spaced.patch));
+    setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, res.patch));
+    const modeLabel = res.usedRotate180
+      ? "rotated 180° (rigid)"
+      : axis === "x"
+        ? "horizontally (X)"
+        : "vertically (Y)";
+    const unmirNote = res.unmirroredCount > 0 ? ` · cleared ${res.unmirroredCount} flipped flag${res.unmirroredCount === 1 ? "" : "s"}` : "";
     emitToast(
-      `Rearranged Sheet #${sheet.index + 1} ${axis === "x" ? "horizontally (X)" : "vertically (Y)"} (${res.mirroredCount} parts · ${spaced.minGapMm.toFixed(2)}mm gap).`,
-      spaced.allClear ? "ok" : "warn",
+      `Mirrored Sheet #${sheet.index + 1} ${modeLabel} around exact center (${res.mirroredCount} parts un-mirrored · ${bounds.minGapMm.toFixed(2)}mm gap kept${unmirNote}).`,
+      "ok",
     );
   };
 
@@ -1799,40 +1873,23 @@ export function NestingTab({
       ...normalizedSheet,
       placed: normalizedSheet.placed.map((p) => {
         const entry = p.instanceKey ? res.patch[p.instanceKey] : undefined;
-        return entry ? { ...p, x: entry.x, y: entry.y } : p;
+        return entry ? { ...p, x: entry.x, y: entry.y, rotDeg: entry.rotDeg, rotated: entry.rotated, mirrorX: false, mirrorY: false } : p;
       }),
     };
     const grooveFix = buildDrawerGrooveFixPatch(flippedSheet, settings.nestFrom);
     const mergedPatch: ManualSheetPlacementMap = { ...res.patch, ...grooveFix.patch };
-    const spaced = applyAutoSpaceToPatch(normalizedSheet, mergedPatch, new Set(), settings.nestDirection === "Y" ? "Y" : "X", true);
+    const bounds = getSheetBounds(normalizedSheet);
     pushUndoSnapshot();
-    setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, spaced.patch));
-    const axisLabel = res.flipX && res.flipY ? "X+Y" : res.flipX ? "X" : "Y";
+    setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, mergedPatch));
+    const axisLabel = res.rotate180 ? "180° rigid" : res.flipX && res.flipY ? "X+Y" : res.flipX ? "X" : "Y";
     emitToast(
-      `Flipped Sheet #${sheet.index + 1} (${axisLabel}, parts kept un-mirrored) to place ${res.targetName || "largest part"} bottom-left · ${spaced.minGapMm.toFixed(2)}mm gap.`,
-      spaced.allClear ? "ok" : "warn",
+      `Flipped Sheet #${sheet.index + 1} (${axisLabel}, parts kept un-mirrored) to place ${res.targetName || "largest part"} bottom-left · ${bounds.minGapMm.toFixed(2)}mm gap.`,
+      "ok",
     );
   };
 
   const handleGroupMove = (sheet: Sheet, keys: ReadonlySet<string>, dx: number, dy: number) => {
-    if (!setManualSheetPlacements || keys.size === 0) return;
-    if (sheet.placed.some((p) => p.instanceKey && keys.has(p.instanceKey) && isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey)) || (sheet.key && isSheetFrozen(cutState, sheet.key, sheet.index))) {
-      emitToast("This board is marked Cut (Frozen) — unmark and click Re-nest Uncut Parts to unlock.", "warn");
-      return;
-    }
-    const res = buildGroupMovePatch(sheet, keys, dx, dy, { lockedInstanceKeys: cncLockedInstanceKeys });
-    if (res.count === 0) return;
-    pushUndoSnapshot();
-    const spaced = applyAutoSpaceToPatch(sheet, res.patch, keys, settings.nestDirection === "Y" ? "Y" : "X", !freeDragEnabled);
-    setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, spaced.patch));
-    if (spaced.autoMovedCount > 0) {
-      emitToast(
-        spaced.allClear
-          ? `Moved group & auto-spaced ${spaced.autoMovedCount} part${spaced.autoMovedCount === 1 ? "" : "s"} (${spaced.minGapMm.toFixed(2)}mm gap · ${spaced.marginMm.toFixed(2)}mm border).`
-          : `Moved group — ${spaced.stillCollidingCount + spaced.stillOutOfBoundsCount} part${spaced.stillCollidingCount + spaced.stillOutOfBoundsCount === 1 ? "" : "s"} still need room for ${spaced.minGapMm.toFixed(2)}mm gap.`,
-        spaced.allClear ? "ok" : "warn",
-      );
-    }
+    handleExactGapNudge(sheet, keys, dx, dy);
   };
 
   const handleGroupMirror = (sheet: Sheet, keys: ReadonlySet<string>, axis: "x" | "y", flipPartFlags: boolean) => {
@@ -1841,17 +1898,25 @@ export function NestingTab({
       emitToast("This board is marked Cut (Frozen) — unmark and click Re-nest Uncut Parts to unlock.", "warn");
       return;
     }
-    const res = buildGroupMirrorPatch(sheet, keys, axis, { flipPartFlags, lockedInstanceKeys: cncLockedInstanceKeys });
-    if (res.count === 0) {
-      emitToast("No movable parts selected to mirror.", "warn");
+    const normalizedSheet: Sheet = {
+      ...sheet,
+      sheetW: sheet.sheetW || settings.sheetW,
+      sheetH: sheet.sheetH || settings.sheetH,
+    };
+    const bounds = getSheetBounds(normalizedSheet);
+    const res = buildSafeExactCenterMirrorPatch(normalizedSheet, axis, keys, bounds, {
+      flipPartFlags,
+      lockedInstanceKeys: cncLockedInstanceKeys,
+    });
+    if (!res.ok) {
+      emitToast(res.message ?? "Cannot mirror selected group safely.", "warn");
       return;
     }
     pushUndoSnapshot();
-    const spaced = applyAutoSpaceToPatch(sheet, res.patch, keys, settings.nestDirection === "Y" ? "Y" : "X", !freeDragEnabled);
-    setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, spaced.patch));
+    setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, res.patch));
     emitToast(
-      `Mirrored ${res.count} selected part${res.count === 1 ? "" : "s"} ${axis === "x" ? "horizontally (X)" : "vertically (Y)"}${flipPartFlags ? " (geometry flipped)" : " (positions rearranged)"} · ${spaced.minGapMm.toFixed(2)}mm gap kept.`,
-      spaced.allClear ? "ok" : "warn",
+      `Mirrored ${res.mirroredCount} selected part${res.mirroredCount === 1 ? "" : "s"} ${axis === "x" ? "horizontally (X)" : "vertically (Y)"}${flipPartFlags ? " (geometry flipped)" : " (exact center · un-mirrored)"} · ${bounds.minGapMm.toFixed(2)}mm gap kept.`,
+      "ok",
     );
   };
 
@@ -2159,10 +2224,10 @@ export function NestingTab({
           }
           if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown") {
             e.preventDefault();
-            const step = e.shiftKey ? 10 : 1;
-            const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
-            const dy = e.key === "ArrowUp" ? step : e.key === "ArrowDown" ? -step : 0;
-            handleGroupMove(selectedGroupInfo.sheet, selectedGroupKeys, dx, dy);
+            const bounds = getSheetBounds(selectedGroupInfo.sheet);
+            const step = resolveArrowStepMm(nudgeStepMode, bounds.minGapMm, { shiftKey: e.shiftKey, altKey: e.altKey });
+            const { dx, dy } = visualArrowToCanonDelta(e.key, step, settings.nestFrom);
+            handleExactGapNudge(selectedGroupInfo.sheet, selectedGroupKeys, dx, dy);
             return;
           }
         }
@@ -2224,21 +2289,16 @@ export function NestingTab({
           emitToast("This board is marked Cut (Frozen) — unmark and click Re-nest Uncut Parts to unlock.", "warn");
           return;
         }
-        const step = e.shiftKey ? 10 : 1;
-        const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
-        const dy = e.key === "ArrowUp" ? step : e.key === "ArrowDown" ? -step : 0;
-        const curDeg = effectiveRotDeg(placed);
-        commitPlacedMove(ikey, sheet.index, placed.x + dx, placed.y + dy, placed.rotated, {
-          rotDeg: curDeg,
-          mirrorX: placed.mirrorX,
-          mirrorY: placed.mirrorY,
-        });
+        const bounds = getSheetBounds(sheet);
+        const step = resolveArrowStepMm(nudgeStepMode, bounds.minGapMm, { shiftKey: e.shiftKey, altKey: e.altKey });
+        const { dx, dy } = visualArrowToCanonDelta(e.key, step, settings.nestFrom);
+        handleExactGapNudge(sheet, new Set([ikey]), dx, dy);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedPlacement, selectedPlacedKey, selectedGroupInfo, selectedGroupKeys, swapArmedKey, manualUndoStack, manualRedoStack, manualSheetPlacements, setManualSheetPlacements, cutState, freeDragEnabled]);
+  }, [selectedPlacement, selectedPlacedKey, selectedGroupInfo, selectedGroupKeys, swapArmedKey, manualUndoStack, manualRedoStack, manualSheetPlacements, setManualSheetPlacements, cutState, freeDragEnabled, nudgeStepMode, settings.nestFrom, settings.bitDiameter, settings.partClearance, settings.sheetMargin]);
   const openSheetsPdf = (refs: typeof previewRefs, title: string) => {
     const drawings = new Map(
       Array.from(document.querySelectorAll<SVGSVGElement>(".nest-sheet-card svg[data-nesting-sheet-key]"))
@@ -3244,13 +3304,24 @@ export function NestingTab({
                   {grpFrozen && <Chip tone="green"><Lock size={10} /> Frozen</Chip>}
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
-                  <div className="inline-flex items-center gap-0.5">
-                    <Btn size="sm" onClick={() => setNudgeStep((s) => (s === 1 ? 10 : 1))} title="Toggle nudge increment (1mm / 10mm)">{nudgeStep}mm</Btn>
-                    <Btn size="sm" disabled={grpFrozen} onClick={() => handleGroupMove(sheet, grpKeys, -nudgeStep, 0)} aria-label="Move group left"><ArrowLeft size={11} /></Btn>
-                    <Btn size="sm" disabled={grpFrozen} onClick={() => handleGroupMove(sheet, grpKeys, nudgeStep, 0)} aria-label="Move group right"><ArrowRight size={11} /></Btn>
-                    <Btn size="sm" disabled={grpFrozen} onClick={() => handleGroupMove(sheet, grpKeys, 0, -nudgeStep)} aria-label="Move group down"><ArrowDown size={11} /></Btn>
-                    <Btn size="sm" disabled={grpFrozen} onClick={() => handleGroupMove(sheet, grpKeys, 0, nudgeStep)} aria-label="Move group up"><ArrowUp size={11} /></Btn>
-                  </div>
+                  {(() => {
+                    const grpBounds = getSheetBounds(sheet);
+                    const grpStepMm = resolveArrowStepMm(nudgeStepMode, grpBounds.minGapMm);
+                    const grpLabel = nudgeStepMode === "gap" ? `Gap ${grpBounds.minGapMm.toFixed(2)}mm` : `${nudgeStepMode}mm`;
+                    const stepArrow = (k: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown") => {
+                      const { dx, dy } = visualArrowToCanonDelta(k, grpStepMm, settings.nestFrom);
+                      handleExactGapNudge(sheet, grpKeys, dx, dy);
+                    };
+                    return (
+                      <div className="inline-flex items-center gap-0.5">
+                        <Btn size="sm" onClick={cycleNudgeStepMode} title="Cycle step size: Exact sheet gap / 1mm / 10mm (Shift = 10×, Alt = 1mm fine)">{grpLabel}</Btn>
+                        <Btn size="sm" disabled={grpFrozen} onClick={() => stepArrow("ArrowLeft")} aria-label="Move group left"><ArrowLeft size={11} /></Btn>
+                        <Btn size="sm" disabled={grpFrozen} onClick={() => stepArrow("ArrowRight")} aria-label="Move group right"><ArrowRight size={11} /></Btn>
+                        <Btn size="sm" disabled={grpFrozen} onClick={() => stepArrow("ArrowDown")} aria-label="Move group down"><ArrowDown size={11} /></Btn>
+                        <Btn size="sm" disabled={grpFrozen} onClick={() => stepArrow("ArrowUp")} aria-label="Move group up"><ArrowUp size={11} /></Btn>
+                      </div>
+                    );
+                  })()}
                   <Btn size="sm" disabled={grpFrozen} onClick={() => handleGroupRotate(sheet, grpKeys)} title="Rotate entire selected group 90° CW around its center (R)">
                     <RotateCw size={11} /> 90°
                   </Btn>
@@ -3342,10 +3413,16 @@ export function NestingTab({
               placed.mirrorX ? " ↔X" : "",
               placed.mirrorY ? " ↕Y" : "",
             ].join("");
+            const partBounds = getSheetBounds(sheet);
+            const partStepMm = resolveArrowStepMm(nudgeStepMode, partBounds.minGapMm);
+            const partStepLabel = nudgeStepMode === "gap" ? `Gap ${partBounds.minGapMm.toFixed(2)}mm` : `${nudgeStepMode}mm`;
             const applyBoardCorner = (nextCanonX: number, nextCanonY: number) => {
               commitPlacedMove(ikey, sheet.index, nextCanonX, nextCanonY, placed.rotated, partXform);
             };
-            const nudge = (dx: number, dy: number) => applyBoardCorner(placed.x + dx, placed.y + dy);
+            const nudgeKey = (k: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown") => {
+              const { dx, dy } = visualArrowToCanonDelta(k, partStepMm, settings.nestFrom);
+              handleExactGapNudge(sheet, new Set([ikey]), dx, dy);
+            };
             return (
               <>
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -3418,11 +3495,11 @@ export function NestingTab({
                   </span>
                   <span className="h-4 w-px bg-slate-300 dark:bg-white/[0.1]" />
                   <div className="inline-flex items-center gap-0.5">
-                    <Btn size="sm" onClick={() => setNudgeStep((s) => (s === 1 ? 10 : 1))} title="Toggle nudge increment (1mm / 10mm)">{nudgeStep}mm</Btn>
-                    <Btn size="sm" onClick={() => nudge(-nudgeStep, 0)} aria-label="Nudge left"><ArrowLeft size={11} /></Btn>
-                    <Btn size="sm" onClick={() => nudge(nudgeStep, 0)} aria-label="Nudge right"><ArrowRight size={11} /></Btn>
-                    <Btn size="sm" onClick={() => nudge(0, -nudgeStep)} aria-label="Nudge down"><ArrowDown size={11} /></Btn>
-                    <Btn size="sm" onClick={() => nudge(0, nudgeStep)} aria-label="Nudge up"><ArrowUp size={11} /></Btn>
+                    <Btn size="sm" onClick={cycleNudgeStepMode} title="Cycle step size: Exact sheet gap / 1mm / 10mm (Shift = 10×, Alt = 1mm fine)">{partStepLabel}</Btn>
+                    <Btn size="sm" onClick={() => nudgeKey("ArrowLeft")} aria-label="Nudge left"><ArrowLeft size={11} /></Btn>
+                    <Btn size="sm" onClick={() => nudgeKey("ArrowRight")} aria-label="Nudge right"><ArrowRight size={11} /></Btn>
+                    <Btn size="sm" onClick={() => nudgeKey("ArrowDown")} aria-label="Nudge down"><ArrowDown size={11} /></Btn>
+                    <Btn size="sm" onClick={() => nudgeKey("ArrowUp")} aria-label="Nudge up"><ArrowUp size={11} /></Btn>
                   </div>
                   <Btn size="sm" disabled={!canRotate} title={isLockedCut ? "Frozen cut sheet is locked" : placed.part.grain ? "Grain-locked part cannot rotate" : "Rotate placed part 90° clockwise (shortcut: R)"}
                     onClick={() => {
@@ -4283,8 +4360,9 @@ export function NestingTab({
               onToggleSnap={() => setSnapEnabled((s) => !s)}
               onToggleAutoPush={() => setAutoPushEnabled((s) => !s)}
               onToggleFreeDrag={toggleFreeDrag}
-              nudgeStep={nudgeStep}
-              onToggleNudgeStep={() => setNudgeStep((s) => (s === 1 ? 10 : 1))}
+              nudgeStepMode={nudgeStepMode}
+              onToggleNudgeStep={cycleNudgeStepMode}
+              onNudgeExactGap={setManualSheetPlacements ? handleExactGapNudge : undefined}
               onFixDrawerGrooves={setManualSheetPlacements ? handleFixSheetDrawerGrooves : undefined}
               swapArmedKey={swapArmedKey}
               onArmSwap={setManualSheetPlacements ? setSwapArmedKey : undefined}
@@ -4521,8 +4599,9 @@ function GroupView({
   onToggleSnap,
   onToggleAutoPush,
   onToggleFreeDrag,
-  nudgeStep = 10,
+  nudgeStepMode = "gap",
   onToggleNudgeStep,
+  onNudgeExactGap,
   onFixDrawerGrooves,
   swapArmedKey,
   onArmSwap,
@@ -4575,7 +4654,7 @@ function GroupView({
   onSwapPlacedParts?: (sourceKey: string, targetKey: string) => void;
   onMovePartToSheet?: (sourceKey: string, targetSheetIndex: number) => void;
   onShiftSheet?: (sheet: Sheet) => void;
-  onMirrorSheet?: (sheet: Sheet, axis: "x" | "y") => void;
+  onMirrorSheet?: (sheet: Sheet, axis: "x" | "y" | "xy") => void;
   onChangeSheetBit?: (sheet: Sheet, targetBitMm: 4 | 6) => void;
   onLargestBottomLeft?: (sheet: Sheet) => void;
   onPullSheetInside?: (sheet: Sheet) => void;
@@ -4590,8 +4669,9 @@ function GroupView({
   onToggleSnap?: () => void;
   onToggleAutoPush?: () => void;
   onToggleFreeDrag?: () => void;
-  nudgeStep?: 1 | 10;
+  nudgeStepMode?: NestStepMode;
   onToggleNudgeStep?: () => void;
+  onNudgeExactGap?: (sheet: Sheet, keys: ReadonlySet<string>, dx: number, dy: number) => void;
   onFixDrawerGrooves?: (sheet: Sheet) => void;
   swapArmedKey: string | null;
   onArmSwap?: (instanceKey: string | null) => void;
@@ -4736,8 +4816,9 @@ function GroupView({
               lockedInstanceKeys={lockedInstanceKeys}
               onToggleAutoPush={onToggleAutoPush}
               onToggleFreeDrag={onToggleFreeDrag}
-              nudgeStep={nudgeStep}
+              nudgeStepMode={nudgeStepMode}
               onToggleNudgeStep={onToggleNudgeStep}
+              onNudgeExactGap={onNudgeExactGap}
               onFixDrawerGrooves={onFixDrawerGrooves}
               swapArmedKey={swapArmedKey}
               onArmSwap={onArmSwap}
@@ -4902,8 +4983,9 @@ const SheetView = memo(function SheetView({
   onToggleSnap,
   onToggleAutoPush,
   onToggleFreeDrag,
-  nudgeStep = 10,
+  nudgeStepMode = "gap",
   onToggleNudgeStep,
+  onNudgeExactGap,
   onFixDrawerGrooves,
   swapArmedKey,
   onArmSwap,
@@ -4956,7 +5038,7 @@ const SheetView = memo(function SheetView({
   onMovePartToSheet?: (sourceKey: string, targetSheetIndex: number) => void;
   groupSheetOptions?: { index: number; partCount: number; frozen: boolean }[];
   onShiftSheet?: (sheet: Sheet) => void;
-  onMirrorSheet?: (sheet: Sheet, axis: "x" | "y") => void;
+  onMirrorSheet?: (sheet: Sheet, axis: "x" | "y" | "xy") => void;
   onChangeSheetBit?: (sheet: Sheet, targetBitMm: 4 | 6) => void;
   onLargestBottomLeft?: (sheet: Sheet) => void;
   onPullSheetInside?: (sheet: Sheet) => void;
@@ -4971,8 +5053,9 @@ const SheetView = memo(function SheetView({
   onToggleSnap?: () => void;
   onToggleAutoPush?: () => void;
   onToggleFreeDrag?: () => void;
-  nudgeStep?: 1 | 10;
+  nudgeStepMode?: NestStepMode;
   onToggleNudgeStep?: () => void;
+  onNudgeExactGap?: (sheet: Sheet, keys: ReadonlySet<string>, dx: number, dy: number) => void;
   onFixDrawerGrooves?: (sheet: Sheet) => void;
   swapArmedKey: string | null;
   onArmSwap?: (instanceKey: string | null) => void;
@@ -5387,7 +5470,7 @@ const SheetView = memo(function SheetView({
         } else {
           setZoomOpen(false);
         }
-      } else if (!inInput && onNavigateZoomSheet && globalSheetPos) {
+      } else if (!inInput && !selectedPlacedKey && (!selectedGroupKeys || selectedGroupKeys.size <= 1) && onNavigateZoomSheet && globalSheetPos) {
         if (event.key === "ArrowLeft" && globalSheetPos.index > 0) {
           event.preventDefault();
           onNavigateZoomSheet(-1);
@@ -5399,7 +5482,7 @@ const SheetView = memo(function SheetView({
     };
     window.addEventListener("keydown", handleKey, true);
     return () => window.removeEventListener("keydown", handleKey, true);
-  }, [zoomOpen, confirmZoomResetAll, clampAddMode, swapArmedKey, onArmSwap, onNavigateZoomSheet, globalSheetPos]);
+  }, [zoomOpen, confirmZoomResetAll, clampAddMode, swapArmedKey, onArmSwap, onNavigateZoomSheet, globalSheetPos, selectedPlacedKey, selectedGroupKeys]);
 
   const dxSign = S.nestFrom.includes("right") ? -1 : 1;
   const dySign = S.nestFrom.includes("bottom") ? -1 : 1;
@@ -6598,7 +6681,12 @@ const SheetView = memo(function SheetView({
         {mirrorPreviewAxis && !isFrozen && (() => {
           if (mirrorPreviewAxis.scope === "sheet") {
             const isX = mirrorPreviewAxis.axis === "x";
-            const mid = isX ? m + SW / 2 : m + SH / 2;
+            const sb = resolveSheetSafeBounds(liveCanonicalSheet, S, S.nestDirection === "Y" ? "Y" : "X");
+            const canonMid = isX ? sb.cx : sb.cy;
+            const dispMid = isX
+              ? (S.nestFrom.includes("right") ? SW - S.sheetMargin - canonMid : S.sheetMargin + canonMid)
+              : (S.nestFrom.includes("bottom") ? SH - S.sheetMargin - canonMid : S.sheetMargin + canonMid);
+            const mid = m + dispMid;
             return (
               <g pointerEvents="none">
                 <line
@@ -6610,9 +6698,9 @@ const SheetView = memo(function SheetView({
                   strokeWidth="4"
                   strokeDasharray="16 10"
                 />
-                <rect x={isX ? mid - 58 : m + SW / 2 - 58} y={isX ? m + 12 : mid - 14} width={116} height={24} rx={5} fill="#0284c7" opacity="0.94" />
+                <rect x={isX ? mid - 72 : m + SW / 2 - 72} y={isX ? m + 12 : mid - 14} width={144} height={24} rx={5} fill="#0284c7" opacity="0.94" />
                 <text x={isX ? mid : m + SW / 2} y={isX ? m + 28 : mid + 2} fill="#ffffff" fontSize="11.5" fontWeight="700" textAnchor="middle">
-                  {isX ? "↔ Mirror X" : "↕ Mirror Y"}
+                  {isX ? "↔ Exact Center X" : "↕ Exact Center Y"}
                 </text>
               </g>
             );
@@ -7897,13 +7985,21 @@ const SheetView = memo(function SheetView({
             const curDeg = effectiveRotDeg(p);
             const canRotate = !isFrozen && !p.part.grain && Boolean(onMovePlacedPart);
             const isMoved = Boolean(manualKeys?.has(ikey));
-            const moveBy = (dx: number, dy: number) => {
-              if (!onMovePlacedPart || isFrozen) return;
-              onMovePlacedPart(ikey, sheet.index, p.x + dx, p.y + dy, p.rotated, {
-                rotDeg: curDeg,
-                mirrorX: p.mirrorX,
-                mirrorY: p.mirrorY,
-              });
+            const zBounds = resolveSheetSafeBounds(liveCanonicalSheet, S, S.nestDirection === "Y" ? "Y" : "X");
+            const zStepMm = resolveArrowStepMm(nudgeStepMode, zBounds.minGapMm);
+            const zStepLabel = nudgeStepMode === "gap" ? `Gap ${zBounds.minGapMm.toFixed(2)}mm` : `${nudgeStepMode}mm`;
+            const moveByKey = (k: "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown") => {
+              if (isFrozen) return;
+              const { dx, dy } = visualArrowToCanonDelta(k, zStepMm, S.nestFrom);
+              if (onNudgeExactGap) {
+                onNudgeExactGap(sheet, new Set([ikey]), dx, dy);
+              } else if (onMovePlacedPart) {
+                onMovePlacedPart(ikey, sheet.index, p.x + dx, p.y + dy, p.rotated, {
+                  rotDeg: curDeg,
+                  mirrorX: p.mirrorX,
+                  mirrorY: p.mirrorY,
+                });
+              }
             };
             return (
               <div className="mb-2 shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/35 bg-sky-50/95 dark:bg-[#0d1929] px-3 py-1.5 text-[11px]">
@@ -7918,20 +8014,20 @@ const SheetView = memo(function SheetView({
                 </div>
                 <div className="flex flex-wrap items-center gap-1">
                   {onToggleNudgeStep && (
-                    <Btn size="sm" onClick={onToggleNudgeStep} title="Toggle nudge step (1mm / 10mm)">
-                      {nudgeStep}mm
+                    <Btn size="sm" onClick={onToggleNudgeStep} title="Cycle step size: Exact sheet gap / 1mm / 10mm (Shift = 10×, Alt = 1mm fine)">
+                      {zStepLabel}
                     </Btn>
                   )}
-                  <Btn size="sm" disabled={isFrozen || !onMovePlacedPart} onClick={() => moveBy(-nudgeStep, 0)} aria-label="Nudge left">
+                  <Btn size="sm" disabled={isFrozen || (!onNudgeExactGap && !onMovePlacedPart)} onClick={() => moveByKey("ArrowLeft")} aria-label="Nudge left">
                     <ArrowLeft size={11} />
                   </Btn>
-                  <Btn size="sm" disabled={isFrozen || !onMovePlacedPart} onClick={() => moveBy(nudgeStep, 0)} aria-label="Nudge right">
+                  <Btn size="sm" disabled={isFrozen || (!onNudgeExactGap && !onMovePlacedPart)} onClick={() => moveByKey("ArrowRight")} aria-label="Nudge right">
                     <ArrowRight size={11} />
                   </Btn>
-                  <Btn size="sm" disabled={isFrozen || !onMovePlacedPart} onClick={() => moveBy(0, -nudgeStep)} aria-label="Nudge down">
+                  <Btn size="sm" disabled={isFrozen || (!onNudgeExactGap && !onMovePlacedPart)} onClick={() => moveByKey("ArrowDown")} aria-label="Nudge down">
                     <ArrowDown size={11} />
                   </Btn>
-                  <Btn size="sm" disabled={isFrozen || !onMovePlacedPart} onClick={() => moveBy(0, nudgeStep)} aria-label="Nudge up">
+                  <Btn size="sm" disabled={isFrozen || (!onNudgeExactGap && !onMovePlacedPart)} onClick={() => moveByKey("ArrowUp")} aria-label="Nudge up">
                     <ArrowUp size={11} />
                   </Btn>
                   <Btn
