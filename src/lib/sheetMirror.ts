@@ -531,6 +531,18 @@ export function buildSafeExactCenterMirrorPatch(
       if (p.x + p.w > maxRight) maxRight = p.x + p.w;
       if (p.y + p.h > maxTop) maxTop = p.y + p.h;
     }
+  } else {
+    // Whole-sheet mirror must never fail just because already-nested parts sit flush
+    // against a tighter or asymmetric sheet margin than bounds.min*/bounds.max*.
+    // Expanding the reflection frame to include the sheet's own occupied extent keeps
+    // every part inside the sheet's existing margins while preserving exact gaps.
+    for (const idx of targetIndices) {
+      const p = sheet.placed[idx];
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x + p.w > maxRight) maxRight = p.x + p.w;
+      if (p.y + p.h > maxTop) maxTop = p.y + p.h;
+    }
   }
 
   const targetSet = new Set(targetIndices);
@@ -574,15 +586,18 @@ export function buildSafeExactCenterMirrorPatch(
     let outCount = 0;
     let overlapCount = 0;
     let polyOverlapCount = 0;
+    const checkX = mode === "x" || mode === "xy";
+    const checkY = mode === "y" || mode === "xy";
+    const limitMinX = isSheetScope ? minX : bounds.minX;
+    const limitMaxRight = isSheetScope ? maxRight : bounds.maxRight;
+    const limitMinY = isSheetScope ? minY : bounds.minY;
+    const limitMaxTop = isSheetScope ? maxTop : bounds.maxTop;
 
     for (const idx of targetIndices) {
       const p = nextPlaced[idx];
-      if (
-        p.x < bounds.minX - tol ||
-        p.y < bounds.minY - tol ||
-        p.x + p.w > bounds.maxRight + tol ||
-        p.y + p.h > bounds.maxTop + tol
-      ) {
+      const badX = checkX && (p.x < limitMinX - tol || p.x + p.w > limitMaxRight + tol);
+      const badY = checkY && (p.y < limitMinY - tol || p.y + p.h > limitMaxTop + tol);
+      if (badX || badY) {
         outCount += 1;
       }
     }

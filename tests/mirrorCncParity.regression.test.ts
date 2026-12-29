@@ -413,4 +413,53 @@ for (const rotDeg of rots) {
   assert.equal(rot180.patch["poly-b"].mirrorY, false);
 }
 
+// 8. Whole-sheet Y & X mirror succeed even when 4 existing parts sit flush at tighter/asymmetric margins
+{
+  const mk = (id: string, x: number, y: number, w: number, h: number): PlacedPart => ({
+    part: { ...part, name: `Part ${id}`, w, h },
+    x,
+    y,
+    w,
+    h,
+    rotated: false,
+    rotDeg: 0,
+    instanceKey: id,
+  });
+  const p1 = mk("e1", 0, 0, 300, 500);
+  const p2 = mk("e2", 310, 0, 300, 500);
+  const p3 = mk("e3", 900, 100, 300, 500);
+  const p4 = mk("e4", 900, 1920, 300, 500);
+  const sheet = makeSheetWithPart(p1, 1220, 2440);
+  sheet.placed = [p1, p2, p3, p4];
+  // Tighter safe bounds simulating asymmetric edge-margin difference (all 4 parts sit slightly outside bounds)
+  const bounds = {
+    sheetW: 1220,
+    sheetH: 2440,
+    baseMargin: 4,
+    bitMm: 6,
+    minGapMm: 6.01,
+    margins: { left: 8, right: 24, bottom: 8, top: 24 },
+    minX: 4,
+    minY: 4,
+    maxRight: 1192,
+    maxTop: 2412,
+    cx: 598,
+    cy: 1208,
+  };
+  const mirY = buildSafeExactCenterMirrorPatch(sheet, "y", null, bounds, { flipPartFlags: false });
+  assert.equal(mirY.ok, true, `Whole-sheet Y mirror should not fail on existing edge parts: ${mirY.message}`);
+  assert.equal(mirY.mirroredCount, 4);
+  assert.equal(mirY.patch["e1"].y, 1920);
+  assert.equal(mirY.patch["e4"].y, 0);
+  assert.equal(mirY.patch["e1"].x, 0);
+  assert.equal(mirY.patch["e1"].mirrorY, false);
+
+  const mirX = buildSafeExactCenterMirrorPatch(sheet, "x", null, bounds, { flipPartFlags: false });
+  assert.equal(mirX.ok, true, `Whole-sheet X mirror should not fail on existing edge parts: ${mirX.message}`);
+  assert.equal(mirX.mirroredCount, 4);
+  assert.equal(mirX.patch["e1"].x, 900);
+  assert.equal(mirX.patch["e3"].x, 0);
+  assert.equal(mirX.patch["e1"].mirrorX, false);
+}
+
 console.log("mirrorCncParity.regression.test: ALL PASSED");
