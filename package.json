@@ -2,7 +2,7 @@
   "name": "cnc-cabinet-designer-pro",
   "private": true,
   "version": "16.0.0",
-  "description": "CNC Cabinet Designer Pro — Offline CAD/CAM cabinet design, room planner, nesting, and G-code workbench",
+  "description": "CNC Cabinet Designer Pro \u2014 Offline CAD/CAM cabinet design, room planner, nesting, and G-code workbench",
   "author": "CNC Cabinet Designer Pro",
   "main": "electron/main.cjs",
   "type": "module",
@@ -65,7 +65,8 @@
     "test:assemblyQa": "esbuild tests/assemblyQa.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/assemblyQa.cjs --log-level=warning && node .tmp/assemblyQa.cjs",
     "test:drawingImport": "esbuild tests/drawingImport.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/drawingImport.cjs --log-level=warning && node .tmp/drawingImport.cjs",
     "test:dxfImport": "esbuild tests/dxfImport.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/dxfImport.cjs --log-level=warning && node .tmp/dxfImport.cjs",
-    "test:roomAssembly": "esbuild tests/roomAssembly.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/roomAssembly.cjs --log-level=warning && node .tmp/roomAssembly.cjs"
+    "test:roomAssembly": "esbuild tests/roomAssembly.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/roomAssembly.cjs --log-level=warning && node .tmp/roomAssembly.cjs",
+    "test:doorDrawer": "esbuild tests/doorDrawerOpen.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/doorDrawer.cjs --log-level=warning && node .tmp/doorDrawer.cjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

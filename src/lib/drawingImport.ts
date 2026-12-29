@@ -986,6 +986,7 @@ function buildDoorSpec(item: DrawingExtractedCabinet, settings: Settings): DoorS
       return mkDoor("single", {
         style: "overlay",
         swing: "left",
+        liftUp: true,
         material: "mdf",
         mdfThk: settings.mdfThk,
         handlePos: "bottom",

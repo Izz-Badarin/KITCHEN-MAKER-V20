@@ -576,7 +576,7 @@ interface DoorAnim {
   base: number; // base rotation.y (swing) or base position.x (slide)
   sign: number;
   cur: number;
-  mode: "swing" | "slide";
+  mode: "swing" | "slide" | "flap";
   dist: number; // slide distance for sliding doors
 }
 interface DrawerAnim {
@@ -584,6 +584,8 @@ interface DrawerAnim {
   baseZ: number;
   dist: number;
   cur: number;
+  /** Internal drawer behind a door: only slides out once doors are open. */
+  hidden?: boolean;
 }
 
 export interface BuiltCabinet {
@@ -596,7 +598,30 @@ export interface BuiltCabinet {
   depth: number;
 }
 
-const OPEN_ANGLE = (108 * Math.PI) / 180;
+const OPEN_ANGLE = (100 * Math.PI) / 180;
+const FLAP_OPEN_ANGLE = (100 * Math.PI) / 180;
+
+/**
+ * Apply door/drawer open transforms in cabinet-local space (front = +z).
+ * Swing doors rotate about their vertical hinge edge outward; lift-up
+ * flaps rotate about their TOP edge so the bottom edge lifts up and out;
+ * sliding doors translate sideways; drawers translate along +z (the
+ * cabinet front normal) with front + box together. Parent room rotation
+ * (back 0 / left 90 / island 180 / right 270) carries these local
+ * motions to the correct world direction. Exported for tests.
+ */
+export function applyBuiltOpenState(b: BuiltCabinet, doorsOpen: boolean, drawersOpen: boolean, instant = false) {
+  for (const d of b.doors) {
+    if (instant) d.cur = doorsOpen ? 1 : 0;
+    if (d.mode === "swing") d.node.rotation.y = d.base + d.sign * d.cur * OPEN_ANGLE;
+    else if (d.mode === "flap") d.node.rotation.x = -d.cur * FLAP_OPEN_ANGLE;
+    else d.node.position.x = d.base + d.sign * d.cur * d.dist;
+  }
+  for (const dr of b.drawers) {
+    if (instant) dr.cur = drawersOpen && (!dr.hidden || doorsOpen) ? 1 : 0;
+    dr.node.position.z = dr.baseZ + dr.cur * dr.dist;
+  }
+}
 
 /* ================= cabinet builder (mm space) ================= */
 
@@ -1236,9 +1261,15 @@ function buildColumn3D(
           sub.drawers.forEach((sdr) => {
             const fh2 = sdr.frontHeight - gap;
             const bd = Math.min(d - 60, sdr.slideDepthCm * 10 - 7);
+            // Group at the front plane so the internal drawer slides out
+            // with the Drawers toggle (once its door is open).
+            const dg = new THREE.Group();
+            dg.position.set(faceCx, sdy + fh2 / 2, d);
             const bx = box(Math.max(80, clearW - 90), Math.max(60, fh2 - 20), bd, drawerBoxMat, "drawer", false);
-            bx.position.set(faceCx, sdy + fh2 / 2, d - bd / 2 - 10);
-            wg.add(bx);
+            bx.position.set(0, 0, -bd / 2 - 10);
+            dg.add(bx);
+            wg.add(dg);
+            drawersAcc.push({ node: dg, baseZ: d, dist: bd * 0.6, cur: 0, hidden: true });
             sdy += sdr.frontHeight;
           });
         }
@@ -1298,7 +1329,20 @@ function buildColumn3D(
         const bk = box(backW, Math.min(drawerSettings.kitchenDrawerBackMaxHeight, fh * 0.5), drawerSettings.kitchenDrawerBoxThk * drawerSettings.kitchenDrawerBottomThicknessRatio, drawerBoxMat, "drawer", false);
         bk.position.set(0, -fh / 2 + drawerSettings.kitchenDrawerBackYOffset, -S.mdfThk / 2 - gap - hiddenInsetZ - bd + drawerSettings.kitchenDrawerBackInset);
         dg.add(bk);
-        drawersAcc.push({ node: dg, baseZ: frontZ, dist: bd * 0.6, cur: 0 });
+        // Drawer box sides so an open drawer reads as a real box (front,
+        // bottom, back AND sides move together), not a floating front.
+        const sideH = Math.max(50, Math.min(fh * 0.55, 190));
+        const sideThk = Math.max(8, drawerSettings.kitchenDrawerBoxThk);
+        for (const sx of [-1, 1]) {
+          const side = box(sideThk, sideH, bd, drawerBoxMat, "drawer", false);
+          side.position.set(
+            sx * (botW / 2 - sideThk / 2),
+            -fh / 2 + drawerSettings.kitchenDrawerBottomYOffset + sideH / 2,
+            -S.mdfThk / 2 - gap - hiddenInsetZ - bd / 2,
+          );
+          dg.add(side);
+        }
+        drawersAcc.push({ node: dg, baseZ: frontZ, dist: bd * 0.6, cur: 0, hidden: !!dr.hidden });
       } else {
         const dims = drawerBoxDims(effectiveFaceW, dr, drawerSettings, cab);
         const sd = Math.min(d - 60, dims.boxD);
@@ -1320,7 +1364,7 @@ function buildColumn3D(
         const bBot = box(boxW - drawerSettings.drawerThk, drawerSettings.drawerBottomThk, sd - 10, mats.back, "drawer", false);
         bBot.position.set(0, -fh / 2 + 30 + 4, -S.mdfThk / 2 - gap - sd / 2);
         dg.add(bBot);
-        drawersAcc.push({ node: dg, baseZ: frontZ, dist: sd * 0.62, cur: 0 });
+        drawersAcc.push({ node: dg, baseZ: frontZ, dist: sd * 0.62, cur: 0, hidden: !!dr.hidden });
       }
       // handles only exist on a visible MDF front; hidden drawers never get one
       if (!dr.hidden && dr.frontMdf) {
@@ -1341,10 +1385,17 @@ function buildColumn3D(
     const suppressed3D = !!suppressDoor && col.door && !col.door.full;
     const drawDoor = cab.hasFronts !== false && col.door && !col.fixed && (col.drawers.length === 0 || allHidden3D) && !(skipFullDoors && col.door?.full) && !suppressed3D;
     if (drawDoor && col.door) {
-      if (col.door.full && fullH) {
-        buildDoor3D(S, faceW, faceCx, d, 0, fullH, col.door, wg, doors, T, gap, basePly, col.id, cab.panelOverrides, cabinetDoorFloorDatumMm(cab, S));
+      // Cabinets generated before DoorSpec.liftUp existed still carry the
+      // drawing note / name — honour it so existing projects' flaps lift
+      // up instead of side-swinging, without forcing a regenerate.
+      const doorSpec: DoorSpec =
+        col.door.liftUp || (col.door.type === "single" && /lift-up|flap/i.test(`${cab.name} ${cab.drawingRef?.translatedNotes ?? ""}`))
+          ? { ...col.door, liftUp: true }
+          : col.door;
+      if (doorSpec.full && fullH) {
+        buildDoor3D(S, faceW, faceCx, d, 0, fullH, doorSpec, wg, doors, T, gap, basePly, col.id, cab.panelOverrides, cabinetDoorFloorDatumMm(cab, S));
       } else {
-        buildDoor3D(S, faceW, faceCx, d, y0, rowH, col.door, wg, doors, T, gap, basePly, col.id, cab.panelOverrides, cabinetDoorFloorDatumMm(cab, S) + y0);
+        buildDoor3D(S, faceW, faceCx, d, y0, rowH, doorSpec, wg, doors, T, gap, basePly, col.id, cab.panelOverrides, cabinetDoorFloorDatumMm(cab, S) + y0);
       }
     }
 
@@ -1786,6 +1837,32 @@ function buildDoor3D(
     parent.add(g);
     return true;
   };
+
+  if (door.liftUp) {
+    // Lift-up flap (קלפה): ONE leaf hinged at the TOP edge. Pivot sits on
+    // the top front edge, leaf hangs below it; opening rotates about X so
+    // the bottom edge lifts up and out toward the user.
+    const panelKey = `door:${colId}:0`;
+    const pivot = new THREE.Group();
+    pivot.position.set(faceCx, y0 + gap + dh, d + thk / 2 + gap);
+    const dp = box(dw, dh, thk, doorMatForKey(panelKey), "door");
+    dp.position.set(0, -dh / 2, 0);
+    dp.userData.panelKey = panelKey;
+    dp.userData.isMdfDoor = door.material === "mdf";
+    dp.userData.isGlassDoor = door.material === "glass" || useBlackFrameGlass;
+    if (door.material === "glass" || useBlackFrameGlass) addGlassFrame(dp);
+    pivot.add(dp);
+    addDecorativeEngraving(pivot, 0);
+    const drewVisual = !useBlackFrameGlass && addVisualMdfHandle(pivot, 0, "right");
+    if (!drewVisual && door.hasHandle && !useBlackFrameGlass) {
+      const hb = handle(Math.min(320, dw * 0.5), "h");
+      hb.position.set(0, -dh + 42, thk / 2 + 10);
+      pivot.add(hb);
+    }
+    wg.add(pivot);
+    doors.push({ node: pivot, base: 0, sign: 1, cur: 0, mode: "flap", dist: 0 });
+    return;
+  }
 
   if (door.type === "sliding") {
     // two overlapping panels; open = slide apart horizontally
@@ -2848,19 +2925,17 @@ export class CabinetViewer {
         } else {
           d.cur = target;
         }
-        if (d.mode === "swing") d.node.rotation.y = d.base + d.sign * d.cur * OPEN_ANGLE;
-        else d.node.position.x = d.base + d.sign * d.cur * d.dist;
       });
       b.drawers.forEach((dr) => {
-        const target = this.drawersOpen ? 1 : 0;
+        const target = this.drawersOpen && (!dr.hidden || this.doorsOpen) ? 1 : 0;
         if (Math.abs(target - dr.cur) > 0.001) {
           dr.cur = THREE.MathUtils.damp(dr.cur, target, 9, dt);
           animating = true;
         } else {
           dr.cur = target;
         }
-        dr.node.position.z = dr.baseZ + dr.cur * dr.dist;
       });
+      applyBuiltOpenState(b, this.doorsOpen, this.drawersOpen);
     });
 
     this.renderer.render(this.scene, this.camera);
@@ -2977,6 +3052,7 @@ export class CabinetViewer {
           }
         }
         bc.dims.visible = opts.showDims;
+        applyBuiltOpenState(bc, this.doorsOpen, this.drawersOpen, true);
         this.builtWrap.add(bc.group);
         this.built.push(bc);
         this.lastDimsData.push({ cab, S });

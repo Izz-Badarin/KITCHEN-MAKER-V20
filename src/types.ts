@@ -173,6 +173,8 @@ export interface DoorSpec {
    * WHOLE carcass height (all rows / all stacked boxes) — one long door part.
    */
   full?: boolean;
+  /** Lift-up flap (קלפה): hinged at the TOP edge, opens upward/outward in 3D instead of side-swinging. */
+  liftUp?: boolean;
   /**
    * Hinge count override for this door (universal 35mm hinges). undefined =
    * auto by leaf height (<900→2 · 900-1799→3 · 1800-2399→4 · 2400-2999→5 ·
