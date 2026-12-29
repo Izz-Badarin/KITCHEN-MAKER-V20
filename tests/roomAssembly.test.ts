@@ -105,7 +105,7 @@ function testFullRoomLayout() {
   // Upper oak row keeps its elevation above the base row and shallow depth.
   assert.ok(placed(a2Oak).layout!.y >= 870, "oak upper sits above base cabinets");
   assert.equal(placed(a2Oak).plan!.z + a2Oak.depth, layout.roomDepthMm);
-  assert.equal(placed(a2Oak).roomFinishColor, "#b07d4f", "oak front colour");
+  assert.equal(placed(a2Oak).roomFinishColor, "#a9743f", "oak front colour");
   // Left wall (L-shape): flush to left wall, facing into room (rot 90),
   // drawing-left cabinet at the back corner, clear of the back run.
   assert.equal(placed(a1Base).plan?.rotDeg, 90);
@@ -157,7 +157,34 @@ function testFullRoomLayout() {
   assert.equal(layout.room.walls.length, 3);
   assert.equal(layout.room.openings?.length, 1);
   assert.equal(layout.room.openings?.[0].kind, "window");
+  // Drawing window 2690 wide clamped into this miniature room, sill/head
+  // from the sheet (950 + 1190 = 2140 oak underside).
+  const win = layout.room.openings![0];
+  assert.equal(win.widthMm, Math.min(2690, layout.roomWidthMm));
+  assert.equal(win.offsetMm, Math.max(0, Math.min(1860, layout.roomWidthMm - win.widthMm)));
+  assert.equal(win.heightMm, 1190);
+  assert.equal(win.sillMm, 950);
+  assert.equal(win.label, "Window 2690×1240 (drawing, sill approx)");
   assert.equal(layout.room.countertop.autoFromBase, true);
+  assert.equal(layout.room.countertop.thickness, 30);
+  assert.equal(layout.room.countertop.backsplashH, 600, "stone splashback hint");
+  // B1 oak middle band decor (390 at y=1400) in the glass front plane;
+  // no arch cabinet in this fixture, so no arch frame fillers.
+  const band = layout.room.fillers.filter((f) => f.id === "drawing-b1-oak-band");
+  assert.equal(band.length, 1, "B1 oak band present");
+  assert.equal(band[0].y, 1400);
+  assert.equal(band[0].height, 390);
+  assert.equal(band[0].width, glass.width);
+  assert.equal(band[0].x, placed(glass).plan!.x);
+  assert.equal(band[0].z, placed(glass).plan!.z + glass.depth + 2);
+  assert.equal(band[0].depth, 18);
+  assert.equal(band[0].mat, "mdf");
+  assert.equal(band[0].finish, "oak");
+  assert.equal(layout.room.fillers.some((f) => f.id.startsWith("drawing-arch-frame")), false);
+  // Display handle styles on clones only: flap -> rail, glass -> bar.
+  assert.equal(placed(a2Oak).handleStyle, "rail", "flap upper clone rail handle");
+  assert.equal(placed(glass).handleStyle, "bar", "glass clone bar handle");
+  assert.equal(a2Oak.handleStyle, undefined, "original cabinet untouched");
   assert.ok(layout.roomHeightMm >= 3250, "room height clears tallest cabinet");
   // Originals untouched (display clones only).
   assert.equal(a2Base.plan, undefined);
@@ -194,8 +221,16 @@ function testClassifyAndColors() {
   assert.equal(placement.get("Wall B"), "back", "longest wall is back when unnamed");
   assert.equal(placement.get("Wall A"), "left", "main remaining wall is left (L-shape)");
   assert.equal(placement.get("Kitchen Island"), "island");
-  assert.equal(drawingFrontColor(drawingCab("wall", 600, 500, 326, "Oak flap")), "#b07d4f");
-  assert.equal(drawingFrontColor(drawingCab("wall", 600, 710, 576, "FENIX flap")), "#f2efe9");
+  assert.equal(drawingFrontColor(drawingCab("wall", 600, 500, 326, "Oak flap")), "#a9743f");
+  assert.equal(drawingFrontColor(drawingCab("wall", 600, 710, 576, "FENIX flap")), "#f4f1ea");
+  // Arch surround is oak (stone shelves / tile back are not the front);
+  // glass is checked before arch.
+  assert.equal(
+    drawingFrontColor(drawingCab("wall", 860, 1190, 326, "Arch niche — oak frame, stone shelves, patterned tile back")),
+    "#a9743f",
+    "arch front colour is oak, not stone tint",
+  );
+  assert.equal(drawingFrontColor(drawingCab("wall", 600, 500, 326, "Glass arch display")), "#b9cdd6");
 }
 
 function testExactDrawingPositions() {
@@ -209,11 +244,113 @@ function testExactDrawingPositions() {
   const oak = layout.cabinets.find((c) => c.id === a2Oak.id)!;
   assert.equal(oak.layout?.y, 2140, "exact elevation kept");
   assert.equal(oak.plan?.x, 860, "exact x kept");
-  assert.equal(layout.room.fillers.length, 2, "island end fillers from 50mm offset");
-  assert.ok(layout.room.fillers.every((f) => f.width === 50));
+  const islandFillers = layout.room.fillers.filter((f) => f.label === "Island end filler");
+  assert.equal(islandFillers.length, 2, "island end fillers from 50mm offset");
+  assert.ok(islandFillers.every((f) => f.width === 50));
+}
+
+// Precision fixture at drawing scale: A2 back run 4760 long with the arch
+// niche at x=0 (860 wide), so the sheet window (offset 1860, width 2690)
+// fits unclamped; A1 left, island front, B1 glass front corner (L-shape).
+function testPrecisionWindowAndDecor() {
+  const at = (cab: Cabinet, x: number, y: number) => {
+    cab.drawingRef = { ...cab.drawingRef!, xPositionMm: x, elevationMm: y };
+    return cab;
+  };
+  const a1Base = drawingCab("cooktopBase", 900, 870, 576, "Magic corner cabinet (under hob)");
+  const a1Tall = drawingCab("tall", 600, 2040, 576, "Pantry oak cabinet — 60 wide");
+  const arch = at(
+    drawingCab("wall", 860, 1190, 326, "Arch niche — oak frame, stone shelves, patterned tile back"),
+    0,
+    950,
+  );
+  const bases = [860, 1860, 2860].map((x, i) =>
+    at(drawingCab("base", 1000, 870, 576, `Base cabinet ${i + 1} — 100 wide`), x, 0),
+  );
+  const baseD = at(drawingCab("base", 900, 870, 576, "Base cabinet 4 — 90 wide"), 3860, 0);
+  const liftUp = at(drawingCab("wall", 600, 500, 326, "Lift-up flap FENIX — 60 wide"), 3860, 2140);
+  const island1 = drawingCab("base", 800, 900, 776, "Island base cabinet — 80 wide (a)");
+  const island2 = drawingCab("base", 800, 900, 776, "Island base cabinet — 80 wide (b)");
+  const glass = drawingCab("tall", 600, 3250, 376, "Tall glass display cabinet — 60 wide");
+  const cabinets = [a1Base, a1Tall, arch, ...bases, baseD, liftUp, island1, island2, glass];
+  const runs = [
+    run("A1 Tall Wall", [
+      { cab: a1Base, row: 0, col: 0 },
+      { cab: a1Tall, row: 0, col: 1 },
+    ]),
+    run("A2 Window Wall", [
+      { cab: arch, row: 1, col: 0 },
+      ...bases.map((cab, i) => ({ cab, row: 0, col: i })),
+      { cab: baseD, row: 0, col: 3 },
+      { cab: liftUp, row: 1, col: 3 },
+    ]),
+    run("Island", [
+      { cab: island1, row: 0, col: 0 },
+      { cab: island2, row: 0, col: 1 },
+    ]),
+    run("B1 Glass Cabinet", [{ cab: glass, row: 0, col: 0 }]),
+  ];
+  const layout = buildDrawingRoomLayout(runs, cabinets, S);
+  assert.ok(layout);
+  // L-shape unchanged.
+  const placement = new Map(layout.runs.map((r) => [r.runName, r.placement]));
+  assert.equal(placement.get("A2 Window Wall"), "back");
+  assert.equal(placement.get("A1 Tall Wall"), "left");
+  assert.equal(placement.get("Island"), "island");
+  assert.equal(placement.get("B1 Glass Cabinet"), "front");
+  // Sheet window, unclamped at this room width.
+  assert.ok(layout.roomWidthMm >= 1860 + 2690);
+  const win = layout.room.openings![0];
+  assert.equal(win.widthMm, 2690);
+  assert.equal(win.offsetMm, 1860);
+  assert.equal(win.heightMm, 1190);
+  assert.equal(win.sillMm, 950);
+  assert.equal(win.label, "Window 2690×1240 (drawing, sill approx)");
+  assert.equal(layout.room.countertop.backsplashH, 600);
+  assert.equal(layout.room.countertop.thickness, 30);
+
+  const placed = (cab: Cabinet) => layout.cabinets.find((c) => c.id === cab.id)!;
+  // Arch clone: oak front, exact drawing x/elevation, on the back wall.
+  assert.equal(placed(arch).roomFinishColor, "#a9743f");
+  assert.equal(placed(arch).plan?.x, 0);
+  assert.equal(placed(arch).layout?.y, 950);
+  assert.equal(placed(liftUp).roomFinishColor, "#f4f1ea");
+  assert.equal(placed(liftUp).handleStyle, "rail", "lift-up clone rail handle");
+  assert.equal(placed(glass).handleStyle, "bar");
+  assert.ok(layout.cabinets.every((c) => c.methodId === null), "method follows active user");
+
+  // Arch oak frame fillers: left/right/top in the arch front plane.
+  const frame = layout.room.fillers.filter((f) => f.id.startsWith("drawing-arch-frame"));
+  assert.equal(frame.length, 3, "arch frame left+right+top");
+  assert.ok(frame.every((f) => f.mat === "mdf" && f.finish === "oak" && f.depth === 18));
+  const archClone = placed(arch);
+  assert.ok(frame.every((f) => f.z === archClone.plan!.z - 2 - 18), "2mm clear of arch front");
+  const byId = new Map(frame.map((f) => [f.id, f]));
+  assert.equal(byId.get("drawing-arch-frame-left")!.x, archClone.plan!.x);
+  assert.equal(byId.get("drawing-arch-frame-left")!.height, arch.height);
+  assert.equal(byId.get("drawing-arch-frame-right")!.x, archClone.plan!.x + arch.width - 40);
+  assert.equal(byId.get("drawing-arch-frame-top")!.y, 950 + arch.height - 40);
+  assert.equal(byId.get("drawing-arch-frame-top")!.width, arch.width - 80);
+  // B1 band present alongside.
+  assert.equal(layout.room.fillers.filter((f) => f.id === "drawing-b1-oak-band").length, 1);
+  // No decor panel overlaps any placed cabinet (3D).
+  for (const f of layout.room.fillers) {
+    for (const c of layout.cabinets) {
+      const side = c.plan!.rotDeg === 90 || c.plan!.rotDeg === 270;
+      const overlap =
+        f.x < c.plan!.x + (side ? c.depth : c.width) &&
+        c.plan!.x < f.x + f.width &&
+        f.z < c.plan!.z + (side ? c.width : c.depth) &&
+        c.plan!.z < f.z + f.depth &&
+        f.y < c.layout!.y + c.height &&
+        c.layout!.y < f.y + f.height;
+      assert.equal(overlap, false, `decor ${f.id} overlaps ${c.name}`);
+    }
+  }
 }
 
 testFullRoomLayout();
+testPrecisionWindowAndDecor();
 testExactDrawingPositions();
 testNoDrawingNoRoom();
 testWardrobeSingleWall();
