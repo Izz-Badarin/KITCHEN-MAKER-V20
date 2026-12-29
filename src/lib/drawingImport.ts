@@ -30,6 +30,9 @@ import {
 } from "./defaults";
 import { defaultManufacturingMethods, resolveCabinetShelfSettings } from "./polyboard";
 import { idbGet, idbRemove, idbSet } from "./storage";
+import { criticalDrawingWarnings } from "./drawingGuard";
+
+export { criticalDrawingWarnings, isCriticalDrawingWarning } from "./drawingGuard";
 
 /* ================= 1. Hebrew / Arabic -> English Translation Glossary ================= */
 
@@ -1309,6 +1312,18 @@ export function generateCabinetFromDrawingItem(
       xPositionMm: item.xPositionMm ?? null,
       elevationMm: item.elevationMm ?? null,
       stackLevel: item.stackLevel ?? null,
+      // Manufacturing-critical unverified dimensions travel with the
+      // cabinet so preflight can block CNC/nesting until verified (or an
+      // override is recorded). A recorded override on the previous
+      // generation is kept only while the same warnings still apply.
+      criticalWarnings: criticalDrawingWarnings(item),
+      criticalOverride:
+        existing?.drawingRef?.criticalOverride &&
+        JSON.stringify(existing.drawingRef.criticalWarnings ?? []) ===
+          JSON.stringify(criticalDrawingWarnings(item))
+          ? existing.drawingRef.criticalOverride
+          : null,
+      drawingThicknessMm: item.thicknessMm ?? null,
     },
   };
 

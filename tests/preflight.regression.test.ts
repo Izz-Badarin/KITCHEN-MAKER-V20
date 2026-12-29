@@ -55,4 +55,37 @@ assert.equal(badHoleReport.find((issue) => issue.message.includes("drilling hole
 const tightClearance = collectProductionIssues([], { ...settings, partClearance: settings.bitDiameter / 2 });
 assert.ok(tightClearance.some((issue) => issue.level === "warning" && issue.area === "Nesting" && issue.message.includes("less than the router bit diameter")), "unsafe cutter clearance is warned before nesting");
 
+// Drawing-import guard: critical unverified dimensions block; recorded
+// override downgrades to warning; 17 vs 16.5 thickness is flag-only.
+const guardCab = structuredClone(cabinet);
+guardCab.drawingRef = {
+  importId: "imp-guard", drawingCabId: "G01", pageIds: ["pg-1"], generatedAt: 0,
+  criticalWarnings: ["Depth UNKNOWN: assumption only - confirm before cutting."],
+  drawingThicknessMm: 17,
+};
+const guardReport = collectProductionIssues([guardCab], settings);
+assert.ok(guardReport.some((i) => i.level === "error" && i.cabinetId === guardCab.id && /Unverified drawing dimension/.test(i.message)),
+  "critical drawing warning is a blocking preflight error");
+assert.equal(summarizeProductionIssues(guardReport).state, "blocked");
+assert.ok(guardReport.some((i) => i.level === "warning" && /Drawing body thickness 17mm differs from app body thickness 16.5mm/.test(i.message)),
+  "17mm drawing vs 16.5mm app setting is a flag-only warning");
+const overrideCab = structuredClone(guardCab);
+overrideCab.drawingRef = { ...guardCab.drawingRef!, criticalOverride: { at: Date.UTC(2026, 11, 29), reason: "checked on site with client" } };
+const overrideReport = collectProductionIssues([overrideCab], settings);
+assert.ok(!overrideReport.some((i) => i.level === "error" && /Unverified drawing dimension/.test(i.message)),
+  "recorded override removes the blocking error");
+assert.ok(overrideReport.some((i) => i.level === "warning" && /override recorded 2026-12-29/.test(i.message)),
+  "recorded override stays visible as a warning");
+// Legacy cabinet (generated before the guard): notes fallback still blocks.
+const legacyCab = structuredClone(cabinet);
+legacyCab.drawingRef = {
+  importId: "imp-old", drawingCabId: "G02", pageIds: ["pg-1"], generatedAt: 0,
+  translatedNotes: "Method: Izzat (follows active user) · Depth UNKNOWN - do not cut.",
+};
+assert.ok(collectProductionIssues([legacyCab], settings)
+  .some((i) => i.level === "error" && /Unverified drawing dimension/.test(i.message)),
+  "legacy drawing notes with do-not-cut still block");
+// Verified/clean cabinet: no guard issue, CNC not broken.
+assert.ok(!collectProductionIssues([cabinet], settings).some((i) => /Unverified drawing dimension/.test(i.message)));
+
 console.log("PASS preflight: settings, cabinet geometry, generated holes/grooves, sheet fit, and nesting clearance");

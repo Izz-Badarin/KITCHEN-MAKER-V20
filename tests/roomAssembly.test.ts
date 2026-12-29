@@ -4,6 +4,7 @@ import {
   buildDrawingRoomLayout,
   classifyDrawingRuns,
   drawingFrontColor,
+  drawingFrontMaterialCode,
   hasDrawingRuns,
 } from "../src/lib/roomAssembly";
 import { generateRoomParts } from "../src/lib/polyboard";
@@ -343,7 +344,7 @@ function testPrecisionWindowAndDecor() {
   const splash = layout.room.fillers.filter((f) => f.id.startsWith("drawing-splashback-back") || f.id.startsWith("drawing-splashback-window"));
   assert.ok(splash.length >= 3, "splashback segments present");
   assert.ok(
-    splash.every((f) => f.decor === "stone" && f.displayOnly && f.z + f.depth === layout.roomDepthMm),
+    splash.every((f) => f.decor === "stone-a" && f.displayOnly && f.z + f.depth === layout.roomDepthMm),
     "splashback against back wall (not front edge), display only",
   );
   assert.ok(splash.some((f) => f.x === 860 && f.x + f.width === 1860 && f.height === 1240), "left of window, worktop to oak underside");
@@ -378,7 +379,7 @@ function testPrecisionWindowAndDecor() {
   const tileBack = layout.room.fillers.find((f) => f.id === "drawing-arch-tile-back")!;
   assert.ok(tileBack, "arch tile back present");
   assert.equal(tileBack.shape, "archPanel");
-  assert.equal(tileBack.decor, "tile");
+  assert.equal(tileBack.decor, "tile-b", "TILE_B decorative tile, not stone");
   assert.equal(tileBack.width, 760);
   assert.equal(tileBack.archRadiusMm, 380);
   // B1 band present alongside.
@@ -584,7 +585,7 @@ function testRenderFidelityDecor() {
   // Island tile stool-side back: min-z face, spanning filler+cabinet+filler.
   const tile = layout.room.fillers.find((f) => f.id.startsWith("drawing-island-tile-back"))!;
   assert.ok(tile, "island tile back decor");
-  assert.equal(tile.decor, "tile");
+  assert.equal(tile.decor, "tile-b", "island stool side is TILE_B, not STONE_B");
   assert.equal(tile.displayOnly, true);
   assert.equal(tile.z + tile.depth, placed(island).plan!.z - 2, "2mm clear of island back");
   assert.equal(tile.width, 900); // 50 filler + 800 cabinet + 50 filler
@@ -617,4 +618,10 @@ testExactDrawingPositions();
 testNoDrawingNoRoom();
 testWardrobeSingleWall();
 testClassifyAndColors();
+// Material codes stay distinct: D=FENIX0029, E=oak, GLASS; STONE_A/TILE_B decor above.
+assert.equal(drawingFrontMaterialCode(drawingCab("wall", 600, 500, 326, "Oak flap")), "E_OAK");
+assert.equal(drawingFrontMaterialCode(drawingCab("wall", 600, 710, 576, "FENIX Bianco Male 0029 flap")), "D_FENIX0029");
+assert.equal(drawingFrontMaterialCode(drawingCab("tall", 600, 3250, 376, "Tall glass display cabinet")), "GLASS");
+assert.equal(drawingFrontMaterialCode(drawingCab("base", 600, 870, 576, "Base cabinet")), "UNKNOWN");
+
 console.log("PASS: roomAssembly.test.ts — full-room drawing layout checks passed.");

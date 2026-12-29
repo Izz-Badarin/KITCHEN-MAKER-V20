@@ -5161,7 +5161,8 @@ function fillerMaterial(
       });
     case "fenix":
       return new THREE.MeshStandardMaterial({ color: f.decorColor ?? "#f4f1ea", roughness: 0.5, metalness: 0.02 });
-    case "tile": {
+    case "tile":
+    case "tile-b": { // TILE_B decorative tile — patterned, never stone
       const map = getTileTexture().clone();
       map.needsUpdate = true;
       map.repeat.set(extruded ? 1 / 300 : Math.max(0.5, f.width / 300), extruded ? 1 / 300 : Math.max(0.5, f.height / 300));
@@ -5173,7 +5174,10 @@ function fillerMaterial(
     case "steel":
       return new THREE.MeshStandardMaterial({ color: f.decorColor ?? "#c9ccd4", roughness: 0.3, metalness: 0.85 });
     case "stone":
+    case "stone-a": // STONE_A worktop/splashback/arch shelves: pale warm stone
       return new THREE.MeshStandardMaterial({ color: f.decorColor ?? "#e8e2d6", roughness: 0.28, metalness: 0.08 });
+    case "stone-b": // STONE_B second stone (unverified assignment): darker cool stone, distinct from STONE_A and TILE_B
+      return new THREE.MeshStandardMaterial({ color: f.decorColor ?? "#8d8578", roughness: 0.38, metalness: 0.05 });
     case "gypsum":
       return new THREE.MeshStandardMaterial({ color: f.decorColor ?? "#efece6", roughness: 0.95, metalness: 0 });
     case "glass":

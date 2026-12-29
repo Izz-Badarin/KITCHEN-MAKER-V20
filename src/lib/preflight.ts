@@ -3,6 +3,7 @@ import { validateSettings } from "./defaults";
 import { allPartsMerged, generateCabinetParts, validateCabinet, type CutListOverrides, type GrainOverrides, type RotationOverrides, type SizeOverrides, type SkipNestOverrides } from "./model";
 import { sheetDimsFor } from "./nesting";
 import { cutoutGeometryIssues } from "./cutoutChecks";
+import { isCriticalDrawingWarning } from "./drawingGuard";
 
 export interface ProductionIssue {
   level: "error" | "warning";
@@ -45,6 +46,45 @@ export function collectProductionIssues(
     issues.push({ level: issue.level, area: "Settings", message: issue.message, targetTab: "settings" });
   }
   for (const cabinet of cabinets) {
+    // Drawing-import guard: unverified manufacturing-critical dimensions
+    // (depth unknown / BLOCKED / do-not-cut) block CNC, nesting and export
+    // through the existing preflight gates. The only bypasses are the
+    // existing explicit override controls (reviewed-export checkbox /
+    // Continue Anyway / CNC audit dialog) or a recorded criticalOverride,
+    // which downgrades this to a warning. Cabinets generated before this
+    // guard existed fall back to scanning their drawing notes.
+    const ref = cabinet.drawingRef;
+    const critical = ref?.criticalWarnings?.length
+      ? ref.criticalWarnings
+      : (ref?.translatedNotes ?? "")
+          .split(" · ")
+          .filter((note) => isCriticalDrawingWarning(note));
+    for (const warning of critical) {
+      issues.push({
+        level: ref?.criticalOverride ? "warning" : "error",
+        area: cabinet.name,
+        message: ref?.criticalOverride
+          ? `Unverified drawing dimension (override recorded ${new Date(ref.criticalOverride.at).toISOString().slice(0, 10)}: ${ref.criticalOverride.reason}): ${warning}`
+          : `Unverified drawing dimension — verify on site before CNC/nesting, or record an override: ${warning}`,
+        targetTab: "edit",
+        cabinetId: cabinet.id,
+      });
+    }
+    // Drawing board thickness vs app setting (e.g. 17mm drawing vs 16.5mm
+    // bodyThk): flag only, never blocks on its own.
+    if (
+      ref?.drawingThicknessMm != null &&
+      Number.isFinite(ref.drawingThicknessMm) &&
+      Math.abs(ref.drawingThicknessMm - settings.bodyThk) >= 0.4
+    ) {
+      issues.push({
+        level: "warning",
+        area: cabinet.name,
+        message: `Drawing body thickness ${ref.drawingThicknessMm}mm differs from app body thickness ${settings.bodyThk}mm — flag only, confirm the board before cutting.`,
+        targetTab: "settings",
+        cabinetId: cabinet.id,
+      });
+    }
     for (const issue of validateCabinet(cabinet, settings)) {
       issues.push({
         level: issue.level === "err" ? "error" : "warning",

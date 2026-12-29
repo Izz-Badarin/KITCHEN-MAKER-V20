@@ -186,18 +186,48 @@ function cabinetText(cabinet: Cabinet): string {
  * front colour. Oak/FENIX exact drawing materials: oak = warm
  * honey-caramel veneer (E), FENIX Bianco Male = warm white (D).
  */
-export function drawingFrontColor(cabinet: Cabinet): string {
+/**
+ * Drawing material codes — always kept distinct, never merged:
+ * D = FENIX 0029 Bianco Male fronts, E = natural oak veneer fronts,
+ * STONE_A = worktop/splashback/arch shelves, STONE_B = second stone
+ * (assignment unverified, no surface is labelled STONE_B until confirmed),
+ * TILE_B = decorative patterned tile (arch back, island stool side —
+ * tile, NOT stone B), GLASS = glass fronts.
+ */
+export type DrawingMaterialCode =
+  | "D_FENIX0029"
+  | "E_OAK"
+  | "STONE_A"
+  | "STONE_B"
+  | "TILE_B"
+  | "GLASS"
+  | "UNKNOWN"; // no material word read — not guessed as D or E
+
+export function drawingFrontMaterialCode(cabinet: Cabinet): DrawingMaterialCode {
   const name = cabinet.name.toLowerCase();
   const text = cabinetText(cabinet);
   const glassDoor = (cabinet.rows ?? []).some((r) =>
     r.columns.some((c) => c.door?.material === "glass"),
   );
-  if (glassDoor || /glass/.test(name)) return "#b9cdd6"; // pale glass blue-grey
-  if (/arch/.test(name)) return "#a9743f"; // oak arch frame/surround + oak drawer fronts
-  if (/oak|veneer|walnut|timber/.test(name)) return "#a9743f"; // warm honey-caramel oak (E)
-  if (/fenix|bianco|white/.test(text)) return "#f4f1ea"; // FENIX warm white (D)
-  if (/oak|veneer|walnut|timber/.test(text)) return "#a9743f";
-  return "#e9e4da";
+  if (glassDoor || /glass/.test(name)) return "GLASS";
+  if (/arch/.test(name)) return "E_OAK"; // oak arch frame/surround + oak drawer fronts
+  if (/oak|veneer|walnut|timber/.test(name)) return "E_OAK";
+  if (/fenix|bianco|white/.test(text)) return "D_FENIX0029";
+  if (/oak|veneer|walnut|timber/.test(text)) return "E_OAK";
+  return "UNKNOWN";
+}
+
+export function drawingFrontColor(cabinet: Cabinet): string {
+  switch (drawingFrontMaterialCode(cabinet)) {
+    case "GLASS":
+      return "#b9cdd6"; // pale glass blue-grey
+    case "E_OAK":
+      return "#a9743f"; // warm honey-caramel oak (E)
+    case "D_FENIX0029":
+      return "#f4f1ea"; // FENIX 0029 warm white (D)
+    default:
+      return "#e9e4da";
+  }
 }
 
 /**
@@ -503,7 +533,7 @@ export function buildDrawingRoomLayout(
     if (island.units.some((u) => /tile/.test(cabinetText(u.cabinet)))) {
       fillers.push({
         id: `drawing-island-tile-back-${island.run.id}`,
-        label: "Island tile back panel, stool side (display, pattern approx)",
+        label: "Island TILE_B back panel, stool side (display, pattern approx)",
         x: offsetX,
         y: 0,
         z: islandZ - 20,
@@ -511,7 +541,7 @@ export function buildDrawingRoomLayout(
         height: top,
         depth: 18,
         mat: "mdf",
-        decor: "tile",
+        decor: "tile-b",
         displayOnly: true,
       });
     }
@@ -683,7 +713,7 @@ export function buildDrawingRoomLayout(
       addDecor(
         {
           id: "drawing-arch-tile-back",
-          label: "Arch patterned tile back (display, pattern approx)",
+          label: "Arch TILE_B patterned tile back (display, pattern approx)",
           x: arch.plan.x + frameInsetMm,
           y: arch.layout.y,
           z: arch.plan.z + arch.depth - 15,
@@ -691,7 +721,7 @@ export function buildDrawingRoomLayout(
           height: arch.height - frameInsetMm,
           depth: 10,
           mat: "mdf",
-          decor: "tile",
+          decor: "tile-b",
           shape: "archPanel",
           archRadiusMm: radiusMm,
         },
@@ -709,7 +739,7 @@ export function buildDrawingRoomLayout(
       addDecor(
         {
           id: `drawing-arch-stone-shelf-${i}`,
-          label: "Arch stone shelf (display, height approx)",
+          label: "Arch STONE_A shelf (display, height approx)",
           x: arch.plan.x + frameInsetMm,
           y: shelfY,
           z: arch.plan.z + 30,
@@ -717,7 +747,7 @@ export function buildDrawingRoomLayout(
           height: 30,
           depth: Math.max(40, arch.depth - 60),
           mat: "mdf",
-          decor: "stone",
+          decor: "stone-a",
         },
         arch.id,
       );
@@ -858,7 +888,7 @@ export function buildDrawingRoomLayout(
       if (x2 - x1 < 40 || top <= worktopTop) return;
       addDecor({
         id,
-        label: "Stone splashback, back wall (display)",
+        label: "STONE_A splashback, back wall (display)",
         x: x1,
         y: worktopTop,
         z,
@@ -866,7 +896,7 @@ export function buildDrawingRoomLayout(
         height: top - worktopTop,
         depth: DECOR_DEPTH_MM,
         mat: "mdf",
-        decor: "stone",
+        decor: "stone-a",
       });
     };
     let splashIdx = 0;
@@ -899,7 +929,7 @@ export function buildDrawingRoomLayout(
     const splashTop = upperBottoms.length ? Math.min(...upperBottoms) : worktopTop + 600;
     addDecor({
       id: `drawing-splashback-hob-${cab.id}`,
-      label: "Stone splashback above hob (display)",
+      label: "STONE_A splashback above hob (display)",
       x: m.placement === "left" ? 0 : roomWidthMm - DECOR_DEPTH_MM,
       y: worktopTop,
       z: cab.plan.z,
@@ -907,7 +937,7 @@ export function buildDrawingRoomLayout(
       height: splashTop - worktopTop,
       depth: cab.width,
       mat: "mdf",
-      decor: "stone",
+      decor: "stone-a",
     });
   }
 
@@ -1047,7 +1077,7 @@ export function buildDrawingRoomLayout(
       // wall edge of the back run / above the hob (see decor above), so
       // nothing appears on the island stool side or a run's front edge.
       backsplashH: 0,
-      materialName: "Stone worktop (drawing)",
+      materialName: "STONE_A worktop (drawing)",
       color: "#e8e2d6",
     },
     continuousPlinth: false,

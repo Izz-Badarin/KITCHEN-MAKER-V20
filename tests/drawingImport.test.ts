@@ -5,6 +5,8 @@ import {
   buildAssemblyRunFromDrawing,
   buildAssemblyRunsFromDrawing,
   convertMeasurementToMm,
+  criticalDrawingWarnings,
+  isCriticalDrawingWarning,
   drawingRunDisplayName,
   drawingDepthConversion,
   generateCabinetFromDrawingItem,
@@ -842,5 +844,41 @@ assert.equal(
 assert.equal(drawingRunDisplayName("Island", []), "Island");
 assert.equal(drawingRunDisplayName("B1 Glass Cabinet", []), "B1 Glass Cabinet");
 assert.equal(drawingRunDisplayName("Wardrobe Wall", []), "Wardrobe Wall");
+
+// 18. Manufacturing-critical guard: unverified dimensions travel to the cabinet
+assert.equal(isCriticalDrawingWarning("Depth UNKNOWN: no depth dimension in PDF; value is assumption only - confirm before cutting."), true);
+assert.equal(isCriticalDrawingWarning("Depth 40 has NO dimension evidence - UNVERIFIED, do not cut."), true);
+assert.equal(isCriticalDrawingWarning("BLOCKED: width not dimensioned."), true);
+assert.equal(isCriticalDrawingWarning("No shelf drawn in PDF; shelfCount is assumption - confirm."), false, "shelf assumption alone does not block CNC");
+assert.equal(isCriticalDrawingWarning("Glass cabinet: lower glass 130 cm, oak band 39 cm."), false, "material info does not block CNC");
+{
+  const guardItems = normalizeAiAnalysisResult({
+    pageId: "pg-guard", pageIndex: 0, viewKind: "elevation", defaultWallLabel: "A2 Window Wall",
+    detectedUnit: "cm",
+    rawCabinets: [{
+      drawingId: "G01", name: "Base cabinet", cabinetType: "base",
+      width: 60, height: 87, depth: 60, unit: "cm", orderIndex: 0,
+      drawerCount: 3, shelfCount: 0, thicknessMm: 17, confidence: 0.9,
+      warnings: ["Depth UNKNOWN: assumption only - confirm before cutting.", "Shelf count is assumption - confirm."],
+      box: { x: 0, y: 0, w: 0.2, h: 0.4 },
+    }],
+    rawChains: [],
+  }).cabinets;
+  const { cabinet: guardCab } = generateCabinetFromDrawingItem(guardItems[0], "imp-guard", DEFAULT_SETTINGS, []);
+  assert.equal(guardCab.depth, 576, "CAD overall 600 -> carcass 576 unchanged by guard");
+  assert.deepEqual(guardCab.drawingRef?.criticalWarnings,
+    ["Depth UNKNOWN: assumption only - confirm before cutting."],
+    "only the critical warning is carried onto the generated cabinet");
+  assert.equal(guardCab.drawingRef?.drawingThicknessMm, 17, "drawing 17mm body carried for flag-only preflight warning");
+  assert.equal(guardCab.methodId, null, "method still follows active user");
+  // Verified cabinets are not blocked: verification clears the guard.
+  const verifiedItem = { ...guardItems[0], status: "verified" as const, verifiedAt: Date.now() };
+  assert.deepEqual(criticalDrawingWarnings(verifiedItem), []);
+  const { cabinet: verifiedCab } = generateCabinetFromDrawingItem(verifiedItem, "imp-guard", DEFAULT_SETTINGS, []);
+  assert.deepEqual(verifiedCab.drawingRef?.criticalWarnings, []);
+  // Conflicting depth field status is critical even without warning text.
+  assert.ok(criticalDrawingWarnings({ ...guardItems[0], warnings: [], fieldStatus: { ...guardItems[0].fieldStatus, depthMm: "conflicting" } })
+    .some((w) => /depth is conflicting/.test(w)));
+}
 
 console.log("PASS: drawingImport.test.ts — all AI Drawing Import checks passed.");

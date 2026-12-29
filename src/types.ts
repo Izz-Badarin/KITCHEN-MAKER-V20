@@ -771,6 +771,18 @@ export interface CabinetDrawingRef {
   elevationMm?: number | null;
   /** Drawing stack row: 0 floor, 1 first upper row, ... */
   stackLevel?: number | null;
+  /**
+   * Manufacturing-critical unverified drawing warnings copied from the
+   * drawing item at generation time (depth unknown, BLOCKED, do-not-cut…).
+   * Preflight surfaces these as blocking errors for CNC/nesting/export.
+   * Empty/absent = nothing critical (incl. cabinets verified before
+   * generation). Regenerate after Mark Verified to clear.
+   */
+  criticalWarnings?: string[];
+  /** Recorded explicit override of criticalWarnings (downgrades preflight to a warning). */
+  criticalOverride?: { at: number; reason: string } | null;
+  /** Body/board thickness printed on the drawing (mm), e.g. 17 vs app bodyThk 16.5 — flag only. */
+  drawingThicknessMm?: number | null;
 }
 
 export interface DrawingBoundingBox {
@@ -2110,14 +2122,17 @@ export interface WallSegment {
  * parts — see `displayOnly`.
  */
 export type FillerDecorKind =
-  | "oak"
-  | "fenix"
-  | "tile"
+  | "oak" // material E, natural oak veneer
+  | "fenix" // material D, FENIX 0029 Bianco Male
+  | "tile" // legacy generic tile (= tile-b)
+  | "tile-b" // TILE_B decorative patterned tile (arch back, island stool side) — never stone
   | "appliance"
   | "steel"
-  | "stone"
+  | "stone" // legacy generic stone (= stone-a)
+  | "stone-a" // STONE_A worktop / splashback / arch shelves
+  | "stone-b" // STONE_B second stone, assignment unverified — distinct finish, not tile-b
   | "gypsum"
-  | "glass";
+  | "glass"; // GLASS
 
 export interface FillerStrip {
   id: string;
