@@ -9,7 +9,7 @@ import { nestParts } from "../../src/lib/nesting.ts";
 import { buildSheetMachiningIR, postProcessorRegistry } from "../../src/lib/postProcessors.ts";
 import { generateRoutedDoorToolpaths, ROUTED_DOOR_PRESETS, type RoutedDoorConfig } from "../../src/lib/routedDoors.ts";
 
-const SERVER_BUILD_SIGNATURE = `${process.env.npm_package_version || "15.0.0"}-${Date.now().toString(36)}`;
+const SERVER_BUILD_SIGNATURE = `${process.env.npm_package_version || "16.0.0"}-${Date.now().toString(36)}`;
 
 function createRateLimiter(maxRequests: number, windowMs: number) {
   const buckets = new Map<string, number[]>();
@@ -47,7 +47,7 @@ export function createApiV1Router(): Router {
     res.json({
       ok: true,
       service: "cnc-cabinet-designer-api",
-      version: "15.0.0",
+      version: "16.0.0",
       buildSignature: SERVER_BUILD_SIGNATURE,
       dialectsCount: postProcessorRegistry.listProfiles().length,
     });
@@ -302,7 +302,7 @@ export function createApiV1Router(): Router {
     try {
       const headers: Record<string, string> = {
         Accept: "application/vnd.github+json",
-        "User-Agent": "CNC-Cabinet-Designer-Pro/15.0.0",
+        "User-Agent": "CNC-Cabinet-Designer-Pro/16.0.0",
       };
       if (etag) headers["If-None-Match"] = etag;
       const response = await fetch(url, { method: "GET", headers, signal: controller.signal });
@@ -355,7 +355,7 @@ export function createApiV1Router(): Router {
         ok: true,
         cached: true,
         checkedAt: cachedUpdatePayload.checkedAt,
-        currentVersion: "15.0.0",
+        currentVersion: "16.0.0",
         currentCommit: "local",
         hasRelease: cachedUpdatePayload.hasRelease,
         release: cachedUpdatePayload.release,
@@ -416,8 +416,8 @@ export function createApiV1Router(): Router {
                 typeof raw.target_commitish === "string" ? raw.target_commitish : undefined,
               );
               return {
-                tag: tag || "v15.0.0",
-                version: (tag || "15.0.0").replace(/^v/i, ""),
+                tag: tag || "v16.0.0",
+                version: (tag || "16.0.0").replace(/^v/i, ""),
                 name: String(raw.name || tag || "Latest Release"),
                 url: String(raw.html_url || GITHUB_RELEASES_URL),
                 publishedAt: String(raw.published_at || raw.created_at || ""),
@@ -482,7 +482,7 @@ export function createApiV1Router(): Router {
         ok: false,
         error: result.error,
         checkedAt: new Date().toISOString(),
-        currentVersion: "15.0.0",
+        currentVersion: "16.0.0",
         currentCommit: "local",
         hasRelease: false,
         recentCommits: [],
@@ -493,7 +493,7 @@ export function createApiV1Router(): Router {
       ok: true,
       cached: result.cached,
       checkedAt: result.payload.checkedAt,
-      currentVersion: "15.0.0",
+      currentVersion: "16.0.0",
       currentCommit: "local",
       hasRelease: result.payload.hasRelease,
       release: result.payload.release,

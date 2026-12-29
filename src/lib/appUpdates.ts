@@ -515,9 +515,7 @@ export function saveLastUpdateCheck(iso: string): void {
 
 const WEB_UPDATE_CACHE_TTL_MS = 45_000;
 let webUpdateCache: { checkedAtMs: number; result: DesktopReleaseCheckResult } | null = null;
-let webReleasesEtag = "";
 let webCachedRelease: DesktopReleaseCheckResult["release"] | undefined;
-let webCommitsEtag = "";
 let webCachedCommits: DesktopCommitSummary[] = [];
 let webInFlightCheck: Promise<DesktopReleaseCheckResult> | null = null;
 
@@ -572,10 +570,11 @@ async function fetchJsonWithTimeout(
     const data = await res.json();
     return { ok: true, status: res.status, etag: res.headers.get("etag") || "", data };
   } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : "";
     const msg =
       err instanceof Error && err.name === "AbortError"
         ? "Timed out connecting to GitHub."
-        : "Could not reach GitHub. Check your internet connection or plane mode.";
+        : `Could not reach GitHub. Check your internet connection or plane mode.${rawMsg && !/failed to fetch/i.test(rawMsg) ? ` (${rawMsg})` : ""}`;
     return { ok: false, status: 0, error: msg };
   } finally {
     window.clearTimeout(timer);
@@ -668,7 +667,7 @@ export async function checkGitHubUpdatesWeb(opts?: { force?: boolean }): Promise
     // Fast path: server-side cached proxy (ETag + shared cache + tight timeouts)
     if (typeof window !== "undefined" && (window.location.protocol === "http:" || window.location.protocol === "https:")) {
       const proxyUrl = `/api/v1/updates/check${force ? "?force=1" : ""}`;
-      const proxyRes = await fetchJsonWithTimeout(proxyUrl, 6000, { accept: "application/json", cache: "no-store" });
+      const proxyRes = await fetchJsonWithTimeout(proxyUrl, 10000, { accept: "application/json", cache: "no-store" });
       if (proxyRes.ok && proxyRes.data && typeof proxyRes.data === "object") {
         const d = proxyRes.data as Partial<DesktopReleaseCheckResult>;
         if (d.ok) {
@@ -702,8 +701,8 @@ export async function checkGitHubUpdatesWeb(opts?: { force?: boolean }): Promise
 
     const apiBase = `https://api.github.com/repos/${GITHUB_REPO_SLUG}`;
     const [releasesRes, commitsRes] = await Promise.all([
-      fetchJsonWithTimeout(`${apiBase}/releases?per_page=5`, 5500, { ifNoneMatch: webReleasesEtag }),
-      fetchJsonWithTimeout(`${apiBase}/commits?sha=main&per_page=5`, 3500, { ifNoneMatch: webCommitsEtag }),
+      fetchJsonWithTimeout(`${apiBase}/releases?per_page=5`, 12000),
+      fetchJsonWithTimeout(`${apiBase}/commits?sha=main&per_page=5`, 8000),
     ]);
 
     if (!releasesRes.ok && releasesRes.status !== 404) {
@@ -734,10 +733,7 @@ export async function checkGitHubUpdatesWeb(opts?: { force?: boolean }): Promise
     }
 
     let release = webCachedRelease;
-    if (releasesRes.ok && releasesRes.notModified) {
-      if (releasesRes.etag) webReleasesEtag = releasesRes.etag;
-    } else if (releasesRes.ok && releasesRes.data) {
-      if (releasesRes.etag) webReleasesEtag = releasesRes.etag;
+    if (releasesRes.ok && releasesRes.data) {
       const list = Array.isArray(releasesRes.data) ? releasesRes.data : [releasesRes.data];
       const mapped = list
         .filter((entry) => entry && typeof entry === "object" && !(entry as Record<string, unknown>).draft)
@@ -752,10 +748,7 @@ export async function checkGitHubUpdatesWeb(opts?: { force?: boolean }): Promise
     }
 
     let recentCommits = webCachedCommits;
-    if (commitsRes.ok && commitsRes.notModified) {
-      if (commitsRes.etag) webCommitsEtag = commitsRes.etag;
-    } else if (commitsRes.ok && commitsRes.data) {
-      if (commitsRes.etag) webCommitsEtag = commitsRes.etag;
+    if (commitsRes.ok && commitsRes.data) {
       recentCommits = mapGitHubCommitsResponse(commitsRes.data);
       webCachedCommits = recentCommits;
     }

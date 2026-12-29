@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, net, screen, shell } = require("electron");
 const crypto = require("crypto");
 const fs = require("fs");
 const https = require("https");
@@ -1215,6 +1215,55 @@ function httpsGetBuffer(
   });
 }
 
+async function fetchGithubBufferWithFallback(
+  rawUrl,
+  { timeoutMs = 12000, maxRedirects = 5, maxBytes = 2 * 1024 * 1024, followRedirects = true, ifNoneMatch = "" } = {},
+) {
+  try {
+    return await httpsGetBuffer(rawUrl, { timeoutMs, maxRedirects, maxBytes, followRedirects, ifNoneMatch });
+  } catch (nodeErr) {
+    if (typeof net?.fetch !== "function" || !isAllowedHost(rawUrl, ALLOWED_DOWNLOAD_HOSTS)) {
+      throw nodeErr;
+    }
+    // Fallback to Chromium's network stack (honors Windows system proxy, corporate/ISP certs, and OS DNS)
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers = {
+        "User-Agent": `CNC-Cabinet-Designer-Pro/${app.getVersion()}`,
+        Accept: "application/vnd.github+json",
+      };
+      if (ifNoneMatch) headers["If-None-Match"] = ifNoneMatch;
+      const res = await net.fetch(rawUrl, {
+        method: "GET",
+        headers,
+        redirect: followRedirects ? "follow" : "manual",
+        signal: controller.signal,
+      });
+      const respHeaders = {};
+      if (res.headers && typeof res.headers.forEach === "function") {
+        res.headers.forEach((value, key) => {
+          respHeaders[String(key).toLowerCase()] = value;
+        });
+      }
+      if (res.status === 304) {
+        return { status: 304, headers: respHeaders, buffer: Buffer.alloc(0) };
+      }
+      const ab = await res.arrayBuffer();
+      const buf = Buffer.from(ab);
+      if (buf.length > maxBytes) {
+        throw new Error("Response exceeded maximum allowed size.");
+      }
+      return { status: res.status, headers: respHeaders, buffer: buf };
+    } catch (netErr) {
+      const msg = (netErr && netErr.message) || (nodeErr && nodeErr.message) || "Network error";
+      throw new Error(msg);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
 function sendUpdateProgress(payload) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("cnc:update:progress", payload);
@@ -1415,26 +1464,34 @@ function registerUpdateIpcHandlers() {
       const apiBase = `https://api.github.com/repos/${GITHUB_REPO_SLUG}`;
 
       try {
+        let lastNetErr = "";
         const [releasesRes, commitsRes] = await Promise.all([
-          httpsGetBuffer(`${apiBase}/releases?per_page=5`, { timeoutMs: 6000, ifNoneMatch: releasesEtag }).catch(() => ({
-            status: 0,
-            headers: {},
-            buffer: Buffer.alloc(0),
-          })),
-          httpsGetBuffer(`${apiBase}/commits?sha=main&per_page=5`, { timeoutMs: 3500, ifNoneMatch: commitsEtag }).catch(() => ({
-            status: 0,
-            headers: {},
-            buffer: Buffer.alloc(0),
-          })),
+          fetchGithubBufferWithFallback(`${apiBase}/releases?per_page=5`, { timeoutMs: 12000, ifNoneMatch: releasesEtag }).catch((err) => {
+            if (err && err.message) lastNetErr = String(err.message);
+            return {
+              status: 0,
+              headers: {},
+              buffer: Buffer.alloc(0),
+            };
+          }),
+          fetchGithubBufferWithFallback(`${apiBase}/commits?sha=main&per_page=5`, { timeoutMs: 8000, ifNoneMatch: commitsEtag }).catch((err) => {
+            if (!lastNetErr && err && err.message) lastNetErr = String(err.message);
+            return {
+              status: 0,
+              headers: {},
+              buffer: Buffer.alloc(0),
+            };
+          }),
         ]);
 
         if (releasesRes.status === 0 && commitsRes.status === 0) {
           if (updateCache) {
             return { ...updateCache.result, currentVersion, currentCommit };
           }
+          const detail = lastNetErr ? ` (${lastNetErr})` : "";
           return {
             ok: false,
-            error: "Could not reach GitHub. Check your internet connection or plane mode.",
+            error: `Could not reach GitHub. Check your internet connection or plane mode.${detail}`,
             checkedAt,
             currentVersion,
             currentCommit,
