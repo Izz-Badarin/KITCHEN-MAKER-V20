@@ -57,13 +57,20 @@ jobs:
             ~\AppData\Local\npm-cache
             ~\AppData\Local\electron\Cache
             ~\AppData\Local\electron-builder\Cache
-          key: win-exe-${{ hashFiles('package.json', 'package-lock.json') }}
+          key: win-exe-${{ hashFiles('package.json', 'package-lock.json', 'bun.lock') }}
           restore-keys: |
             win-exe-
 
       - name: Install dependencies
         shell: pwsh
-        run: npm ci --no-audit --no-fund --prefer-offline
+        run: |
+          if (Test-Path "package-lock.json") {
+            npm ci --no-audit --no-fund --prefer-offline
+          } else {
+            Write-Host "No package-lock.json found; falling back to npm install."
+            npm install --no-audit --no-fund --prefer-offline
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stamp build commit metadata
         id: meta
