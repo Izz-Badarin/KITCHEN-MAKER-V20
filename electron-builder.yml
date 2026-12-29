@@ -1,0 +1,42 @@
+appId: com.cncworkbench.cabinetdesigner
+productName: CNC Cabinet Designer Pro
+copyright: Copyright © 2026 CNC Cabinet Designer Pro
+forceCodeSigning: false
+directories:
+  output: release
+  buildResources: build
+files:
+  - dist/**/*
+  - "!dist/assets/aistudio/**/*"
+  - "!node_modules/**/*"
+  - electron/**/*
+  - build/icon.ico
+  - build/icon.png
+  - package.json
+npmRebuild: false
+asar: true
+publish: null
+win:
+  icon: build/icon.ico
+  signExecutable: false
+  verifyUpdateCodeSignature: false
+  artifactName: "CNC-Cabinet-Designer-Pro-${version}-win-${arch}.${ext}"
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  artifactName: "CNC-Cabinet-Designer-Pro-${version}-Setup-${arch}.${ext}"
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: CNC Cabinet Designer Pro
+portable:
+  artifactName: "CNC-Cabinet-Designer-Pro-${version}-Portable-${arch}.${ext}"
