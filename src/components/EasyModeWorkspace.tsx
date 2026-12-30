@@ -21,7 +21,7 @@ import {
   AlertTriangle, AppWindow, Armchair, ArrowLeftRight, BedDouble, Boxes, Camera, Check,
   ChevronDown, Columns3, Copy, DoorOpen, Download, Eye, EyeOff, Factory, FileText,
   FolderOpen, Grid2x2, Home, Layers, LayoutGrid, Lightbulb, Move, Package, Palette,
-  Pencil, Play, Plus, Printer, Receipt, Redo2, RotateCw, Ruler, Save, Scissors, Search,
+  Moon, MoreHorizontal, Pencil, Play, Plus, Printer, Receipt, Redo2, RotateCw, Ruler, Save, Scissors, Search, Sun,
   Shirt, Sparkles, Trash2, Tv, Undo2, UtensilsCrossed, Video, Wrench, X,
 } from "lucide-react";
 import type {
@@ -46,12 +46,11 @@ import {
 import { applyFrontMaterial, type FrontMaterial } from "../lib/frontMaterials";
 import { applyPlanPositionsToCabinets, itemFootprint, planFromCabinets, snapMm } from "../lib/layerBuilder";
 import {
-  DEFAULT_EASY_SCENES, DRAW_UNIT_TYPES, EASY_INSIDE_PRESETS,
+  DEFAULT_EASY_SCENES, EASY_INSIDE_PRESETS,
   EASY_MATERIAL_ROLES, EASY_MATERIAL_SWATCHES, EASY_ROOM_TYPES, EASY_UNIT_GROUPS,
-  applyInsidePreset, buildDrawnCabinet, buildLayoutCabinets, clampDrawUnitSpec,
-  defaultDrawUnitSpec, drawUnitWarnings, easyUnitsInGroup, layoutsForRoomType,
+  applyInsidePreset, buildLayoutCabinets, easyUnitsInGroup, layoutsForRoomType,
   swapCabinetPlacements, swatchToFrontMaterial,
-  type DrawUnitSpec, type DrawUnitTypeId, type EasyInsidePresetId, type EasyLayoutPresetId,
+  type EasyInsidePresetId, type EasyLayoutPresetId,
   type EasyMaterialRoleId, type EasyMaterialSwatch, type EasyRoomTypeId, type EasyScene,
   type EasyUnitGroupId,
 } from "../lib/easyWizard";
@@ -63,6 +62,13 @@ import {
   toPlaylistScene, validatePlaylist,
   type AccessorySelection, type PlaylistScene, type QuoteBranding,
 } from "../lib/easyPlaylist";
+import { formatMeasure } from "../lib/easyGap";
+import {
+  DoorStylesPanel, DrawUnitLinesDialog, GapQuotePanel, ManufacturingGapPanel,
+  MeasurementsOverlay, MyUnitsPanel, RecentProjectsPanel, SettingsSearchBox,
+  ShopDrawingsPanel, SpaceBuilderDialog, UnitQuickMenu, ledQuoteItems,
+  readPasswordLock, type LedRun, type MeasureMode,
+} from "./easy/EasyGapPanels";
 
 export interface EasyModeWorkspaceProps {
   cabinets: Cabinet[];
@@ -166,10 +172,6 @@ const ACC_KEY: Record<string, EasyKey> = {
   "leg-plinth": "acc.legPlinth", "hinge-soft-close": "acc.hingeSoftClose",
   "hinge-wide-angle": "acc.hingeWideAngle", "basket-pull-out-450": "acc.basketPullOut",
   "led-strip": "acc.ledStrip", "led-spot": "acc.ledSpot", "tray-cutlery": "acc.trayCutlery",
-};
-const DRAW_TYPE_KEY: Record<DrawUnitTypeId, EasyKey> = {
-  base: "unit.base", wall: "unit.wall", tall: "unit.tall",
-  wardrobe: "roomType.wardrobe", "tv-low": "unit.tvLow", "open-shelf": "unit.openShelf",
 };
 const LAYER_KEY: Record<EasyLayerId, EasyKey> = {
   1: "view.layerBottom", 2: "view.layerExtension", 3: "view.layerMid", 4: "view.layerTop",
@@ -431,6 +433,21 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
   const [discountPct, setDiscountPct] = useState(0);
   const [vatPct, setVatPct] = useState(0);
   const [currency, setCurrency] = useState(project.bomCurrency || "ILS");
+  /* ---- gap UI state (Space Builder / quick menu / display / LED) ---- */
+  const [spaceOpen, setSpaceOpen] = useState(false);
+  const [quickMenu, setQuickMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [clientName, setClientName] = useState("");
+  const [ledRuns, setLedRuns] = useState<LedRun[]>([]);
+  const [locked, setLocked] = useState<boolean>(() => !!readPasswordLock());
+  const [measureMode, setMeasureMode] = useState<MeasureMode>("selected");
+  const [measureUnit, setMeasureUnit] = useState<"cm" | "mm">(() => {
+    try { return localStorage.getItem("khazana.easy.measureUnit") === "mm" ? "mm" : "cm"; }
+    catch { return "cm"; }
+  });
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try { return localStorage.getItem("khazana.easy.theme") === "dark" ? "dark" : "light"; }
+    catch { return "light"; }
+  });
 
   const roomDims = useMemo(() => getRoomDimensions(room), [room]);
   const selected = useMemo(
@@ -492,7 +509,7 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { setSwapSourceId(null); setHint(null); setDrawOpen(false); setEditOpen(false); }
+      if (e.key === "Escape") { setSwapSourceId(null); setHint(null); setDrawOpen(false); setEditOpen(false); setSpaceOpen(false); setQuickMenu(null); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -500,6 +517,12 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
   useEffect(() => {
     try { localStorage.setItem("cnc-easy-branding", JSON.stringify(branding)); } catch { /* offline */ }
   }, [branding]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("khazana.easy.measureUnit", measureUnit);
+      localStorage.setItem("khazana.easy.theme", theme);
+    } catch { /* offline */ }
+  }, [measureUnit, theme]);
 
   const showHint = (msg: string) => {
     setHint(msg);
@@ -616,18 +639,59 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
     onSelectCabinet(placed.id);
     showHint(T("hint.addedUnit"));
   };
-  const addDrawn = (spec: DrawUnitSpec) => {
-    const drawn = buildDrawnCabinet(spec, settings);
-    const place = findRoomPlacement(drawn, cabinets, room, 50);
+  const addPlacedCabinet = (cab: Cabinet) => {
+    const place = findRoomPlacement(cab, cabinets, room, 50);
     const placed: Cabinet = {
-      ...drawn, layout: { x: place.x, y: drawn.layout?.y ?? 0 },
-      plan: { x: place.x, z: place.z, rotDeg: 0, wallId: "room-front" },
+      ...cab, methodId: null,
+      layout: { x: place.x, y: cab.layout?.y ?? 0 },
+      plan: { x: place.x, z: place.z, rotDeg: cab.plan?.rotDeg ?? 0, wallId: cab.plan?.wallId ?? "room-front" },
     };
     onSetCabinets([...cabinets, placed]);
     onSelectCabinet(placed.id);
+    showHint(T("hint.addedUnit"));
+  };
+  const addDrawnCabinet = (cab: Cabinet) => {
+    addPlacedCabinet(cab);
     setDrawOpen(false);
-    const warn = drawUnitWarnings(spec)[0];
-    onToast(warn ?? T("hint.addedUnit"), warn ? "warn" : "ok");
+  };
+  const generateSpace = (generated: Cabinet[], mode: "add" | "replace") => {
+    onSetCabinets(mode === "replace" ? generated : [...cabinets, ...generated]);
+    if (generated[0]) onSelectCabinet(generated[0].id);
+    setSpaceOpen(false);
+    setStep("units");
+    setUnitsSub("layout");
+    onToast(`${T("gap.spaceWizard")}: ${T("gap.unitsCount", { count: generated.length })}`, "ok");
+    window.setTimeout(() => viewerRef.current?.setView("iso"), 200);
+  };
+  const buildReplacement = (presetId: string): Cabinet | null => {
+    const preset = findCatalogPreset(presetId);
+    if (!preset) return null;
+    return {
+      ...preset.build({
+        width: preset.defaultDims[0], height: preset.defaultDims[1], depth: preset.defaultDims[2],
+        name: preset.name, qty: 1, isKitchen: preset.defaultKitchen,
+        hasToeKick: preset.type !== "wall", methodId: null,
+      }, settings),
+      methodId: null,
+    };
+  };
+  const openQuickMenu = (id: string, x: number, y: number) => {
+    onSelectCabinet(id);
+    setQuickMenu({ id, x, y });
+  };
+  const jumpToSetting = (entryId: string) => {
+    const openAccId = (id: string) => setOpenAcc((st) => ({ ...st, [id]: true }));
+    if (entryId === "doors" || entryId === "handles" || entryId === "led") {
+      setStep("units"); setUnitsSub("materials"); openAccId("materials");
+    } else if (entryId === "quote") {
+      setStep("quote"); setQuoteSub("price"); openAccId("pricing");
+    } else if (entryId === "units") {
+      setStep("units"); setUnitsSub("layout"); openAccId("library");
+    } else if (entryId === "measure" || entryId === "language") {
+      setMeasureMode("all");
+    } else {
+      setStep("manufacturing"); setMakeSub("cut"); openAccId("cut");
+    }
   };
   const duplicateSelected = () => {
     if (!selected) return;
@@ -917,6 +981,11 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
   /* ================= side panel: ROOM ================= */
   const roomPanel = (
     <div className="space-y-3">
+      <RecentProjectsPanel lang={L} currentName={project.name} onOpenProjectFile={onOpenProjectFile} />
+        <button type="button" onClick={() => setSpaceOpen(true)}
+          className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-[14px] font-extrabold shadow-sm ${YELLOW}`}>
+          <Sparkles className="h-5 w-5" />{T("gap.spaceWizard")}
+        </button>
       <Accordion title={T("room.title")} icon={Home} open={acc("roomType")} onToggle={() => toggleAcc("roomType")}>
         <div className="grid grid-cols-3 gap-2">
           {EASY_ROOM_TYPES.map((rt) => {
@@ -1081,6 +1150,12 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
         </button>
       </Accordion>
 
+        <button type="button" onClick={() => setSpaceOpen(true)}
+          className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-[14px] font-extrabold shadow-sm ${YELLOW}`}>
+          <Sparkles className="h-5 w-5" />{T("gap.spaceWizard")}
+        </button>
+      <MyUnitsPanel lang={L} selected={selected} existingIds={cabinets.map((c) => c.id)}
+        onAdd={addPlacedCabinet} onToast={onToast} />
       <Accordion title={T("corner.title")} icon={Columns3} open={acc("corner")} onToggle={() => toggleAcc("corner")}>
         <div className="grid grid-cols-3 gap-2">
           <NumInput label={T("corner.angle")} value={cornerAngle} suffix="°"
@@ -1285,6 +1360,11 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
           })}
         </ul>
       </Accordion>
+      <DoorStylesPanel lang={L} cabinets={cabinets} selected={selected}
+        onSetCabinets={onSetCabinets} onToast={onToast}
+        doorsOpen={doorsOpen} setDoorsOpen={setDoorsOpen}
+        frontsHidden={frontsHidden} setFrontsHidden={setFrontsHidden}
+        ledRuns={ledRuns} setLedRuns={setLedRuns} />
     </div>
   );
 
@@ -1464,6 +1544,12 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
           {T("quote.sendQuote")}
         </button>
       </Accordion>
+      <GapQuotePanel lang={L} cabinets={cabinets} currency={currency} setCurrency={setCurrency}
+        clientName={clientName} setClientName={setClientName}
+        companyName={branding.companyName} internalUnitCost={price.total}
+        extraItems={ledQuoteItems(ledRuns)} locked={locked} />
+      <ShopDrawingsPanel lang={L} cabinets={cabinets} projectName={project.name}
+        clientName={clientName} companyName={branding.companyName} renderUrl={renderUrl} />
     </div>
   );
 
@@ -1590,6 +1676,11 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
           </div>
         </Accordion>
       )}
+      <ManufacturingGapPanel lang={L} cabinets={cabinets} selected={selected}
+        simpleRows={simpleRows} projectName={project.name} settings={settings}
+        onSetSettings={onSetSettings} locked={locked} setLocked={setLocked} onToast={onToast} />
+      <ShopDrawingsPanel lang={L} cabinets={cabinets} projectName={project.name}
+        clientName={clientName} companyName={branding.companyName} renderUrl={renderUrl} />
       {validationPanel}
     </div>
   );
@@ -1631,8 +1722,22 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
     : step === "quote" ? (quoteSub === "render" ? "step.render.help" : "step.price.help")
     : "step.manufacturing.help";
 
+  const quickCabinet = quickMenu ? cabinets.find((c) => c.id === quickMenu.id) ?? null : null;
   return (
-    <div dir={easyDir(L)} lang={L} className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-slate-100 text-slate-900">
+    <div dir={easyDir(L)} lang={L} data-easy-theme={theme}
+      className={`flex h-[100dvh] w-screen flex-col overflow-hidden ${theme === "dark" ? "bg-slate-950 text-slate-100" : "bg-slate-100 text-slate-900"}`}>
+      {theme === "dark" && (
+        <style>{`
+          [data-easy-theme="dark"] aside, [data-easy-theme="dark"] footer,
+          [data-easy-theme="dark"] nav { background:#0f172a !important; border-color:#1e293b !important; }
+          [data-easy-theme="dark"] aside section, [data-easy-theme="dark"] .bg-white { background:#1e293b !important; border-color:#334155 !important; }
+          [data-easy-theme="dark"] .bg-slate-50, [data-easy-theme="dark"] .bg-slate-100 { background:#0f172a !important; }
+          [data-easy-theme="dark"] .text-slate-900, [data-easy-theme="dark"] .text-slate-800,
+          [data-easy-theme="dark"] .text-slate-700 { color:#f1f5f9 !important; }
+          [data-easy-theme="dark"] .text-slate-600, [data-easy-theme="dark"] .text-slate-500 { color:#cbd5e1 !important; }
+          [data-easy-theme="dark"] input { color:#f1f5f9; }
+        `}</style>
+      )}
       {/* top bar */}
       <header className="z-20 flex items-center gap-2 border-b border-slate-800 bg-slate-950 px-3 py-2 text-white">
         <span className="hidden items-center gap-1.5 text-[13px] font-extrabold tracking-tight md:flex">
@@ -1651,6 +1756,17 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
             عربي
           </button>
         </div>
+        <button type="button" onClick={() => setMeasureUnit(measureUnit === "cm" ? "mm" : "cm")}
+          title={T("gap.measurements")} aria-label={T("gap.measurements")}
+          className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-2 text-[12px] font-extrabold transition hover:bg-white/20" dir="ltr">
+          {measureUnit}
+        </button>
+        <button type="button" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+          title={T(theme === "dark" ? "gap.lightMode" : "gap.darkMode")}
+          aria-label={T(theme === "dark" ? "gap.lightMode" : "gap.darkMode")}
+          className="rounded-lg border border-white/15 bg-white/10 p-2 transition hover:bg-white/20">
+          {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+        </button>
         <button type="button" onClick={onUndo} disabled={!canUndo} title={T("app.undo")} aria-label={T("app.undo")}
           className="rounded-lg border border-white/15 bg-white/10 p-2 transition hover:bg-white/20 disabled:opacity-35">
           <Undo2 className="h-4 w-4" />
@@ -1722,10 +1838,14 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
       {/* centre 3D + side panel (panel first: right in Arabic RTL, mirrored in English) */}
       <div className="flex min-h-0 flex-1">
         <aside className="w-[340px] shrink-0 overflow-y-auto border-e border-slate-200 bg-slate-50 p-3 max-lg:w-[300px] max-md:hidden">
+          <SettingsSearchBox lang={L} onJump={jumpToSetting} />
           {sidePanel}
         </aside>
 
-        <main className="relative min-w-0 flex-1 bg-[#e8ecf1]">
+        <main className="relative min-w-0 flex-1 bg-[#e8ecf1]"
+          onContextMenu={(e) => {
+            if (selected) { e.preventDefault(); openQuickMenu(selected.id, e.clientX, e.clientY); }
+          }}>
           <ThreeCanvas
             cabinets={cabinets}
             settings={settings}
@@ -1767,7 +1887,17 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
               {frontsHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
               {T(frontsHidden ? "view.showFronts" : "view.hideFronts")}
             </button>
+            <button type="button"
+              onClick={() => setMeasureMode(measureMode === "off" ? "selected" : measureMode === "selected" ? "all" : "off")}
+              title={T("gap.measurements")}
+              className={`flex items-center gap-1 rounded-full border px-3 py-1.5 text-[12px] font-bold shadow-sm transition ${measureMode !== "off" ? "border-amber-500 bg-amber-400 text-slate-950" : "border-slate-200 bg-white/92 text-slate-700 hover:bg-white"}`}>
+              <Ruler className="h-3.5 w-3.5" />
+              {T(measureMode === "off" ? "gap.measureOff" : measureMode === "selected" ? "gap.measureSelected" : "gap.measureAll")}
+              {" "}<span dir="ltr">{measureUnit}</span>
+            </button>
           </div>
+          <MeasurementsOverlay lang={L} cabinets={cabinets} selectedId={selected?.id ?? null}
+            mode={measureMode} unit={measureUnit} />
 
           {/* floating black toolbar for the selected unit */}
           {selected && step === "units" && (
@@ -1789,6 +1919,11 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
                 className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-bold text-red-300 transition hover:bg-red-500/25">
                 <Trash2 className="h-3.5 w-3.5" />{T("action.delete")}
               </button>
+              <button type="button" title={T("hint.rightClickMenu")}
+                onClick={(e) => openQuickMenu(selected.id, e.clientX - 140, Math.max(70, e.clientY - 540))}
+                className="flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-1.5 text-[12px] font-extrabold text-slate-950 transition hover:bg-amber-300">
+                <MoreHorizontal className="h-3.5 w-3.5" />{T("gap.more")}
+              </button>
             </div>
           )}
 
@@ -1809,6 +1944,7 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
 
       {/* mobile panel (below 3D) */}
       <div className="max-h-[38dvh] overflow-y-auto border-t border-slate-200 bg-slate-50 p-3 md:hidden">
+        <SettingsSearchBox lang={L} onJump={jumpToSetting} />
         {sidePanel}
       </div>
 
@@ -1821,9 +1957,11 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
           <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-0.5">
             {cabinets.map((c) => (
               <button key={c.id} type="button" onClick={() => pickCabinet(c.id)}
+                onContextMenu={(e) => { e.preventDefault(); openQuickMenu(c.id, e.clientX, e.clientY - 480); }}
+                title={T("hint.rightClickMenu")}
                 className={`shrink-0 rounded-lg border px-2 py-1 text-[11px] font-bold transition ${selected?.id === c.id ? "border-amber-500 bg-amber-400 text-slate-950" : swapSourceId === c.id ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-slate-50 text-slate-600 hover:border-amber-300"}`}>
                 <span className="block max-w-28 truncate">{c.name}</span>
-                <span className="block text-[10px] opacity-70" dir="ltr">{cm(c.width)}×{cm(c.height)} cm</span>
+                <span className="block text-[10px] opacity-70" dir="ltr">{formatMeasure(c.width, measureUnit)}×{formatMeasure(c.height, measureUnit)}</span>
               </button>
             ))}
           </div>
@@ -1842,18 +1980,34 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
               <span key={i}
                 className={`shrink-0 border-y border-s px-1 py-0.5 text-center text-[10px] font-bold ${s.kind === "gap" ? "border-dashed border-slate-300 bg-slate-50 text-slate-400" : "border-slate-300 bg-amber-50 text-slate-700"} ${i === chain.segments.length - 1 ? "border-e" : ""}`}
                 style={{ minWidth: Math.max(34, Math.min(150, s.lengthMm / 12)) }}>
-                {cm(s.lengthMm)}
+                {formatMeasure(s.lengthMm, measureUnit)}
               </span>
             ))}
             <span className="shrink-0 px-2 text-[10.5px] font-extrabold text-slate-500">
-              = {cm(chain.totalMm)} cm
+              = {formatMeasure(chain.totalMm, measureUnit)}
             </span>
           </div>
         )}
       </footer>
 
+      {spaceOpen && (
+        <SpaceBuilderDialog lang={L} settings={settings}
+          existingIds={cabinets.map((c) => c.id)}
+          initialWallMm={roomDims.width} ceilingMm={roomDims.height}
+          onClose={() => setSpaceOpen(false)} onGenerate={generateSpace} />
+      )}
       {drawOpen && (
-        <DrawUnitDialog lang={L} onClose={() => setDrawOpen(false)} onAdd={addDrawn} />
+        <DrawUnitLinesDialog lang={L} settings={settings}
+          existingIds={cabinets.map((c) => c.id)}
+          onClose={() => setDrawOpen(false)} onAdd={addDrawnCabinet} />
+      )}
+      {quickMenu && quickCabinet && (
+        <UnitQuickMenu lang={L} cabinet={quickCabinet} cabinets={cabinets}
+          x={quickMenu.x} y={quickMenu.y}
+          onSetCabinets={onSetCabinets} onClose={() => setQuickMenu(null)}
+          onToast={onToast} onBuildReplacement={buildReplacement}
+          doorsOpen={doorsOpen} setDoorsOpen={setDoorsOpen}
+          onEditDimensions={() => setEditOpen(true)} ceilingMm={roomDims.height} />
       )}
       {editOpen && selected && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 p-4" data-undo-scope="local">
@@ -1888,154 +2042,6 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-/* ================= Draw Unit modal: Body → Divisions → Doors/handles ================= */
-function DrawUnitDialog({ lang, onClose, onAdd }: {
-  lang: EasyLang; onClose: () => void; onAdd: (spec: DrawUnitSpec) => void;
-}) {
-  const T = (key: EasyKey, vars?: Record<string, string | number>) => et(lang, key, vars);
-  const [spec, setSpec] = useState<DrawUnitSpec>(() => defaultDrawUnitSpec("base"));
-  const [page, setPage] = useState<0 | 1 | 2>(0);
-  const s = clampDrawUnitSpec(spec);
-  const warnings = drawUnitWarnings(s);
-  const patch = (p: Partial<DrawUnitSpec>) => setSpec((prev) => ({ ...prev, ...p }));
-  const pages: EasyKey[] = ["inspector.body", "inspector.divisions", "inspector.doors"];
-  const colW = s.widthMm / s.columns;
-  return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 p-4" data-undo-scope="local" dir={easyDir(lang)}>
-      <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl">
-        <div className="mb-3 flex items-center gap-2">
-          <Pencil className="h-5 w-5 text-amber-600" />
-          <h2 className="flex-1 text-[16px] font-extrabold">{T("library.drawUnit")}</h2>
-          <button type="button" aria-label={T("app.close")} onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"><X className="h-5 w-5" /></button>
-        </div>
-        <div className="mb-3 flex gap-1.5">
-          {pages.map((key, i) => (
-            <button key={key} type="button" onClick={() => setPage(i as 0 | 1 | 2)}
-              className={`flex-1 rounded-lg border px-2 py-2 text-[12.5px] font-extrabold transition ${page === i ? "border-amber-500 bg-amber-400 text-slate-950" : "border-slate-200 bg-slate-50 text-slate-600"}`}>
-              {i + 1}. {T(key)}
-            </button>
-          ))}
-        </div>
-
-        {/* Front / Top / Side preview */}
-        <div className="mb-3 grid grid-cols-3 gap-2" dir="ltr">
-          {([
-            [T("view.front"), s.widthMm, s.heightMm],
-            [T("view.top"), s.widthMm, s.depthMm],
-            [T("view.left"), s.depthMm, s.heightMm],
-          ] as Array<[string, number, number]>).map(([label, w, h]) => (
-            <figure key={label} className="rounded-xl border border-slate-200 bg-[#f6f1e7] p-2 text-center">
-              <svg viewBox="0 0 120 90" className="mx-auto h-20">
-                {s.shape === "half-circle" && label === T("view.front") ? (
-                  <path d={`M ${60 - Math.min(52, w / 22)} 84 L ${60 - Math.min(52, w / 22)} 44 A ${Math.min(52, w / 22)} ${Math.min(40, s.radiusMm / 22)} 0 0 1 ${60 + Math.min(52, w / 22)} 44 L ${60 + Math.min(52, w / 22)} 84 Z`}
-                    fill="#c9a876" stroke="#92400e" strokeWidth={1.6} />
-                ) : (
-                  <rect x={60 - Math.min(52, w / 22)} y={84 - Math.min(76, h / 24)}
-                    width={Math.min(104, w / 11)} height={Math.min(76, h / 24)}
-                    rx={s.shape === "rounded" ? 14 : 2} fill="#c9a876" stroke="#92400e" strokeWidth={1.6} />
-                )}
-                {label === T("view.front") && Array.from({ length: s.columns - 1 }, (_, i) => {
-                  const bw = Math.min(104, s.widthMm / 11);
-                  const x = 60 - bw / 2 + (bw / s.columns) * (i + 1);
-                  return <line key={i} x1={x} y1={84 - Math.min(76, s.heightMm / 24)} x2={x} y2={84} stroke="#92400e" strokeWidth={1.2} />;
-                })}
-              </svg>
-              <figcaption className="text-[11px] font-bold text-slate-600">
-                {label} · {cm(w)}×{cm(h)} cm
-              </figcaption>
-            </figure>
-          ))}
-        </div>
-
-        {page === 0 && (
-          <div className="space-y-3">
-            <div className="flex flex-wrap gap-1.5">
-              {DRAW_UNIT_TYPES.map((t) => (
-                <Chip key={t.id} on={s.typeId === t.id}
-                  onClick={() => setSpec(defaultDrawUnitSpec(t.id))}>
-                  {T(DRAW_TYPE_KEY[t.id])}
-                </Chip>
-              ))}
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              <CmInput label={T("inspector.width")} mm={s.widthMm} minMm={250} maxMm={3000}
-                onApply={(mm) => patch({ widthMm: mm })} />
-              <CmInput label={T("inspector.height")} mm={s.heightMm} minMm={250} maxMm={2800}
-                onApply={(mm) => patch({ heightMm: mm })} />
-              <CmInput label={T("inspector.carcassDepth")} mm={s.depthMm} minMm={180} maxMm={900}
-                onApply={(mm) => patch({ depthMm: mm })} />
-            </div>
-            <p className="mb-1 text-[11px] font-semibold text-slate-500">{T("inspector.shape")} · {T("inspector.curve")}</p>
-            <div className="flex flex-wrap gap-1.5">
-              <Chip on={s.shape === "straight"} onClick={() => patch({ shape: "straight" })}>{T("inspector.rectangle")}</Chip>
-              <Chip on={s.shape === "rounded"} onClick={() => patch({ shape: "rounded" })}>{T("inspector.rounded")}</Chip>
-              <Chip on={s.shape === "half-circle"} onClick={() => patch({ shape: "half-circle", radiusMm: Math.floor(s.widthMm / 2) })}>{T("inspector.halfCircle")}</Chip>
-            </div>
-            {s.shape !== "straight" && (
-              <div className="max-w-44">
-                <CmInput label={T("inspector.radius")} mm={s.radiusMm} minMm={80} maxMm={1500}
-                  onApply={(mm) => patch({ radiusMm: mm })} />
-              </div>
-            )}
-          </div>
-        )}
-        {page === 1 && (
-          <div className="grid grid-cols-3 gap-2">
-            <NumInput label={T("inspector.columns")} value={s.columns}
-              onApply={(v) => patch({ columns: Math.max(1, Math.min(3, Math.round(v))) })} />
-            <NumInput label={T("inspector.shelvesCount")} value={s.shelves}
-              onApply={(v) => patch({ shelves: Math.max(0, Math.min(6, Math.round(v))) })} />
-            <NumInput label={T("inspector.drawersCount")} value={s.drawers}
-              onApply={(v) => patch({ drawers: Math.max(0, Math.min(5, Math.round(v))) })} />
-            <p className="col-span-3 text-[12px] font-semibold text-slate-500">
-              {T("inspector.division")}: <b dir="ltr">{cm(colW)} cm</b>
-            </p>
-          </div>
-        )}
-        {page === 2 && (
-          <div className="space-y-3">
-            <p className="mb-1 text-[11px] font-semibold text-slate-500">{T("inspector.doorsPerColumn")}</p>
-            <div className="flex flex-wrap gap-1.5">
-              <Chip on={s.doorsPerColumn === 0} onClick={() => patch({ doorsPerColumn: 0 })}>{T("app.none")}</Chip>
-              <Chip on={s.doorsPerColumn === 1} onClick={() => patch({ doorsPerColumn: 1 })}>{T("inside.singleDoor")}</Chip>
-              <Chip on={s.doorsPerColumn === 2} onClick={() => patch({ doorsPerColumn: 2 })}>{T("inside.doubleDoor")}</Chip>
-            </div>
-            <p className="mb-1 text-[11px] font-semibold text-slate-500">{T("inspector.handles")}</p>
-            <div className="flex flex-wrap gap-1.5">
-              {HANDLE_STYLES.map((h) => (
-                <Chip key={h.id} on={s.handleStyle === h.id}
-                  onClick={() => patch({ handleStyle: h.id as DrawUnitSpec["handleStyle"] })}>
-                  {T(h.key)}
-                </Chip>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {warnings.map((w) => (
-          <p key={w} className="mt-3 flex gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-[12px] font-semibold text-amber-800">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{w}
-          </p>
-        ))}
-        <div className="mt-4 flex gap-2">
-          <button type="button" onClick={onClose}
-            className={`rounded-lg border px-4 py-2.5 text-[13px] font-bold ${GHOST}`}>{T("app.cancel")}</button>
-          {page < 2 ? (
-            <button type="button" onClick={() => setPage((page + 1) as 1 | 2)}
-              className={`flex-1 rounded-lg border px-4 py-2.5 text-[13px] font-extrabold ${YELLOW}`}>{T("nav.next")}</button>
-          ) : (
-            <button type="button" onClick={() => onAdd(s)}
-              className={`flex-1 rounded-lg border px-4 py-2.5 text-[13px] font-extrabold ${YELLOW}`}>
-              {T("action.addToRoom")}
-            </button>
-          )}
-        </div>
-      </div>
     </div>
   );
 }

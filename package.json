@@ -75,7 +75,8 @@
     "test:projectHistory": "esbuild tests/projectHistory.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/projectHistory.cjs --log-level=warning && node .tmp/projectHistory.cjs",
     "test:backPanel": "esbuild tests/backPanelColor.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/backPanel.cjs --log-level=warning && node .tmp/backPanel.cjs",
     "test:archMaterialZoom": "esbuild tests/archMaterialZoom.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/archMaterialZoom.cjs --log-level=warning && node .tmp/archMaterialZoom.cjs",
-    "test:easyPlaylist": "esbuild tests/easyPlaylist.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyPlaylist.cjs --log-level=warning && node .tmp/easyPlaylist.cjs"
+    "test:easyPlaylist": "esbuild tests/easyPlaylist.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyPlaylist.cjs --log-level=warning && node .tmp/easyPlaylist.cjs",
+    "test:easyGap": "esbuild tests/easyGap.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyGap.cjs --log-level=warning && node .tmp/easyGap.cjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
