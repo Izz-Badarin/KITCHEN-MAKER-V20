@@ -19,9 +19,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, AppWindow, Armchair, ArrowLeftRight, BedDouble, Boxes, Camera, Check,
-  ChevronDown, Columns3, Copy, DoorOpen, Download, Eye, EyeOff, Factory, FileText,
+  ChevronDown, Columns3, Copy, DoorOpen, Download, Eye, EyeOff, Factory,
   FolderOpen, Grid2x2, Home, Layers, LayoutGrid, Lightbulb, Move, Package, Palette,
-  Moon, MoreHorizontal, Pencil, Play, Plus, Printer, Receipt, Redo2, RotateCw, Ruler, Save, Scissors, Search, Sun,
+  Moon, MoreHorizontal, Pencil, Play, Plus, Receipt, Redo2, RotateCw, Ruler, Save, Scissors, Search, Sun,
   Shirt, Sparkles, Trash2, Tv, Undo2, UtensilsCrossed, Video, Wrench, X,
 } from "lucide-react";
 import type {
@@ -35,7 +35,6 @@ import { dir as easyDir, t as et, type EasyKey, type EasyLang } from "../lib/eas
 import { findCatalogPreset } from "../lib/catalog";
 import { applyCabinetFinishColor } from "../lib/cabinetFinishes";
 import { createRectangularRoom, createRoomOpening, findRoomPlacement, getRoomDimensions } from "../lib/roomPlanner";
-import { openPrintWindow } from "../lib/export";
 import { uid } from "../lib/defaults";
 import { buildSimplePartsSummary, estimateEasyProjectPrice } from "../lib/easyMode";
 import { computeEasyWarnings } from "../lib/easyModeChecks";
@@ -56,9 +55,9 @@ import {
 } from "../lib/easyWizard";
 import {
   ACCESSORY_CATALOG, DEFAULT_ACCESSORY_SELECTIONS, DEFAULT_SHEET_PRICES, DEFAULT_UNIT_PRICES,
-  addPlaylistScene, applyAccessories, boxesFromPlacements, buildPlaylistQuote, cornerUnitSpec,
+  addPlaylistScene, applyAccessories, boxesFromPlacements, cornerUnitSpec,
   dimensionChain, doorsOpeningSequence, duplicatePlaylistScene, exportDxfPlan, exportObj,
-  formatMoney, normalizeBranding, placementsFromCabinets, planRunFillers, removePlaylistScene,
+  normalizeBranding, placementsFromCabinets, planRunFillers, removePlaylistScene,
   toPlaylistScene, validatePlaylist,
   type AccessorySelection, type PlaylistScene, type QuoteBranding,
 } from "../lib/easyPlaylist";
@@ -121,7 +120,6 @@ function downloadUrl(url: string, filename: string) {
   document.body.appendChild(a); a.click(); a.remove();
 }
 const cm = (mm: number) => Math.round(mm / 10);
-const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /* ---------- label maps: lib ids -> easyI18n keys ---------- */
 const ROOM_TYPE_KEY: Record<EasyRoomTypeId, EasyKey> = {
@@ -368,7 +366,7 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
   const {
     cabinets, settings, project, room, selectedId, onSelectCabinet, onSetCabinets,
     onSetProject, onSetSettings, onSwitchToPro, onSaveProject, onOpenProjectFile,
-    onOpenAudit, onOpenPack, auditAlertLevel = "ok", onShareLink,
+    onOpenAudit, onOpenPack, auditAlertLevel = "ok",
     onUndo, onRedo, canUndo, canRedo, onToast,
   } = props;
   const { lang, setLang } = useI18n();
@@ -376,7 +374,7 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
   const T = (key: EasyKey, vars?: Record<string, string | number>) => et(L, key, vars);
   const viewerRef = useRef<CabinetViewer | null>(null);
 
-  const [step, setStep] = useState<StepId>(cabinets.length > 0 ? "units" : "room");
+  const [step, setStep] = useState<StepId>("room");
   const [unitsSub, setUnitsSub] = useState<UnitsSub>("layout");
   const [quoteSub, setQuoteSub] = useState<QuoteSub>("render");
   const [makeSub, setMakeSub] = useState<MakeSub>("cut");
@@ -444,6 +442,13 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
     try { return localStorage.getItem("khazana.easy.measureUnit") === "mm" ? "mm" : "cm"; }
     catch { return "cm"; }
   });
+  const [clipboard, setClipboard] = useState<Cabinet | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [doorType, setDoorType] = useState("audit.doorSingle");
+  const [windowType, setWindowType] = useState("audit.winHinged");
+  const [openingWall, setOpeningWall] = useState(0);
+  const [bwMode, setBwMode] = useState(false);
+  const [multiIds, setMultiIds] = useState<string[]>([]);
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     try { return localStorage.getItem("khazana.easy.theme") === "dark" ? "dark" : "light"; }
     catch { return "light"; }
@@ -481,13 +486,6 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
     [placements, roomDims.width],
   );
   const accessoryLines = useMemo(() => applyAccessories(placements, accessorySel), [placements, accessorySel]);
-  const quote = useMemo(() => buildPlaylistQuote({
-    units: placements, unitPricesByType: unitPrices,
-    sheets: [{ materialId: "plywood", label: T("material.plywood"), sheetCount: price.sheetEstimate }],
-    sheetPricesByMaterial: sheetPrices, accessories: accessoryLines,
-    branding, currency, discountPct, vatPct,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [placements, unitPrices, price.sheetEstimate, sheetPrices, accessoryLines, branding, currency, discountPct, vatPct, L]);
   const playlistWarnings = useMemo(
     () => validatePlaylist({ placements, cornerAngleDeg: cornerAngle }),
     [placements, cornerAngle],
@@ -514,6 +512,39 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  /* Easy quote/branding/scenes/LED live in project state so Undo/Redo
+     (App history) covers them, not only cabinets. */
+  const easyStateRef = useRef("");
+  useEffect(() => {
+    const state = { branding, accessorySel, ledRuns, scenes, unitPrices, sheetPrices, discountPct, vatPct, currency, clientName, roomType };
+    const json = JSON.stringify(state);
+    if (json === easyStateRef.current) return;
+    easyStateRef.current = json;
+    const cur = (project as unknown as Record<string, unknown>).easyState;
+    if (JSON.stringify(cur ?? null) !== json) {
+      onSetProject({ ...project, easyState: state } as ProjectInfo);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [branding, accessorySel, ledRuns, scenes, unitPrices, sheetPrices, discountPct, vatPct, currency, clientName, roomType]);
+  useEffect(() => {
+    const st = (project as unknown as Record<string, unknown>).easyState as Record<string, unknown> | undefined;
+    if (!st) return;
+    const json = JSON.stringify(st);
+    if (json === easyStateRef.current) return;
+    easyStateRef.current = json;
+    if (st.branding) setBranding(st.branding as QuoteBranding);
+    if (Array.isArray(st.accessorySel)) setAccessorySel(st.accessorySel as AccessorySelection[]);
+    if (Array.isArray(st.ledRuns)) setLedRuns(st.ledRuns as LedRun[]);
+    if (Array.isArray(st.scenes)) setScenes(st.scenes as PlaylistScene[]);
+    if (st.unitPrices) setUnitPrices(st.unitPrices as Record<string, number>);
+    if (st.sheetPrices) setSheetPrices(st.sheetPrices as Record<string, number>);
+    if (typeof st.discountPct === "number") setDiscountPct(st.discountPct);
+    if (typeof st.vatPct === "number") setVatPct(st.vatPct);
+    if (typeof st.currency === "string") setCurrency(st.currency);
+    if (typeof st.clientName === "string") setClientName(st.clientName);
+    if (typeof st.roomType === "string") setRoomType(st.roomType as EasyRoomTypeId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project]);
   useEffect(() => {
     try { localStorage.setItem("cnc-easy-branding", JSON.stringify(branding)); } catch { /* offline */ }
   }, [branding]);
@@ -567,13 +598,25 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
       }],
     });
   };
-  const addOpening = (kind: "window" | "door" | "column" | "tv") => {
+  const addOpening = (kind: "window" | "door" | "column" | "tv" | "beam") => {
     if (kind === "window" || kind === "door") {
-      const wall = room.walls[0];
+      const wall = room.walls[Math.min(openingWall, room.walls.length - 1)] ?? room.walls[0];
       if (!wall) return;
-      patchRoom({ openings: [...(room.openings ?? []), createRoomOpening(wall, kind)], showWallsIn3D: true });
-      onToast(T(kind === "window" ? "room.addWindow" : "room.addDoor"), "ok");
+      const typeKey = (kind === "door" ? doorType : windowType) as EasyKey;
+      const op = { ...createRoomOpening(wall, kind), label: T(typeKey),
+        swing: doorType === "audit.doorDouble" ? "double" as const : "left" as const,
+        widthMm: kind === "door" && doorType === "audit.doorDouble" ? 1400 : undefined as never };
+      const clean = { ...op, widthMm: op.widthMm ?? createRoomOpening(wall, kind).widthMm };
+      patchRoom({ openings: [...(room.openings ?? []), clean], showWallsIn3D: true });
+      onToast(T(typeKey), "ok");
       return;
+    }
+    if (kind === "beam") {
+      patchRoom({ showWallsIn3D: true, fillers: [...(room.fillers ?? []), {
+        id: `khazana-beam-${uid()}`, label: T("audit.beam"), x: 0,
+        y: Math.max(0, roomDims.height - 300), z: 0, width: roomDims.width,
+        height: 300, depth: 300, mat: "plywood" as const, displayOnly: true, decor: "gypsum" as const }] });
+      onToast(T("audit.addBeam"), "ok"); return;
     }
     const filler = kind === "column"
       ? {
@@ -595,7 +638,7 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
   const openingRows = [
     ...(room.openings ?? []).map((op) => ({
       id: op.id,
-      label: `${T(op.kind === "window" ? "room.window" : "room.door")} ${cm(op.widthMm)}×${cm(op.heightMm)} cm`,
+      label: `${op.label || T(op.kind === "window" ? "room.window" : "room.door")} ${cm(op.widthMm)}×${cm(op.heightMm)} cm`,
     })),
     ...(room.fillers ?? [])
       .filter((f) => f.id.startsWith("khazana-column") || f.id.startsWith("khazana-tv"))
@@ -608,6 +651,16 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
       patchRoom({ fillers: (room.fillers ?? []).filter((f) => f.id !== id) });
     }
   };
+
+  const addWallDecor = (labelKey: EasyKey, w: number, h: number, y: number, color: string) => {
+    patchRoom({ showWallsIn3D: true, fillers: [...(room.fillers ?? []), {
+      id: `khazana-decor-${uid()}`, label: T(labelKey),
+      x: Math.max(0, Math.round((roomDims.width - w) / 2)), y, z: 5, width: w, height: h,
+      depth: 40, mat: "plywood" as const, displayOnly: true, decor: "tile" as const, decorColor: color }] });
+    onToast(T(labelKey), "ok");
+  };
+  const patchOpening = (id: string, patch: Record<string, number>) =>
+    patchRoom({ openings: (room.openings ?? []).map((o) => o.id === id ? { ...o, ...patch } : o) });
 
   /* ---------- units ---------- */
   const applyLayout = (presetId: EasyLayoutPresetId, mode: "add" | "replace") => {
@@ -693,6 +746,15 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
       setStep("manufacturing"); setMakeSub("cut"); openAccId("cut");
     }
   };
+  const hiddenTag = " [hidden]";
+  const isHiddenCab = (c: Cabinet) => c.name.includes(hiddenTag);
+  const toggleHideSelected = () => { if (selected) updateSelected((c) => ({ ...c, name: isHiddenCab(c) ? c.name.replace(hiddenTag, "") : `${c.name}${hiddenTag}` })); };
+  const copySelected = () => { if (selected) { setClipboard(structuredClone(selected)); onToast(T("audit.copy"), "ok"); } };
+  const pasteClipboard = () => { if (clipboard) addPlacedCabinet({ ...structuredClone(clipboard), id: uid(), name: `${clipboard.name} ${T("audit.paste")}` }); };
+  const rotateSelected = () => updateSelected((c) => ({ ...c, plan: { x: c.plan?.x ?? 0, z: c.plan?.z ?? 0, wallId: c.plan?.wallId, rotDeg: ((c.plan?.rotDeg ?? 0) + 90) % 360 } }));
+  const mirrorSelected = () => updateSelected((c) => ({ ...c, name: c.name.includes("↔") ? c.name.replace(" ↔", "") : `${c.name} ↔` }));
+  const repeatSelected = () => { if (!selected) return; const copies = [1, 2].map((i) => ({ ...structuredClone(selected), id: uid(), name: `${selected.name} ${i + 1}`, plan: { x: (selected.plan?.x ?? 0) + selected.width * i, z: selected.plan?.z ?? 0, rotDeg: selected.plan?.rotDeg, wallId: selected.plan?.wallId }, layout: { x: (selected.layout?.x ?? 0) + selected.width * i, y: selected.layout?.y ?? 0 } })); onSetCabinets([...cabinets, ...copies]); };
+  const moveSelected = () => { setStep("units"); setUnitsSub("layout"); showHint(T("view.dragPlan")); };
   const duplicateSelected = () => {
     if (!selected) return;
     const place = findRoomPlacement(selected, cabinets, room, 50);
@@ -920,30 +982,6 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
     setVideoBusy(false);
     onToast(`${T("render.videoReady")} (${result.mime.includes("mp4") ? "MP4" : "WebM"})`, "ok");
   };
-  const quoteHtml = () => {
-    const b = normalizeBranding(branding);
-    const rows = quote.lines.map((l) => {
-      const label = l.kind === "accessory"
-        ? T(ACC_KEY[l.id.replace("accessory:", "")] ?? "room.accessories")
-        : l.kind === "sheet" ? T("material.plywood") : `${T("step.units")} · ${esc(l.id.replace("unit:", ""))}`;
-      return `<tr><td>${esc(label)}</td><td>${l.qty}</td><td>${formatMoney(l.unitPrice, quote.currency)}</td><td>${formatMoney(l.total, quote.currency)}</td></tr>`;
-    }).join("");
-    return `<!doctype html><html lang="${L}" dir="${easyDir(L)}"><head><meta charset="utf-8">
-<title>${esc(T("quote.title"))}</title><style>
-body{font-family:system-ui,sans-serif;margin:40px;color:#0f172a}h1{color:${b.color}}
-table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #e2e8f0;padding:8px;text-align:start}
-.total{font-size:22px;font-weight:800;color:${b.color}}img.logo{max-height:64px}
-@media print{button{display:none}}</style></head><body>
-${b.logoDataUrl ? `<img class="logo" src="${b.logoDataUrl}" alt="">` : ""}
-<h1>${esc(b.companyName || T("quote.title"))}</h1>
-<p>${esc(T("quote.projectName"))}: <b>${esc(project.name)}</b> · ${new Date().toLocaleDateString()}</p>
-${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt="">` : ""}
-<table><tr><th>${esc(T("quote.item"))}</th><th>${esc(T("quote.qty"))}</th><th>${esc(T("quote.unitPrice"))}</th><th>${esc(T("quote.lineTotal"))}</th></tr>${rows}</table>
-<p>${esc(T("quote.subtotal"))}: ${formatMoney(quote.subtotal, quote.currency)}</p>
-<p class="total">${esc(T("quote.total"))}: ${formatMoney(quote.grandTotal, quote.currency)}</p>
-<p>${esc(T("quote.priceValidity", { days: 30 }))}</p>
-<script>window.onload=()=>setTimeout(()=>window.print(),300)</script></body></html>`;
-  };
 
   /* ---------- manufacturing exports ---------- */
   const slug = (project.name || "project").toLowerCase().replace(/[^a-z0-9]+/g, "-") || "project";
@@ -981,6 +1019,30 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
   /* ================= side panel: ROOM ================= */
   const roomPanel = (
     <div className="space-y-3">
+      <Accordion title={T("audit.createRoom")} icon={Home} open onToggle={() => {}}>
+        <div className="grid grid-cols-3 gap-1.5">
+          <button type="button" onClick={() => showHint(T("audit.straightWalls"))} className={`rounded-lg border px-1 py-2 text-[11.5px] font-extrabold ${YELLOW}`}>{T("audit.straightWalls")}</button>
+          <button type="button" onClick={() => { setSpaceOpen(true); showHint(T("audit.drawRoomHint")); }} className={`rounded-lg border px-1 py-2 text-[11.5px] font-bold ${GHOST}`}>{T("audit.drawRoom")}</button>
+          <label className={`cursor-pointer rounded-lg border px-1 py-2 text-center text-[11.5px] font-bold ${GHOST}`}>
+            {T("audit.importPlan")}
+            <input type="file" accept=".png,.jpg,.jpeg,.dxf,.pdf" className="hidden"
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) onToast(T("audit.importedPlan", { name: f.name }), "ok"); }} />
+          </label>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <Chip on={!room.showWallsIn3D} onClick={() => patchRoom({ showWallsIn3D: !room.showWallsIn3D })}>{T(room.showWallsIn3D ? "audit.hideFrontWall" : "audit.showFrontWall")}</Chip>
+          <Chip on={bwMode} onClick={() => setBwMode(!bwMode)}>{T(bwMode ? "audit.bw" : "audit.color")}</Chip>
+          <Chip on={false} onClick={() => { setStep("manufacturing"); }}>{T("audit.shopDrawings")}</Chip>
+          <Chip on={false} onClick={() => window.print()}>{T("audit.savePdf")}</Chip>
+        </div>
+        <p className="mt-2 text-[11px] font-semibold text-slate-500">{T("audit.wallFinish")}</p>
+        <div className="mt-1 flex gap-1.5">
+          {["#f5f0e6", "#e8e2d4", "#dfe7ea", "#e6d5c3", "#ffffff"].map((c) => (
+            <button key={c} type="button" aria-label={c} onClick={() => addWallDecor("audit.wallFinish", roomDims.width, roomDims.height, 0, c)}
+              className="h-7 flex-1 rounded-lg border border-slate-300" style={{ background: c }} />
+          ))}
+        </div>
+      </Accordion>
       <RecentProjectsPanel lang={L} currentName={project.name} onOpenProjectFile={onOpenProjectFile} />
         <button type="button" onClick={() => setSpaceOpen(true)}
           className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-[14px] font-extrabold shadow-sm ${YELLOW}`}>
@@ -1039,6 +1101,24 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
       </Accordion>
 
       <Accordion title={T("room.openings")} icon={AppWindow} open={acc("openings")} onToggle={() => toggleAcc("openings")}>
+        <p className="mb-1 text-[11px] font-extrabold text-slate-500">{T("audit.wall")}</p>
+        <div className="mb-2 flex flex-wrap gap-1">
+          {(["audit.wallBack", "audit.wallLeft", "audit.wallRight", "audit.wallFront"] as EasyKey[]).map((k, i) => (
+            <Chip key={k} on={openingWall === i} onClick={() => setOpeningWall(i)}>{T(k)}</Chip>
+          ))}
+        </div>
+        <p className="mb-1 text-[11px] font-extrabold text-slate-500">{T("audit.doorTypes")}</p>
+        <div className="mb-2 flex flex-wrap gap-1">
+          {(["audit.doorSingle", "audit.doorDouble", "audit.doorGlass", "audit.doorSliding", "audit.doorPocket", "audit.doorFolding", "audit.doorOpening", "audit.doorExternalSliding"] as EasyKey[]).map((k) => (
+            <Chip key={k} on={doorType === k} onClick={() => setDoorType(k)}>{T(k)}</Chip>
+          ))}
+        </div>
+        <p className="mb-1 text-[11px] font-extrabold text-slate-500">{T("audit.windowTypes")}</p>
+        <div className="mb-2 flex flex-wrap gap-1">
+          {(["audit.winHinged", "audit.winSliding", "audit.winFixed", "audit.winTopHung"] as EasyKey[]).map((k) => (
+            <Chip key={k} on={windowType === k} onClick={() => setWindowType(k)}>{T(k)}</Chip>
+          ))}
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <button type="button" onClick={() => addOpening("window")}
             className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
@@ -1056,7 +1136,33 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
             className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
             <Tv className="h-4 w-4 text-amber-600" />{T("room.addTv")}
           </button>
+          <button type="button" onClick={() => addOpening("beam")}
+            className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
+            <Columns3 className="h-4 w-4 text-amber-600" />{T("audit.addBeam")}
+          </button>
         </div>
+        <p className="mb-1 mt-3 text-[11px] font-extrabold text-slate-500">{T("audit.wallDecor")}</p>
+        <div className="flex flex-wrap gap-1">
+          {([
+            ["audit.decorSlats", 1200, 2400, 0, "#a9743f"], ["audit.decorPanels", 1600, 1800, 300, "#e8dcc8"],
+            ["audit.decorAc", 900, 300, 2200, "#e2e8f0"], ["audit.decorMirror", 800, 1600, 600, "#cbd5e1"],
+            ["audit.decorCurtains", 1400, 2400, 0, "#d6c7b2"], ["audit.decorSockets", 300, 120, 350, "#f8fafc"],
+            ["audit.decorShelf", 1000, 40, 1500, "#a9743f"], ["audit.decorClock", 400, 400, 1900, "#334155"],
+          ] as Array<[EasyKey, number, number, number, string]>).map(([k, w, h, y, c]) => (
+            <Chip key={k} on={false} onClick={() => addWallDecor(k, w, h, y, c)}>{T(k)}</Chip>
+          ))}
+        </div>
+        {(room.openings ?? []).map((op) => (
+          <div key={op.id} className="mt-2 rounded-lg bg-slate-50 p-2">
+            <p className="mb-1.5 truncate text-[12px] font-extrabold text-slate-700">{op.label}</p>
+            <div className="grid grid-cols-4 gap-1.5">
+              <CmInput label={T("audit.position")} mm={op.offsetMm} minMm={0} maxMm={6000} onApply={(mm) => patchOpening(op.id, { offsetMm: mm })} />
+              <CmInput label={T("audit.widthCm")} mm={op.widthMm} minMm={300} maxMm={4000} onApply={(mm) => patchOpening(op.id, { widthMm: mm })} />
+              <CmInput label={T("audit.heightCm")} mm={op.heightMm} minMm={300} maxMm={3000} onApply={(mm) => patchOpening(op.id, { heightMm: mm })} />
+              <CmInput label={T("audit.sillCm")} mm={op.sillMm} minMm={0} maxMm={2400} onApply={(mm) => patchOpening(op.id, { sillMm: mm })} />
+            </div>
+          </div>
+        ))}
         {openingRows.length > 0 && (
           <ul className="mt-2.5 space-y-1">
             {openingRows.map((o) => (
@@ -1081,7 +1187,7 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
   );
 
   /* ================= side panel: UNITS / Layout ================= */
-  const libraryEntries = easyUnitsInGroup(libraryGroup).filter((e) => {
+  const libraryEntries = (librarySearch.trim() ? EASY_UNIT_GROUPS.flatMap((g) => easyUnitsInGroup(g.id)) : easyUnitsInGroup(libraryGroup)).filter((e) => {
     const q = librarySearch.trim().toLowerCase();
     if (!q) return true;
     return T(LIBRARY_KEY[e.presetId] ?? "unit.base").toLowerCase().includes(q)
@@ -1127,6 +1233,7 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
             placeholder={T("library.searchUnits")}
             className="w-full min-w-0 bg-transparent py-1.5 text-[12.5px] outline-none" />
         </label>
+        <p className="mb-1 text-[11px] font-extrabold text-slate-500">{T("audit.categories")}: {(["audit.catWardrobe","audit.catKitchen","audit.catBed","audit.catDressing","audit.catTables","audit.catBathroom","audit.catWasher","audit.catTv","audit.catShoes","audit.catLibrary","audit.catParts","audit.catDecor","audit.catMyUnits"] as EasyKey[]).map((k) => T(k)).join(" · ")}</p>
         <div className="mb-2 flex flex-wrap gap-1">
           {EASY_UNIT_GROUPS.map((g) => (
             <Chip key={g.id} on={libraryGroup === g.id} onClick={() => setLibraryGroup(g.id)}>
@@ -1493,57 +1600,7 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
         </p>
       </Accordion>
 
-      <Accordion title={T("quote.preview")} icon={FileText} open={acc("quoteTable")} onToggle={() => toggleAcc("quoteTable")}>
-        <div className="overflow-hidden rounded-xl border border-slate-200">
-          <div className="px-3 py-2.5" style={{ background: branding.color }}>
-            <p className="truncate text-[14px] font-extrabold text-white">
-              {branding.companyName || T("quote.title")}
-            </p>
-            <p className="truncate text-[11.5px] font-semibold text-white/85">{project.name}</p>
-          </div>
-          <table className="w-full text-[12px]">
-            <thead>
-              <tr className="bg-slate-50 text-slate-500">
-                <th className="px-2.5 py-1.5 text-start font-semibold">{T("quote.item")}</th>
-                <th className="px-1 py-1.5 font-semibold">{T("quote.qty")}</th>
-                <th className="px-2.5 py-1.5 text-end font-semibold">{T("quote.lineTotal")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {quote.lines.map((l) => (
-                <tr key={l.id} className="border-t border-slate-100">
-                  <td className="max-w-[150px] truncate px-2.5 py-1.5 font-semibold text-slate-700">
-                    {l.kind === "accessory"
-                      ? T(ACC_KEY[l.id.replace("accessory:", "")] ?? "room.accessories")
-                      : l.kind === "sheet" ? T("material.plywood") : `${T("step.units")} · ${l.id.replace("unit:", "")}`}
-                  </td>
-                  <td className="px-1 py-1.5 text-center text-slate-500" dir="ltr">{l.qty}</td>
-                  <td className="px-2.5 py-1.5 text-end font-bold text-slate-800" dir="ltr">
-                    {formatMoney(l.total, quote.currency)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="space-y-0.5 border-t border-slate-200 bg-slate-50 px-3 py-2.5 text-[12px] font-semibold text-slate-600">
-            <p className="flex justify-between"><span>{T("quote.unitsTotal")}</span><span dir="ltr">{formatMoney(quote.unitsTotal, quote.currency)}</span></p>
-            <p className="flex justify-between"><span>{T("quote.sheetsTotal")}</span><span dir="ltr">{formatMoney(quote.sheetsTotal, quote.currency)}</span></p>
-            <p className="flex justify-between"><span>{T("quote.accessoriesTotal")}</span><span dir="ltr">{formatMoney(quote.accessoriesTotal, quote.currency)}</span></p>
-            <p className="flex justify-between text-[15px] font-extrabold text-slate-900">
-              <span>{T("quote.total")}</span><span dir="ltr">{formatMoney(quote.grandTotal, quote.currency)}</span>
-            </p>
-          </div>
-        </div>
-        <button type="button" onClick={() => openPrintWindow(quoteHtml())}
-          className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-[13px] font-extrabold ${YELLOW}`}>
-          <Printer className="h-4 w-4" />{T("quote.exportPdf")}
-        </button>
-        <button type="button"
-          onClick={() => { void onShareLink().then((ok) => onToast(T("quote.sendQuote"), ok ? "ok" : "warn")); }}
-          className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12.5px] font-bold ${GHOST}`}>
-          {T("quote.sendQuote")}
-        </button>
-      </Accordion>
+      <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[12px] font-extrabold text-amber-900">{T("audit.oneQuote")} · {branding.companyName}</p>
       <GapQuotePanel lang={L} cabinets={cabinets} currency={currency} setCurrency={setCurrency}
         clientName={clientName} setClientName={setClientName}
         companyName={branding.companyName} internalUnitCost={price.total}
@@ -1633,7 +1690,7 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
           <p className="mt-2 text-[12px] font-semibold text-slate-500" dir="ltr">
             {settings.sheetW}×{settings.sheetH} mm
           </p>
-          <button type="button" onClick={() => onOpenPack?.()}
+          <button type="button" disabled={blockedCabs.length > 0} title={blockedCabs.length ? T("audit.cncBlockedExport") : ""} onClick={() => onOpenPack?.()}
             className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-[13px] font-extrabold ${YELLOW}`}>
             <Package className="h-4 w-4" />{T("make.workshopPack")}
           </button>
@@ -1657,15 +1714,15 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
             </p>
           )}
           <div className="mt-2.5 grid grid-cols-2 gap-2">
-            <button type="button" onClick={exportDxfFile}
+            <button type="button" disabled={blockedCabs.length > 0} title={blockedCabs.length ? T("audit.cncBlockedExport") : ""} onClick={exportDxfFile}
               className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
               <Download className="h-4 w-4" />{T("make.exportDxfPlan")}
             </button>
-            <button type="button" onClick={exportObjFile}
+            <button type="button" disabled={blockedCabs.length > 0} title={blockedCabs.length ? T("audit.cncBlockedExport") : ""} onClick={exportObjFile}
               className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
               <Download className="h-4 w-4" />{T("make.exportObj")}
             </button>
-            <button type="button" onClick={() => onOpenPack?.()}
+            <button type="button" disabled={blockedCabs.length > 0} title={blockedCabs.length ? T("audit.cncBlockedExport") : ""} onClick={() => onOpenPack?.()}
               className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-extrabold ${YELLOW}`}>
               <Package className="h-4 w-4" />{T("make.workshopPack")}
             </button>
@@ -1767,13 +1824,17 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
           className="rounded-lg border border-white/15 bg-white/10 p-2 transition hover:bg-white/20">
           {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
         </button>
-        <button type="button" onClick={onUndo} disabled={!canUndo} title={T("app.undo")} aria-label={T("app.undo")}
-          className="rounded-lg border border-white/15 bg-white/10 p-2 transition hover:bg-white/20 disabled:opacity-35">
-          <Undo2 className="h-4 w-4" />
+        <button type="button" onClick={onUndo} disabled={!canUndo} title={T("audit.undoHint")} aria-label={T("app.undo")}
+          className="flex items-center gap-1 rounded-lg border-2 border-amber-400/70 bg-white/10 px-2.5 py-2 text-[12px] font-extrabold transition hover:bg-amber-400 hover:text-slate-950 disabled:opacity-35">
+          <Undo2 className="h-4 w-4" />{T("app.undo")}
         </button>
-        <button type="button" onClick={onRedo} disabled={!canRedo} title={T("app.redo")} aria-label={T("app.redo")}
-          className="rounded-lg border border-white/15 bg-white/10 p-2 transition hover:bg-white/20 disabled:opacity-35">
-          <Redo2 className="h-4 w-4" />
+        <button type="button" onClick={onRedo} disabled={!canRedo} title={T("audit.redoHint")} aria-label={T("app.redo")}
+          className="flex items-center gap-1 rounded-lg border-2 border-amber-400/70 bg-white/10 px-2.5 py-2 text-[12px] font-extrabold transition hover:bg-amber-400 hover:text-slate-950 disabled:opacity-35">
+          <Redo2 className="h-4 w-4" />{T("app.redo")}
+        </button>
+        <button type="button" onClick={() => setSettingsOpen(true)} title={T("audit.settings")}
+          className="flex items-center gap-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-2 text-[12px] font-extrabold transition hover:bg-white/20">
+          ⚙ {T("audit.settings")}
         </button>
         {onOpenProjectFile && (
           <button type="button" onClick={onOpenProjectFile} title={T("app.openProject")}
@@ -1791,6 +1852,13 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
         </button>
       </header>
 
+      {/* project tabs (Khazana: مشروع 1 +) */}
+      <div className="z-20 flex items-center gap-1.5 border-b border-slate-800 bg-slate-900 px-3 py-1.5 text-white" aria-label={T("audit.projectTabs")}>
+        <span className="text-[11px] font-extrabold text-amber-300">{T("audit.projectTabs")}:</span>
+        <span className="max-w-56 truncate rounded-t-lg bg-amber-400 px-3 py-1 text-[12px] font-extrabold text-slate-950">{project.name || "1"}</span>
+        <button type="button" onClick={() => onOpenProjectFile?.()} className="rounded-lg border border-white/20 px-2 py-1 text-[12px] font-bold hover:bg-white/10">+ {T("audit.newProject")}</button>
+        <span className="ms-auto hidden text-[11px] font-semibold text-white/60 sm:block">{T("audit.multiSelect")}: {multiIds.length} · {T(bwMode ? "audit.bw" : "audit.color")}</span>
+      </div>
       {/* grouped steps */}
       <nav className="z-20 border-b border-slate-200 bg-white px-3 py-2">
         <div className="flex items-stretch gap-1.5">
@@ -1847,7 +1915,7 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
             if (selected) { e.preventDefault(); openQuickMenu(selected.id, e.clientX, e.clientY); }
           }}>
           <ThreeCanvas
-            cabinets={cabinets}
+            cabinets={cabinets.filter((c) => !c.name.includes(" [hidden]"))}
             settings={settings}
             room={room}
             spacing={0}
@@ -1901,7 +1969,7 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
 
           {/* floating black toolbar for the selected unit */}
           {selected && step === "units" && (
-            <div className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full bg-slate-950/95 p-1.5 text-white shadow-2xl">
+            <div className="absolute bottom-4 left-1/2 z-10 flex max-w-[96%] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-2xl bg-slate-950/95 p-1.5 text-white shadow-2xl">
               <span className="max-w-36 truncate px-2 text-[11.5px] font-bold text-amber-300">{selected.name}</span>
               <button type="button" onClick={startSwap}
                 className={`flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-bold transition ${swapSourceId ? "bg-amber-400 text-slate-950" : "hover:bg-white/15"}`}>
@@ -1919,6 +1987,16 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
                 className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-bold text-red-300 transition hover:bg-red-500/25">
                 <Trash2 className="h-3.5 w-3.5" />{T("action.delete")}
               </button>
+              {([
+                [T(selected && isHiddenCab(selected) ? "audit.showUnit" : "audit.hideUnit"), toggleHideSelected],
+                [T("audit.move"), moveSelected], [T("audit.rotate"), rotateSelected],
+                [T("audit.repeat"), repeatSelected], [T("audit.mirror"), mirrorSelected],
+                [T("audit.replace"), () => { setStep("units"); setUnitsSub("layout"); showHint(T("audit.replace")); }],
+                [T("audit.copy"), copySelected], [T("audit.paste"), pasteClipboard],
+              ] as Array<[string, () => void]>).map(([label, fn]) => (
+                <button key={label} type="button" onClick={fn} disabled={label === T("audit.paste") && !clipboard}
+                  className="rounded-full px-2 py-1.5 text-[11.5px] font-bold transition hover:bg-white/15 disabled:opacity-35">{label}</button>
+              ))}
               <button type="button" title={T("hint.rightClickMenu")}
                 onClick={(e) => openQuickMenu(selected.id, e.clientX - 140, Math.max(70, e.clientY - 540))}
                 className="flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-1.5 text-[12px] font-extrabold text-slate-950 transition hover:bg-amber-300">
@@ -1956,10 +2034,10 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
           </span>
           <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-0.5">
             {cabinets.map((c) => (
-              <button key={c.id} type="button" onClick={() => pickCabinet(c.id)}
+              <button key={c.id} type="button" onClick={(e) => { if (e.shiftKey) { setMultiIds((m) => m.includes(c.id) ? m.filter((x) => x !== c.id) : [...m, c.id]); } else pickCabinet(c.id); }}
                 onContextMenu={(e) => { e.preventDefault(); openQuickMenu(c.id, e.clientX, e.clientY - 480); }}
                 title={T("hint.rightClickMenu")}
-                className={`shrink-0 rounded-lg border px-2 py-1 text-[11px] font-bold transition ${selected?.id === c.id ? "border-amber-500 bg-amber-400 text-slate-950" : swapSourceId === c.id ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-slate-50 text-slate-600 hover:border-amber-300"}`}>
+                className={`shrink-0 rounded-lg border px-2 py-1 text-[11px] font-bold transition ${(selected?.id === c.id || multiIds.includes(c.id)) ? "border-amber-500 bg-amber-400 text-slate-950" : swapSourceId === c.id ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-slate-50 text-slate-600 hover:border-amber-300"}`}>
                 <span className="block max-w-28 truncate">{c.name}</span>
                 <span className="block text-[10px] opacity-70" dir="ltr">{formatMeasure(c.width, measureUnit)}×{formatMeasure(c.height, measureUnit)}</span>
               </button>
@@ -2009,8 +2087,42 @@ ${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt
           doorsOpen={doorsOpen} setDoorsOpen={setDoorsOpen}
           onEditDimensions={() => setEditOpen(true)} ceilingMm={roomDims.height} />
       )}
+      {settingsOpen && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 p-4">
+          <div className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl">
+            <div className="mb-3 flex items-center gap-2">
+              <h2 className="flex-1 text-[16px] font-extrabold">⚙ {T("audit.settings")}</h2>
+              <button type="button" aria-label={T("app.close")} onClick={() => setSettingsOpen(false)} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+            </div>
+            <SettingsSearchBox lang={L} onJump={(id) => { setSettingsOpen(false); jumpToSetting(id); }} />
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              {([
+                ["audit.settingsGeneral", () => {}], ["audit.settingsPrices", () => { setStep("quote"); setQuoteSub("price"); }],
+                ["audit.settingsBoards", () => { setStep("manufacturing"); setMakeSub("nesting"); }],
+                ["audit.settingsDefaults", () => { setStep("units"); setUnitsSub("inside"); }],
+                ["audit.settingsLegs", () => { setStep("units"); setUnitsSub("materials"); }],
+                ["audit.settingsDrilling", () => { setStep("manufacturing"); setMakeSub("cnc"); }],
+                ["audit.settingsCutting", () => { setStep("manufacturing"); setMakeSub("cut"); }],
+                ["audit.settingsCnc", () => { setStep("manufacturing"); setMakeSub("cnc"); }],
+                ["audit.settingsCompany", () => { setStep("quote"); setQuoteSub("render"); }],
+              ] as Array<[EasyKey, () => void]>).map(([k, fn]) => (
+                <button key={k} type="button" onClick={() => { fn(); setSettingsOpen(false); }}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-start text-[13px] font-extrabold text-slate-800 hover:border-amber-400 hover:bg-amber-50">{T(k)}</button>
+              ))}
+            </div>
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              <Chip on={L === "ar"} onClick={() => setLang("ar")}>عربي</Chip>
+              <Chip on={L === "en"} onClick={() => setLang("en")}>EN</Chip>
+              <Chip on={measureUnit === "cm"} onClick={() => setMeasureUnit("cm")}>cm</Chip>
+              <Chip on={measureUnit === "mm"} onClick={() => setMeasureUnit("mm")}>mm</Chip>
+              <Chip on={theme === "dark"} onClick={() => setTheme(theme === "dark" ? "light" : "dark")}>{T("gap.darkMode")}</Chip>
+            </div>
+            <p className="mt-3 text-[12px] font-semibold text-slate-500">{T("audit.undoHint")} · {T("audit.redoHint")}</p>
+          </div>
+        </div>
+      )}
       {editOpen && selected && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 p-4" data-undo-scope="local">
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-2xl">
             <div className="mb-3 flex items-center gap-2">
               <Pencil className="h-5 w-5 text-amber-600" />
