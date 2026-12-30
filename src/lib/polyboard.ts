@@ -78,7 +78,7 @@ export const QARNAWI_WORKSHOP_SNAPSHOT: MethodWorkshopSnapshot = {
   shelfGapTarget: 425,
   shelfFrontSetback: 20,
   shelfHolesPerSide: 1,
-  shelfHoleCenter: 39,
+  shelfHoleCenter: 59,
   kickInNesting: true,
 };
 
@@ -382,20 +382,13 @@ export function migrateManufacturingMethods(raw?: Partial<ManufacturingMethod>[]
             customKeys.has("shelfHoleCenter") ||
             customKeys.has("shelfHolesPerSide") ||
             customKeys.has("shelfFrontSetback") ||
-            customKeys.has("shelfGapMin") ||
-            customKeys.has("shelfGapMax") ||
-            customKeys.has("shelfGapTarget");
-          const isGenericGap =
-            rawWs.shelfGapMin == null ||
-            (rawWs.shelfGapMin === 300 &&
-              (rawWs.shelfGapMax == null || rawWs.shelfGapMax === 350) &&
-              (rawWs.shelfGapTarget == null || rawWs.shelfGapTarget === 325));
+            customKeys.has("shelfGapMin");
           const isLegacyWorkshopWs =
             !hasShelfCustom &&
-            (rawWs.shelfHoleCenter === 39 || rawWs.shelfHoleCenter === 59 || rawWs.shelfHoleCenter == null) &&
-            (rawWs.shelfHolesPerSide === 3 || rawWs.shelfHolesPerSide == null) &&
-            (rawWs.shelfFrontSetback === 5 || rawWs.shelfFrontSetback == null) &&
-            isGenericGap;
+            rawWs.shelfHoleCenter === 39 &&
+            rawWs.shelfHolesPerSide === 3 &&
+            rawWs.shelfFrontSetback === 5 &&
+            rawWs.shelfGapMin == null;
           return {
             workshopSettings: isLegacyWorkshopWs
               ? { ...rawWs, ...QARNAWI_WORKSHOP_SNAPSHOT }
@@ -412,10 +405,6 @@ export function migrateManufacturingMethods(raw?: Partial<ManufacturingMethod>[]
                   railHoleTopOffset2: rawWs.railHoleTopOffset2 ?? 102,
                   railHoleDepth: rawWs.railHoleDepth ?? 1,
                   kickHeight: rawWs.kickHeight ?? 115,
-                  shelfHoleCenter:
-                    !customKeys.has("shelfHoleCenter") && (rawWs.shelfHoleCenter == null || rawWs.shelfHoleCenter === 59)
-                      ? 39
-                      : (rawWs.shelfHoleCenter ?? 39),
                   slotWidth:
                     !customKeys.has("slotWidth") && (rawWs.slotWidth == null || rawWs.slotWidth === 18.5)
                       ? 18

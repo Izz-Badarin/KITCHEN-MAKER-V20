@@ -1020,6 +1020,10 @@ export function EditTab({
                         <span className="inline-block h-2 w-2 rounded-[2px]" style={{ backgroundColor: CONSTRUCTION_COLORS.inner }} />
                         <span>Slate: {cr.innerLabel}</span>
                       </div>
+                      <div className="flex items-center gap-1.5 text-ink-300">
+                        <span className="inline-block h-2 w-2 rounded-[2px]" style={{ backgroundColor: CONSTRUCTION_COLORS.back }} />
+                        <span>Teal-grey: Back panel 5mm</span>
+                      </div>
                     </div>
                   );
                 })()}

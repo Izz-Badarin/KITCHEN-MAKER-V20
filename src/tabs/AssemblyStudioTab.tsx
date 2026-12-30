@@ -2725,6 +2725,10 @@ export function AssemblyStudioTab({
                     <span className="inline-block h-2.5 w-2.5 rounded-[2px] border border-slate-700" style={{ backgroundColor: CONSTRUCTION_COLORS.inner }} />
                     Slate — Inner / Underpass
                   </div>
+                  <div className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+                    <span className="inline-block h-2.5 w-2.5 rounded-[2px] border border-teal-900" style={{ backgroundColor: CONSTRUCTION_COLORS.back }} />
+                    Teal-grey — Back panel 5mm
+                  </div>
                   <div className="text-[10px] text-ink-400">Presentation only — materials unchanged.</div>
                 </div>
               )}

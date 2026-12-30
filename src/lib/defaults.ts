@@ -1296,29 +1296,20 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
       customizedKeys.has("shelfHoleCenter") ||
       customizedKeys.has("shelfHolesPerSide") ||
       customizedKeys.has("shelfFrontSetback") ||
-      customizedKeys.has("shelfGapMin") ||
-      customizedKeys.has("shelfGapMax") ||
-      customizedKeys.has("shelfGapTarget");
-    const isGenericGap =
-      raw?.shelfGapMin == null ||
-      (raw.shelfGapMin === 300 &&
-        (raw.shelfGapMax == null || raw.shelfGapMax === 350) &&
-        (raw.shelfGapTarget == null || raw.shelfGapTarget === 325));
+      customizedKeys.has("shelfGapMin");
     const isLegacyQarnawi =
       !hasShelfCustom &&
-      (raw?.shelfHoleCenter === 39 || raw?.shelfHoleCenter === 59 || raw?.shelfHoleCenter == null) &&
-      (raw?.shelfHolesPerSide === 3 || raw?.shelfHolesPerSide == null) &&
-      (raw?.shelfFrontSetback === 5 || raw?.shelfFrontSetback == null) &&
-      isGenericGap;
+      raw?.shelfHoleCenter === 39 &&
+      raw?.shelfHolesPerSide === 3 &&
+      raw?.shelfFrontSetback === 5 &&
+      raw?.shelfGapMin == null;
     if (isLegacyQarnawi || raw?.shelfHoleCenter == null) {
       base.shelfGapMin = QARNAWI_WORKSHOP_SNAPSHOT.shelfGapMin ?? 400;
       base.shelfGapMax = QARNAWI_WORKSHOP_SNAPSHOT.shelfGapMax ?? 450;
       base.shelfGapTarget = QARNAWI_WORKSHOP_SNAPSHOT.shelfGapTarget ?? 425;
       base.shelfFrontSetback = QARNAWI_WORKSHOP_SNAPSHOT.shelfFrontSetback ?? 20;
       base.shelfHolesPerSide = QARNAWI_WORKSHOP_SNAPSHOT.shelfHolesPerSide ?? 1;
-      base.shelfHoleCenter = QARNAWI_WORKSHOP_SNAPSHOT.shelfHoleCenter ?? 39;
-    } else if (!customizedKeys.has("shelfHoleCenter") && raw?.shelfHoleCenter === 59) {
-      base.shelfHoleCenter = 39;
+      base.shelfHoleCenter = QARNAWI_WORKSHOP_SNAPSHOT.shelfHoleCenter ?? 59;
     }
   }
   if (!raw?.colorEdge || raw.colorEdge === "#f5b33c") base.colorEdge = "#0284c7";
@@ -1416,7 +1407,7 @@ export const DEFAULT_SETTINGS: Settings = {
   minOffcut: 300,
   colorPlywood: PLY_OAK_DEFAULT,
   colorMdf: "#d6cfc3",
-  colorBack: "#9a8268",
+  colorBack: "#4e7d80", // back panel 5mm teal-grey (BACK_PANEL_COLOR), distinct from carcass
   colorKick: "#b28a5d", // warm oak toe kick matches interior
   colorEdge: "#0284c7",
   opacityPlywood: 1,

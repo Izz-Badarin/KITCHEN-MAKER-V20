@@ -376,7 +376,7 @@ export function cutListCsv(cabs: Cabinet[], S: Settings, ov: GrainOverrides = {}
     bandStr(p.band),
     Math.round(bandLengthMm(p) * p.qty) / 1000,
     p.holes.length * p.qty,
-    p.shape === "poly" ? `polygon ${p.outline.length}pts` : "rect",
+    p.arch ? p.arch.label : p.shape === "poly" ? `polygon ${p.outline.length}pts` : "rect",
   ]);
   });
   return csv(rows);

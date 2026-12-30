@@ -24,6 +24,17 @@ export type ConstructionRuleKind =
   | "vertical-overpass"
   | "mixed";
 
+/**
+ * Cabinet back panel (5 mm veneer/panel) display colour — muted teal-grey,
+ * clearly different from carcass melamine/oak, FENIX fronts, glass, stone,
+ * tile and sink blue. Display only; manufacturing material is unchanged.
+ * In 3D it also carries subtle diagonal stripes so it reads as "back"
+ * even inside a layer-coloured / X-ray view.
+ */
+export const BACK_PANEL_COLOR = "#4e7d80";
+/** Legacy default back colour (brown, blended with carcass) — migrated on display. */
+export const LEGACY_BACK_PANEL_COLOR = "#9a8268";
+
 export const CONSTRUCTION_COLORS = {
   /** Confirmed palette: Amber for overpass (load-bearing/full-span) panels */
   overpass: "#d97706",
@@ -35,21 +46,15 @@ export const CONSTRUCTION_COLORS = {
   innerLight: "#94a3b8",
   innerFill: "#f1f5f9",
   innerStroke: "#334155",
-  /** Subtle neutral for back panels */
-  back: "#94a3b8",
-  backFill: "#e2e8f0",
-  backStroke: "#475569",
+  /** Back panel 5mm — same teal-grey as the normal 3D back, distinct from slate inner */
+  back: BACK_PANEL_COLOR,
+  backFill: "#d7e6e1",
+  backStroke: "#33544d",
   /** Subtle blue-slate for doors / drawer fronts */
   front: "#0284c7",
   frontFill: "#e0f2fe",
   frontStroke: "#0369a1",
 } as const;
-
-/** Distinct muted teal-grey used for 5mm back panels across 3D display modes. */
-export const BACK_PANEL_COLOR = "#5f7f8c";
-
-/** Legacy brown back-panel default that blended into carcass wood; mapped to BACK_PANEL_COLOR on display. */
-export const LEGACY_BACK_PANEL_COLOR = "#9a8268";
 
 export interface ConstructionRoleSummary {
   methodId: string;
@@ -129,6 +134,8 @@ export function resolveCabinetConstructionRoles(
     if (raw === "side-left" || raw === "side-right" || raw === "side-l" || raw === "side-r" || raw.includes("side-l") || raw.includes("side-r")) {
       return ruleKind === "vertical-overpass" ? "overpass" : "inner";
     }
+    // Decorative niche back is a front-finish MDF panel, not the 5mm back.
+    if (raw.includes("niche")) return "other";
     if (raw.startsWith("back") || raw.includes("back panel")) return "back";
     if (raw.startsWith("door") || raw.startsWith("drawer-front")) return "front";
     if (
@@ -211,7 +218,7 @@ export function constructionRoleColor(role: ConstructionRole): {
         hex: CONSTRUCTION_COLORS.back,
         fill: CONSTRUCTION_COLORS.backFill,
         stroke: CONSTRUCTION_COLORS.backStroke,
-        label: "Back Panel",
+        label: "Back panel 5mm",
       };
     case "front":
       return {

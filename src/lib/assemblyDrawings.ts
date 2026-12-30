@@ -1636,6 +1636,7 @@ export function buildAssemblyHtmlReport(
           ? `<div class="legend">
               <span><span class="sw" style="background:${CONSTRUCTION_COLORS.overpassFill};border:2px solid ${CONSTRUCTION_COLORS.overpass}"></span>Overpass Panels (Full Span)</span>
               <span><span class="sw" style="background:${CONSTRUCTION_COLORS.innerFill};border:2px solid ${CONSTRUCTION_COLORS.inner}"></span>Inner / Underpass Panels</span>
+              <span><span class="sw" style="background:${CONSTRUCTION_COLORS.backFill};border:2px solid ${CONSTRUCTION_COLORS.back}"></span>Back panel 5mm</span>
             </div>`
           : ""
       }

@@ -1,6 +1,7 @@
 import type { Cabinet, DoorSpec, PanelOverride, PlywoodMaterial, Settings } from "../types";
 import { findCabinetFinishPreset } from "./cabinetFinishes";
 import { plyMaterialById, plyMaterialsOf } from "./defaults";
+import { BACK_PANEL_COLOR, LEGACY_BACK_PANEL_COLOR } from "./constructionViz";
 
 export type ResolvedColorSource = "panel-override" | "cabinet-finish" | "cabinet-material" | "settings-global" | "library";
 
@@ -119,8 +120,11 @@ export function resolvePanelAppearance(
     };
   }
   if (role === "back") {
+    const rawBack = normalizeHexColor(settings.colorBack, BACK_PANEL_COLOR);
     return {
-      color: normalizeHexColor(settings.colorBack, "#9a8268"),
+      // Legacy brown default blended with the carcass — show the distinct
+      // teal-grey instead. A custom back colour in Settings is respected.
+      color: rawBack === LEGACY_BACK_PANEL_COLOR ? BACK_PANEL_COLOR : rawBack,
       opacity: clampOpacity(settings.opacityBack),
       solid: true,
       grainRot: 0,
