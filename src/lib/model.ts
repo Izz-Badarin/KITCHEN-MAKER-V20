@@ -1980,10 +1980,10 @@ function buildColumn(
   /** drill both faces bounding this column: outer side panels and/or inner dividers.
    * Vertical dividers deduct `S.dividerDeduct` (33mm = top + bottom thickness), so
    * they sit centered inside rowH (+divYOff from rowY) and match Side panel L elevations
-   * when hole Y subtracts divYOff. When a divider front edge mirrors opposite Side L
-   * (`band.left`), both faces place front-referenced holes using that panel's own
-   * width (`part.w`) rather than full cabinet depth `D` so Qarnawi dividers cut to
-   * shelf depth (`D - shelfFrontSetback`) keep exact front and rear edge offsets. */
+   * when hole Y subtracts divYOff. Vertical dividers use full carcass depth `D`, and
+   * when a divider front edge mirrors opposite Side L (`band.left`), both faces place
+   * front-referenced holes using that panel's own width (`part.w`) so edge offsets stay
+   * exact regardless of panel depth. */
   const drillLeft = (x: number, y: number, dia: number, kind: "shelf" | "slide", forcedY?: number, xFromFront = false) => {
     const part = sides.first ? sides.L : sides.dividerL;
     if (!part) return;

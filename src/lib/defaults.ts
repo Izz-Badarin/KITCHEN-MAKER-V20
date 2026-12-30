@@ -1429,6 +1429,7 @@ export const DEFAULT_SETTINGS: Settings = {
   kickFitExistingSheets: true,
   spareKickFillEnabled: true,
   qarnawiSpareKick115Fill: true,
+  qarnawiGroupNestMode: "group_fill",
   clampHoles: true,
   qarnawiBottomClampHolesEnabled: false,
   slowLastPartCutEnabled: true,

@@ -16,7 +16,7 @@ import {
 import { emitToast } from "../lib/toast";
 import type { UndoRedoControls } from "../lib/projectHistory";
 import { buildMergeSpareToeKicksUpdate, buildMovePartToSheetUpdate, buildSwapPlacementUpdate, consumeSavedRemnant, DEFAULT_REMNANT_MIN_H, DEFAULT_REMNANT_MIN_W, filterSavedRemnants, findSwapCandidate, mergeDetectedRemnants, remnantLabelsHtml, remnantQtyOf } from "../lib/workshopSpeed";
-import { NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, NEST_SHIFT_HEADROOM_MM, applyManualPlacementsToGroups, applyManualSheetCutBit, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, compareNestGroups, computeSafeWholeSheetShift, computeSheetShiftSlack, effectiveMaxSheets, effectiveRotDeg, evaluateSheetPlacements, filterNestGroupsByMaterial, formatSheetBitReason, isCncPlacementLocked, isNonRectPolygonPart, isSpareToeKickFillEnabled, isSpareToeKickPart, offsetPolygonOutward, planLargestPartBottomLeft, resolveSheetCutParams, resolveSheetTargetSpacing, resolveSpareToeKickWidthMm, roundMm2, runNesting, nestingPartKey, nestingPartsSig, nestingSettingsSig, nestingMaterialGroupKey, nestingMaterialSortRank, partColor, placedDisplayOutline, placedFeaturePoint, grainAxisOnSheet, primeNestCache, solveManualMoveWithPush, verifyNestConservation, weightedGroupsAvgUtil, type NestGroup, type NestRunProgress, type PlacedPart, type PushedNeighborMove, type RotDeg, type Sheet } from "../lib/nesting";
+import { NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, NEST_SHIFT_HEADROOM_MM, QARNAWI_SPARE_METHOD_ID, applyManualPlacementsToGroups, applyManualSheetCutBit, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, compareNestGroups, computeSafeWholeSheetShift, computeSheetShiftSlack, effectiveMaxSheets, effectiveRotDeg, evaluateSheetPlacements, filterNestGroupsByMaterial, formatSheetBitReason, isCncPlacementLocked, isNonRectPolygonPart, isSpareToeKickFillEnabled, isSpareToeKickPart, offsetPolygonOutward, planLargestPartBottomLeft, resolveQarnawiGroupNestMode, resolveSheetCutParams, resolveSheetTargetSpacing, resolveSpareToeKickWidthMm, roundMm2, runNesting, nestingPartKey, nestingPartsSig, nestingSettingsSig, nestingMaterialGroupKey, nestingMaterialSortRank, partColor, placedDisplayOutline, placedFeaturePoint, grainAxisOnSheet, primeNestCache, solveManualMoveWithPush, verifyNestConservation, weightedGroupsAvgUtil, type NestGroup, type NestRunProgress, type PlacedPart, type PushedNeighborMove, type QarnawiGroupNestMode, type RotDeg, type Sheet } from "../lib/nesting";
 import { partCanonicalKey } from "../lib/camEngine";
 import { clearSavedNesting, getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, type SavedNestingSnapshot } from "../lib/savedNesting";
 import { buildCabinetCutStatusSummaries, buildRenestPlan, computeCutSheetDiff, emptyCutSheetState, filterGroupsForExport, filterManualPlacementsForFrozenSheets, hasPendingCutStageChanges, isFrozenPlacedPartKey, isReplacementPart, isSheetFrozen, isSheetKeyCut, isSheetKeyFrozen, mergeFrozenWithUncutGroups, normalizeCutSheetState, sheetKeyOf, skipNestSignature, toggleStagedCutSheet } from "../lib/cutSheets";
@@ -2860,6 +2860,51 @@ export function NestingTab({
                     Bottom Clamps (T2)
                   </label>
                 )}
+
+                {settings.activeMethodId === QARNAWI_SPARE_METHOD_ID && (() => {
+                  const groupMode = resolveQarnawiGroupNestMode(settings);
+                  const modeHint =
+                    groupMode === "group_strict"
+                      ? "Each cabinet group nests on its own sheets without pulling parts from later groups (toe kicks may still fit on any sheet). Applies when 2+ groups exist and no saved offcuts are pre-packed."
+                      : groupMode === "group_fill"
+                        ? "Packs Group 1 first, then fills leftover space on Group 1 sheets from Group 2+, and repeats. Applies when 2+ groups exist and no saved offcuts are pre-packed."
+                        : "Ignores cabinet group boundaries and mixes all parts freely for minimum sheets.";
+                  return (
+                    <label
+                      className={`inline-flex items-center gap-1.5 rounded-[5px] border px-2 py-0.5 text-[11.5px] transition-colors ${
+                        groupMode === "group_strict"
+                          ? "border-amber-500/55 bg-amber-50 text-amber-900 dark:border-amber-400/45 dark:bg-amber-400/15 dark:text-amber-100 font-medium"
+                          : groupMode === "group_fill"
+                            ? "border-sky-500/45 bg-sky-50 text-sky-900 dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-100 font-medium"
+                            : "border-slate-200 dark:border-white/[0.08] bg-white dark:bg-ink-900/60 text-ink-300"
+                      }`}
+                      title={modeHint}
+                    >
+                      <span className="whitespace-nowrap">Group Nest</span>
+                      <select
+                        aria-label="Group nesting mode"
+                        className="bg-transparent text-[11.5px] font-medium outline-none cursor-pointer pr-1"
+                        value={groupMode}
+                        onChange={(e) => {
+                          const next = e.target.value as QarnawiGroupNestMode;
+                          setSettings({ ...settings, qarnawiGroupNestMode: next });
+                          emitToast(
+                            next === "group_strict"
+                              ? "Group Nest: Group (no fill) — cabinet parts stay strictly within their group's sheets. Re-nest to apply."
+                              : next === "group_fill"
+                                ? "Group Nest: Group + fill — packs group by group and fills leftover pockets from later groups. Re-nest to apply."
+                                : "Group Nest: Mix all — ignores group boundaries for minimum sheets. Re-nest to apply.",
+                            "ok",
+                          );
+                        }}
+                      >
+                        <option value="group_fill">Group + fill</option>
+                        <option value="group_strict">Group (no fill)</option>
+                        <option value="mix">Mix all</option>
+                      </select>
+                    </label>
+                  );
+                })()}
 
                 <label className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-[11.5px] transition-colors ${
                   settings.bandMarkers !== false

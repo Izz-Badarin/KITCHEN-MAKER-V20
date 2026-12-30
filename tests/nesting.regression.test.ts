@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS, defaultPlyId, makeCabinet, migrateSettings } from "../src/lib/defaults";
 import { nestingCsv } from "../src/lib/export";
 import { generateCabinetParts, generatePanelParts } from "../src/lib/model";
-import { applyLargestPartBottomLeftInPlace, grainAxisOnSheet, isToeKickPart, layoutIsValid, nestingPartKey, nestingMaterialGroupKey, nestParts, nestSheetEdgeMargins, NEST_BOTTOM_LEFT_TARGET_MARGIN, NEST_MIN_EDGE_MARGIN_MM, NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, placedFeaturePoint, runNesting, type NestRunProgress } from "../src/lib/nesting";
+import { applyLargestPartBottomLeftInPlace, grainAxisOnSheet, isToeKickPart, layoutIsValid, nestingPartKey, nestingMaterialGroupKey, nestingSettingsSig, nestParts, nestSheetEdgeMargins, NEST_BOTTOM_LEFT_TARGET_MARGIN, NEST_MIN_EDGE_MARGIN_MM, NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, placedFeaturePoint, QARNAWI_SPARE_METHOD_ID, resolveQarnawiGroupNestMode, runNesting, type NestRunProgress } from "../src/lib/nesting";
 import type { Part, Settings } from "../src/types";
 
 const settings: Settings = {
@@ -746,7 +746,92 @@ void runNesting(lockedParts, { ...settings, maxSheets: 1 }, () => {}, () => fals
               }
             }
           }
-          console.log("PASS nesting: smart toe-kick sheet cap (sync & async, continuous plinths, best-area subset, deferred list, override OFF, kick-only safety), adaptive 10mm bottom-left margin without extra sheets, seven-sheet solid-board packing, Sheet 29 large-panel bottom-left anchoring, long-panel edge clearance, background-throttled search, per-material sheet sizes, saved offcut pre-pack, origin clearances, cutter clearance, rotation locks, grain-axis mapping, and live strategy progress");
+
+          // Verify Mohammad 3-mode group nesting (group_strict, group_fill, mix) + cache key + async parity
+          {
+            const qBase: Settings = {
+              ...settings,
+              activeMethodId: QARNAWI_SPARE_METHOD_ID,
+              sheetW: 2440,
+              sheetH: 1220,
+              sheetMargin: 10,
+              partClearance: 6.01,
+              bitDiameter: 6,
+              maxSheets: 0,
+              grainLock: false,
+              kickInNesting: true,
+              kickFitExistingSheets: true,
+              spareKickFillEnabled: false,
+              autoPlaceLargestBottomLeft: false,
+            };
+            // Default & non-Mohammad resolution
+            assert.equal(resolveQarnawiGroupNestMode({ activeMethodId: QARNAWI_SPARE_METHOD_ID }), "group_fill");
+            assert.equal(resolveQarnawiGroupNestMode({ activeMethodId: "other-method", qarnawiGroupNestMode: "group_strict" }), "mix");
+            // Cache signature distinguishes all 3 modes
+            const sigFill = nestingSettingsSig({ ...qBase, qarnawiGroupNestMode: "group_fill" });
+            const sigStrict = nestingSettingsSig({ ...qBase, qarnawiGroupNestMode: "group_strict" });
+            const sigMix = nestingSettingsSig({ ...qBase, qarnawiGroupNestMode: "mix" });
+            assert.notEqual(sigFill, sigStrict, "cache sig differs between group_fill and group_strict");
+            assert.notEqual(sigFill, sigMix, "cache sig differs between group_fill and mix");
+            assert.notEqual(sigStrict, sigMix, "cache sig differs between group_strict and mix");
+
+            const gPart = (name: string, w: number, h: number, groupId: string, groupName: string, extra?: Partial<Part>): Part => ({
+              ...part(name, w, h),
+              cabId: `cab-${groupId}`,
+              cabName: groupName,
+              groupId,
+              groupName,
+              matId: qBase.defaultPlyId,
+              ...extra,
+            });
+            // Group 1 uses roughly 60% of 1 sheet; Group 2 has a small panel (easily fits G1's open pocket) + a larger panel + a toe kick
+            const multiGroupParts: Part[] = [
+              gPart("G1-Side-A", 1400, 1100, "g1", "Group 1"),
+              gPart("G2-Big", 1500, 1100, "g2", "Group 2"),
+              gPart("G2-Small", 450, 350, "g2", "Group 2"),
+              gPart("Toe kick", 500, 100, "g2", "Group 2", { note: "toe kick" }),
+            ];
+
+            // 1) group_strict: Group 1 sheet has NO Group 2 main cabinet parts; strategy labeled grp-only
+            const strictGroups = nestParts(multiGroupParts, { ...qBase, qarnawiGroupNestMode: "group_strict" });
+            assert.equal(strictGroups.length, 1);
+            assert.ok(strictGroups[0].strategy.includes("grp-only"), `expected grp-only strategy, got ${strictGroups[0].strategy}`);
+            const strictG1Sheet = strictGroups[0].sheets.find((s) => s.placed.some((p) => p.part.groupId === "g1"))!;
+            assert.ok(strictG1Sheet, "group_strict creates a sheet containing Group 1");
+            const strictG2MainOnG1 = strictG1Sheet.placed.filter((p) => p.part.groupId === "g2" && !isToeKickPart(p.part));
+            assert.equal(strictG2MainOnG1.length, 0, "group_strict never pulls Group 2 main parts onto Group 1 sheet");
+
+            // 2) group_fill: pulls Group 2's small part into Group 1's leftover pocket; strategy labeled grp-seq
+            const fillGroups = nestParts(multiGroupParts, { ...qBase, qarnawiGroupNestMode: "group_fill" });
+            assert.equal(fillGroups.length, 1);
+            assert.ok(fillGroups[0].strategy.includes("grp-seq"), `expected grp-seq strategy, got ${fillGroups[0].strategy}`);
+            const fillG1Sheet = fillGroups[0].sheets.find((s) => s.placed.some((p) => p.part.groupId === "g1"))!;
+            assert.ok(
+              fillG1Sheet.placed.some((p) => p.part.name === "G2-Small"),
+              "group_fill pulls small Group 2 part into Group 1 leftover pocket",
+            );
+
+            // 3) mix: bypasses grp-seq / grp-only
+            const mixGroups = nestParts(multiGroupParts, { ...qBase, qarnawiGroupNestMode: "mix" });
+            assert.equal(mixGroups.length, 1);
+            assert.ok(!mixGroups[0].strategy.includes("grp-seq") && !mixGroups[0].strategy.includes("grp-only"), `mix uses standard optimizer, got ${mixGroups[0].strategy}`);
+
+            // 4) Async parity for group_strict
+            let asyncStrictRes: NestRunProgress | null = null;
+            await runNesting(multiGroupParts, { ...qBase, qarnawiGroupNestMode: "group_strict" }, (p) => { asyncStrictRes = p; }, () => false);
+            assert.ok(asyncStrictRes && asyncStrictRes.groups.length === 1);
+            assert.ok(asyncStrictRes.groups[0].strategy.includes("grp-only"), `async strict strategy=${asyncStrictRes.groups[0].strategy}`);
+            const asyncG1Sheet = asyncStrictRes.groups[0].sheets.find((s) => s.placed.some((p) => p.part.groupId === "g1"))!;
+            assert.equal(
+              asyncG1Sheet.placed.filter((p) => p.part.groupId === "g2" && !isToeKickPart(p.part)).length,
+              0,
+              "async group_strict never pulls Group 2 main parts onto Group 1 sheet",
+            );
+            // Strict mode allows toe kicks on any sheet (not rejected when only G1 sheet has pocket space)
+            const kickOnAny = strictGroups[0].sheets.some((s) => s.placed.some((p) => isToeKickPart(p.part)));
+            assert.ok(kickOnAny, "strict mode still allows toe kicks to fit on any sheet");
+          }
+          console.log("PASS nesting: smart toe-kick sheet cap (sync & async, continuous plinths, best-area subset, deferred list, override OFF, kick-only safety), adaptive 10mm bottom-left margin without extra sheets, seven-sheet solid-board packing, Sheet 29 large-panel bottom-left anchoring, long-panel edge clearance, background-throttled search, per-material sheet sizes, saved offcut pre-pack, origin clearances, cutter clearance, rotation locks, grain-axis mapping, live strategy progress, and Mohammad 3-mode group nesting");
         });
       });
   })
