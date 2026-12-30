@@ -366,16 +366,19 @@ export function EasyWarningsStrip({
   warnings,
   lang,
   onSelectCabinet,
+  side = "end",
 }: {
   warnings: EasyWarningItem[];
   lang: UiLang;
   onSelectCabinet: (id: string) => void;
+  /** Wizard dock sits on the end side, so warnings move to start. */
+  side?: "start" | "end";
 }) {
   if (warnings.length === 0) return null;
   const isAr = lang === "ar";
   return (
     <div
-      className="pointer-events-none fixed bottom-[76px] end-16 z-20 flex max-w-[360px] flex-col items-end gap-1.5"
+      className={`pointer-events-none fixed bottom-[76px] z-20 flex max-w-[360px] flex-col gap-1.5 ${side === "start" ? "start-16 items-start" : "end-16 items-end"}`}
       role="status"
       aria-live="polite"
     >

@@ -125,7 +125,9 @@ export function computeEasyWarnings(cabinets: Cabinet[], room: RoomConfig): Easy
     }
   }
 
-  // Pairwise floor overlap check (skip wall-mounted vs floor-mounted collisions)
+  // Pairwise overlap check: footprints AND height ranges must both overlap,
+  // so stacked units (TV niche above a low drawer unit, upper row above a
+  // base) are not false warnings.
   const floorLike = cabinets.filter((c) => (c.layout?.y ?? 0) < 1000);
   for (let i = 0; i < floorLike.length; i++) {
     const a = floorLike[i];
@@ -135,7 +137,10 @@ export function computeEasyWarnings(cabinets: Cabinet[], room: RoomConfig): Easy
       const fb = cabFootprint(b);
       const overlapX = Math.min(fa.x2, fb.x2) - Math.max(fa.x1, fb.x1);
       const overlapZ = Math.min(fa.z2, fb.z2) - Math.max(fa.z1, fb.z1);
-      if (overlapX > 25 && overlapZ > 25) {
+      const aY1 = a.layout?.y ?? 0;
+      const bY1 = b.layout?.y ?? 0;
+      const overlapY = Math.min(aY1 + a.height, bY1 + b.height) - Math.max(aY1, bY1);
+      if (overlapX > 25 && overlapZ > 25 && overlapY > 25) {
         warnings.push({
           id: `ovl-${a.id}-${b.id}`,
           cabinetId: b.id,

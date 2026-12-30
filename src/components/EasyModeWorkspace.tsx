@@ -125,6 +125,25 @@ import {
   type FrontMaterial,
 } from "../lib/frontMaterials";
 import { LayerBuilderWizard } from "./easy/LayerBuilderWizard";
+import { EasyWizardPanel, type EasyWizardOpeningKind } from "./easy/EasyWizardPanel";
+import {
+  DEFAULT_EASY_SCENES,
+  addEasyScene,
+  applyInsidePreset,
+  buildDrawnCabinet,
+  drawUnitWarnings,
+  buildLayoutCabinets,
+  swapCabinetPlacements,
+  easyWizardStartStep,
+  swatchToFrontMaterial,
+  type EasyInsidePresetId,
+  type EasyLayoutPresetId,
+  type EasyMaterialRoleId,
+  type DrawUnitSpec,
+  type EasyMaterialSwatch,
+  type EasyScene,
+  type EasyWizardStepId,
+} from "../lib/easyWizard";
 import {
   LAYER_BUILDER_RUN_ID,
   LAYER_BUILDER_RUN_NAME,
@@ -237,6 +256,15 @@ export function EasyModeWorkspace({
   const { lang, toggleLang, isRtl } = useI18n();
   const isAr = lang === "ar";
   const uiTheme = useUiTheme();
+  // Easy wizard is the default Easy Mode face: 1 ROOM → 7 PRICE/EXPORT.
+  // The classic dock stays one tap away ("More tools / Classic").
+  const [wizardOn, setWizardOn] = useState(true);
+  const [wizardStep, setWizardStep] = useState<EasyWizardStepId>(() => easyWizardStartStep(cabinets.length));
+  const [swapSourceId, setSwapSourceId] = useState<string | null>(null);
+  const [scenes, setScenes] = useState<EasyScene[]>(DEFAULT_EASY_SCENES);
+  const [activeSceneId, setActiveSceneId] = useState<string | null>("scene-1");
+  const [cameraView, setCameraView] = useState<"front" | "top" | "iso" | "bottom">("iso");
+  const [videoOrbit, setVideoOrbit] = useState(false);
   const [dockTab, setDockTab] = useState<DockTab>("build");
   const [buildSection, setBuildSection] = useState<BuildSection>(() => (cabinets.length > 0 ? "cabinet" : "rooms"));
   const [stageView, setStageView] = useState<StageView>("design");
@@ -245,7 +273,7 @@ export function EasyModeWorkspace({
   );
   const [materialTrack, setMaterialTrack] = useState<EasyMaterialTrack>("wood");
   const [drawerOpen, setDrawerOpen] = useState(true);
-  const [dockWidth, setDockWidth] = useState(336);
+  const [dockWidth, setDockWidth] = useState(364);
   const [overlaysOpen, setOverlaysOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
@@ -333,7 +361,8 @@ export function EasyModeWorkspace({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (presenting360) setPresenting360(false);
+        if (swapSourceId) setSwapSourceId(null);
+        else if (presenting360) setPresenting360(false);
         else if (proposalHtml) setProposalHtml(null);
         else if (overlaysOpen) setOverlaysOpen(false);
         return;
@@ -358,7 +387,7 @@ export function EasyModeWorkspace({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [overlaysOpen, presenting360, proposalHtml, canUndo, canRedo, onUndo, onRedo]);
+  }, [overlaysOpen, presenting360, proposalHtml, canUndo, canRedo, onUndo, onRedo, swapSourceId]);
 
   // Ensure ThreeCanvas sizes and frames immediately whenever switching into Easy Mode.
   useEffect(() => {
@@ -637,7 +666,9 @@ export function EasyModeWorkspace({
     const startX = e.clientX;
     const startW = dockWidth;
     const onMove = (ev: PointerEvent) => {
-      const dx = isRtl ? startX - ev.clientX : ev.clientX - startX;
+      // Wizard dock sits on the end side, classic on the start side.
+      const physicalLeft = wizardOn ? isRtl : !isRtl;
+      const dx = physicalLeft ? ev.clientX - startX : startX - ev.clientX;
       setDockWidth(Math.max(290, Math.min(520, startW + dx)));
     };
     const onUp = () => {
@@ -705,7 +736,7 @@ export function EasyModeWorkspace({
         qty: 1,
         isKitchen: preset.defaultKitchen,
         hasToeKick: preset.type !== "wall",
-        methodId: settings.activeMethodId,
+        methodId: null,
       },
       settings,
     );
@@ -714,6 +745,7 @@ export function EasyModeWorkspace({
     const styled = applyCabinetFinishColor(raw, baseFinish, "fronts");
     const placed: Cabinet = {
       ...styled,
+      methodId: null,
       id: uid(),
       groupId: selectedCab?.groupId,
       handleStyle: selectedCab?.handleStyle,
@@ -1040,20 +1072,26 @@ export function EasyModeWorkspace({
 
   const handleSaveHighResPng = () => { void handleRealRender(); };
 
-  const applyMaterialEasy = (mat: FrontMaterial) => {
-    const layerIds = new Set(
-      (layerResult?.assignments ?? [])
-        .filter((a) => gridLayer === 0 ? a.layer === 3 : a.layer === gridLayer)
+  /** Cabinet ids a material scope points at (selected / grid layer / all).
+   *  Layer = the chosen 3D GRID layer, or MID when the grid is closed. */
+  const materialScopeIds = (scope: "selected" | "layer" | "all"): Set<string> => {
+    if (scope === "all") return new Set(cabinets.map((c) => c.id));
+    if (scope === "selected") return new Set(selectedCab ? [selectedCab.id] : []);
+    const assignments = layerResult?.assignments
+      ?? assignEasyLayers(easyLayerInputsFromCabinets(cabinets)).assignments;
+    return new Set(
+      assignments
+        .filter((a) => (gridLayer === 0 ? a.layer === 3 : a.layer === gridLayer))
         .map((a) => a.id.split("#")[0]),
     );
-    const next = cabinets.map((c) => {
-      if (materialScope === "all") return applyFrontMaterial(c, mat);
-      if (materialScope === "selected") return selectedCab && c.id === selectedCab.id ? applyFrontMaterial(c, mat) : c;
-      return layerIds.has(c.id) ? applyFrontMaterial(c, mat) : c;
-    });
-    onSetCabinets(next);
-    const where = materialScope === "all" ? "all fronts"
-      : materialScope === "selected" ? (selectedCab?.name ?? "selected cabinet")
+  };
+
+  const applyMaterialEasy = (mat: FrontMaterial, scopeOverride?: "selected" | "layer" | "all") => {
+    const scope = scopeOverride ?? materialScope;
+    const ids = materialScopeIds(scope);
+    onSetCabinets(cabinets.map((c) => (ids.has(c.id) ? applyFrontMaterial(c, mat) : c)));
+    const where = scope === "all" ? "all fronts"
+      : scope === "selected" ? (selectedCab?.name ?? "selected cabinet")
       : `${gridLayer === 0 ? "MID" : easyLayerMeta(gridLayer).label} layer`;
     onToast(`Material: ${mat.name} → ${where} (undo works)`, "ok");
   };
@@ -1078,6 +1116,310 @@ export function EasyModeWorkspace({
       downloadHtmlFile(html, `${(project.name || "project").toLowerCase().replace(/\s+/g, "-")}-parts.html`);
     }
   };
+
+  /* --- Easy wizard handlers (steps 1-7, reusing the handlers above) --- */
+
+  const applyWizardLayout = (presetId: EasyLayoutPresetId, mode: "add" | "replace") => {
+    const generated = buildLayoutCabinets(
+      presetId,
+      { widthMm: roomDims.width, depthMm: roomDims.depth, heightMm: roomDims.height },
+      settings,
+    );
+    onSetCabinets(mode === "replace" ? generated : [...cabinets, ...generated]);
+    if (generated[0]) onSelectCabinet(generated[0].id);
+    setStageView("design");
+    setWizardStep("units");
+    onToast(
+      isAr
+        ? `تم إنشاء ${generated.length} خزانة حقيقية — عدّلها في خطوة الوحدات`
+        : `Made ${generated.length} real cabinets — change them in step 3 UNITS (undo works)`,
+      "ok",
+    );
+    window.setTimeout(() => viewerRef.current?.setView("iso"), 200);
+  };
+
+  const applyWizardInside = (presetId: EasyInsidePresetId) => {
+    if (!selectedCab) return;
+    const next = applyInsidePreset(selectedCab, presetId);
+    updateSelectedCabinet(() => next);
+    onToast(`${selectedCab.name}: ${easyInsideText(next)} (undo works)`, "ok");
+  };
+
+  const applyWizardMaterial = (role: EasyMaterialRoleId, swatch: EasyMaterialSwatch) => {
+    const label = isAr ? swatch.labelAr : swatch.labelEn;
+    if (role === "fronts") {
+      applyMaterialEasy(swatchToFrontMaterial(swatch), materialScope);
+      return;
+    }
+    if (role === "worktop") {
+      patchRoom({
+        countertop: { ...room.countertop, enabled: true, materialName: swatch.labelEn, color: swatch.color },
+        showCountertopIn3D: true,
+        roomColorMode: "finish",
+      });
+      onToast(isAr ? `سطح العمل: ${label}` : `Worktop: ${label}`, "ok");
+      return;
+    }
+    if (role === "back") {
+      if (!onSetSettings) {
+        onToast("Back panel colour needs Settings in this build", "warn");
+        return;
+      }
+      onSetSettings({ ...settings, colorBack: swatch.color });
+      onToast(isAr ? `لون الظهر: ${label}` : `Back panel colour: ${label} (stays different from the box)`, "ok");
+      return;
+    }
+    if (role === "accent") {
+      const accentIds = new Set(
+        cabinets.filter((c) => /slat|accent/i.test(c.name)).map((c) => c.id),
+      );
+      if (accentIds.size === 0 && selectedCab) accentIds.add(selectedCab.id);
+      if (accentIds.size === 0) {
+        onToast(isAr ? "اختر خزانة الشرائح أولًا" : "Pick the slat / accent cabinet first", "warn");
+        return;
+      }
+      const mat = swatchToFrontMaterial(swatch);
+      onSetCabinets(cabinets.map((c) => (accentIds.has(c.id) ? applyFrontMaterial(c, mat) : c)));
+      onToast(isAr ? `شرائح الزينة: ${label} (التراجع يعمل)` : `Accent slats: ${label} (undo works)`, "ok");
+      return;
+    }
+    // Carcass: whole-unit colour through the existing finish mechanism.
+    const ids = materialScopeIds(materialScope);
+    onSetCabinets(
+      cabinets.map((c) => (ids.has(c.id) ? applyCabinetFinishColor(c, swatch.color, "all") : c)),
+    );
+    patchRoom({ roomColorMode: "finish" });
+    onToast(isAr ? `لون الجسم: ${label} (التراجع يعمل)` : `Carcass colour: ${label} (undo works)`, "ok");
+  };
+
+  const wizardDecor = (room.fillers ?? []).filter((f) => f.id.startsWith("easy-wizard-"));
+  const corniceOn = wizardDecor.some((f) => f.id.startsWith("easy-wizard-cornice"));
+
+  const toggleWizardCornice = () => {
+    if (corniceOn) {
+      patchRoom({ fillers: (room.fillers ?? []).filter((f) => !f.id.startsWith("easy-wizard-cornice")) });
+      onToast(isAr ? "أزيل كورنيش السقف" : "Ceiling cornice removed", "ok");
+      return;
+    }
+    patchRoom({
+      showWallsIn3D: true,
+      fillers: [
+        ...(room.fillers ?? []),
+        {
+          id: `easy-wizard-cornice-${uid()}`,
+          label: "Ceiling cornice",
+          x: 0,
+          y: Math.max(0, roomDims.height - 120),
+          z: 0,
+          width: roomDims.width,
+          height: 120,
+          depth: 140,
+          mat: "plywood" as const,
+          displayOnly: true,
+          decor: "gypsum" as const,
+        },
+      ],
+    });
+    onToast(isAr ? "أضيف كورنيش السقف (عرض فقط)" : "Ceiling cornice added (display only)", "ok");
+  };
+
+  const addWizardOpening = (kind: EasyWizardOpeningKind) => {
+    if (kind === "window" || kind === "door") {
+      addOpening(kind);
+      return;
+    }
+    // Column / TV have no RoomOpening kind — display-only decor strips,
+    // never manufacturing parts.
+    const filler =
+      kind === "column"
+        ? {
+            id: `easy-wizard-column-${uid()}`,
+            label: "Column",
+            x: Math.max(0, roomDims.width - 300),
+            y: 0,
+            z: 0,
+            width: 300,
+            height: roomDims.height,
+            depth: 300,
+            mat: "plywood" as const,
+            displayOnly: true,
+            decor: "gypsum" as const,
+          }
+        : {
+            id: `easy-wizard-tv-${uid()}`,
+            label: "TV",
+            x: Math.max(0, Math.round((roomDims.width - Math.min(1500, roomDims.width * 0.5)) / 2)),
+            y: 1050,
+            z: 10,
+            width: Math.min(1500, Math.round(roomDims.width * 0.5)),
+            height: 850,
+            depth: 60,
+            mat: "plywood" as const,
+            displayOnly: true,
+            decor: "appliance" as const,
+            decorColor: "#111827",
+          };
+    patchRoom({ showWallsIn3D: true, fillers: [...(room.fillers ?? []), filler] });
+    onToast(
+      kind === "column"
+        ? isAr ? "أضيف عمود (عرض فقط)" : "Column added (display only)"
+        : isAr ? "أضيف تلفاز (عرض فقط)" : "TV added (display only)",
+      "ok",
+    );
+  };
+
+  const removeWizardOpening = (id: string) => {
+    if ((room.openings ?? []).some((o) => o.id === id)) {
+      removeOpening(id);
+      return;
+    }
+    patchRoom({ fillers: (room.fillers ?? []).filter((f) => f.id !== id) });
+  };
+
+  /* --- Swap / Draw Unit / Scenes / Client video --- */
+
+  const startSwap = () => {
+    if (!selectedCab) return;
+    setSwapSourceId(selectedCab.id);
+    onToast(
+      isAr ? "اضغط وحدة أخرى للتبديل — Esc للإلغاء" : "Click another unit to swap places — Esc to cancel",
+      "ok",
+    );
+  };
+
+  const pickSwapTarget = (targetId: string): boolean => {
+    if (!swapSourceId) return false;
+    if (targetId === swapSourceId) {
+      setSwapSourceId(null);
+      return true;
+    }
+    const source = cabinets.find((c) => c.id === swapSourceId);
+    const target = cabinets.find((c) => c.id === targetId);
+    onSetCabinets(swapCabinetPlacements(cabinets, swapSourceId, targetId));
+    setSwapSourceId(null);
+    onSelectCabinet(targetId);
+    onToast(
+      isAr
+        ? `تم تبديل مكان "${source?.name}" و"${target?.name}" (التراجع يعمل)`
+        : `Swapped places: "${source?.name}" ⇄ "${target?.name}" (undo works)`,
+      "ok",
+    );
+    return true;
+  };
+
+  const addDrawnUnit = (spec: DrawUnitSpec) => {
+    const drawn = buildDrawnCabinet(spec, settings);
+    const place = findRoomPlacement(drawn, cabinets, room, 50);
+    const placed: Cabinet = {
+      ...drawn,
+      layout: { x: place.x, y: drawn.layout?.y ?? 0 },
+      plan: { x: place.x, z: place.z, rotDeg: 0, wallId: "Draw Unit" },
+    };
+    onSetCabinets([...cabinets, placed]);
+    onSelectCabinet(placed.id);
+    setWizardStep("units");
+    onToast(
+      drawUnitWarnings(spec)[0] ?? (isAr ? `أضيفت ${placed.name} (التراجع يعمل)` : `Added ${placed.name} (undo works)`),
+      "ok",
+    );
+    window.setTimeout(() => viewerRef.current?.setView("iso"), 200);
+  };
+
+  const setEasyView = (view: "front" | "top" | "iso" | "bottom" | "back" | "left" | "side" | "reset") => {
+    viewerRef.current?.setView(view);
+    if (view === "front" || view === "top" || view === "iso" || view === "bottom") setCameraView(view);
+  };
+
+  const applyScene = (scene: EasyScene) => {
+    setActiveSceneId(scene.id);
+    setFrontsHidden(scene.frontsHidden);
+    setDoorsOpen(scene.doorsOpen);
+    setDrawersOpen(scene.drawersOpen);
+    setExplodeAmount(scene.explodeAmount);
+    setEasyView(scene.view);
+    onToast(isAr ? `المشهد: ${scene.name}` : `Scene: ${scene.name}`, "ok");
+  };
+
+  const addScene = () => {
+    const next = addEasyScene(scenes, {
+      view: cameraView,
+      frontsHidden,
+      doorsOpen,
+      drawersOpen,
+      explodeAmount,
+    });
+    setScenes(next);
+    setActiveSceneId(next[next.length - 1].id);
+    onToast(isAr ? "حُفظ المشهد الحالي" : "Saved current view as a scene", "ok");
+  };
+
+  const recordClientVideo = async (opts: {
+    transition: "orbit" | "still";
+    doors: "sequence" | "all" | "none";
+    background: "daylight" | "evening";
+    durationSec: number;
+  }): Promise<{ url: string; mime: string } | null> => {
+    const canvases = [...document.querySelectorAll("canvas")].filter(
+      (c) => c.width > 300 && c.height > 200,
+    ) as HTMLCanvasElement[];
+    const canvas = canvases.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+    if (!canvas || typeof canvas.captureStream !== "function" || typeof MediaRecorder === "undefined") {
+      onToast(isAr ? "تسجيل الفيديو غير متاح على هذا الجهاز" : "Video recording is not available on this device", "warn");
+      return null;
+    }
+    const mime = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm"]
+      .find((m) => {
+        try { return MediaRecorder.isTypeSupported(m); } catch { return false; }
+      }) ?? "";
+    patchRoom({ showroomLighting: opts.background === "evening" ? "dramatic" : "daylight" });
+    setFrontsHidden(false);
+    setExplodeAmount(0);
+    setDoorsOpen(false);
+    setDrawersOpen(false);
+    setEasyView("iso");
+    if (opts.transition === "orbit") setVideoOrbit(true);
+    const stream = canvas.captureStream(30);
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+    const done = new Promise<{ url: string; mime: string }>((resolve) => {
+      recorder.onstop = () => {
+        const type = recorder.mimeType || mime || "video/webm";
+        resolve({ url: URL.createObjectURL(new Blob(chunks, { type })), mime: type });
+      };
+    });
+    const totalMs = Math.max(2000, Math.min(10000, opts.durationSec * 1000));
+    recorder.start(200);
+    const timers: number[] = [];
+    if (opts.doors === "sequence") {
+      timers.push(window.setTimeout(() => setDoorsOpen(true), totalMs * 0.35));
+      timers.push(window.setTimeout(() => setDrawersOpen(true), totalMs * 0.6));
+    } else if (opts.doors === "all") {
+      timers.push(window.setTimeout(() => { setDoorsOpen(true); setDrawersOpen(true); }, totalMs * 0.3));
+    }
+    await new Promise((r) => window.setTimeout(r, totalMs));
+    timers.forEach((t) => window.clearTimeout(t));
+    recorder.stop();
+    setVideoOrbit(false);
+    const result = await done;
+    onToast(
+      result.mime.includes("mp4")
+        ? isAr ? "الفيديو جاهز (MP4)" : "Client video ready (MP4)"
+        : isAr ? "الفيديو جاهز (WebM على هذا الجهاز)" : "Client video ready (WebM on this device)",
+      "ok",
+    );
+    return result;
+  };
+
+  const wizardOpenings = [
+    ...(room.openings ?? []).map((op) => ({
+      id: op.id,
+      label: `${op.kind === "window" ? (isAr ? "نافذة" : "Window") : op.kind === "door" ? (isAr ? "باب" : "Door") : op.kind} ${Math.round(op.widthMm / 10)}×${Math.round(op.heightMm / 10)} cm`,
+    })),
+    ...wizardDecor
+      .filter((f) => !f.id.startsWith("easy-wizard-cornice"))
+      .map((f) => ({ id: f.id, label: `${f.label} (${isAr ? "عرض فقط" : "display"})` })),
+  ];
 
   // Theme-adaptive frosted glass surface classes
   const glassPanel = isDramatic
@@ -1123,7 +1465,7 @@ export function EasyModeWorkspace({
         lightingMood={lightingMood}
         floorMaterial={floorMaterial}
         showGrid={presenting360 ? false : showGrid}
-        autoOrbit={presenting360}
+        autoOrbit={presenting360 || videoOrbit}
         onReady={(v) => {
           viewerRef.current = v;
           window.requestAnimationFrame(() => v.setView("iso"));
@@ -1131,9 +1473,13 @@ export function EasyModeWorkspace({
         onCabinetClick={(cab) => {
           if (presenting360) return;
           if (cab) {
-            onSelectCabinet(cab.id.includes("#") ? cab.id.split("#")[0] : cab.id);
-            setBuildSection("cabinet");
-            if (dockTab !== "build" && dockTab !== "style") setDockTab("build");
+            const clickedId = cab.id.includes("#") ? cab.id.split("#")[0] : cab.id;
+            if (wizardOn && pickSwapTarget(clickedId)) return;
+            onSelectCabinet(clickedId);
+            if (!wizardOn) {
+              setBuildSection("cabinet");
+              if (dockTab !== "build" && dockTab !== "style") setDockTab("build");
+            }
           }
         }}
         className="absolute inset-0 h-full w-full"
@@ -1362,6 +1708,16 @@ export function EasyModeWorkspace({
                     </button>
                     <button
                       type="button"
+                      onClick={() => { setMoreMenuOpen(false); setWizardOn((v) => !v); setDrawerOpen(true); setStageView("design"); }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
+                    >
+                      <Layers className="h-3.5 w-3.5 text-emerald-500" />
+                      {wizardOn
+                        ? isAr ? "المزيد من الأدوات / الكلاسيكي" : "More tools / Classic"
+                        : isAr ? "المعالج السهل (7 خطوات)" : "Easy Wizard (7 steps)"}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => { setMoreMenuOpen(false); setStageView("design"); setOverlaysOpen((v) => !v); }}
                       className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
                     >
@@ -1411,15 +1767,105 @@ export function EasyModeWorkspace({
           {stageView === "design" && drawerOpen && (
             <aside
               style={{ width: `${dockWidth}px` }}
-              className={`fixed start-3 top-[68px] bottom-[72px] z-20 flex max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border backdrop-blur-xl ${glassPanel}`}
+              className={`fixed ${wizardOn ? "end-3" : "start-3"} top-[68px] bottom-[72px] z-20 flex max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border backdrop-blur-xl ${glassPanel}`}
             >
               {/* Drag handle splitter */}
               <div
                 onPointerDown={startDockResize}
-                onDoubleClick={() => setDockWidth(336)}
+                onDoubleClick={() => setDockWidth(364)}
                 title={isAr ? "اسحب لتغيير عرض اللوحة" : "Drag to resize panel (double-click to reset)"}
-                className="hidden sm:block absolute top-3 bottom-3 end-0 w-1.5 cursor-col-resize hover:bg-emerald-500/40 z-30 rounded-full"
+                className={`hidden sm:block absolute top-3 bottom-3 ${wizardOn ? "start-0" : "end-0"} w-1.5 cursor-col-resize hover:bg-amber-400/60 z-30 rounded-full`}
               />
+              {wizardOn ? (
+                <EasyWizardPanel
+                  step={wizardStep}
+                  onStep={setWizardStep}
+                  isAr={isAr}
+                  isDramatic={isDramatic}
+                  onShowClassic={() => setWizardOn(false)}
+                  roomDims={roomDims}
+                  onResizeRoom={resizeRoom}
+                  floorMaterial={floorMaterial}
+                  floorOptions={SHOWROOM_FLOOR_OPTIONS}
+                  onFloor={(floor) => patchRoom({ showroomFloor: floor })}
+                  showWalls={room.showWallsIn3D !== false}
+                  onToggleWalls={() => patchRoom({ showWallsIn3D: room.showWallsIn3D === false })}
+                  corniceOn={corniceOn}
+                  onToggleCornice={toggleWizardCornice}
+                  openings={wizardOpenings}
+                  onAddOpening={addWizardOpening}
+                  onRemoveOpening={removeWizardOpening}
+                  cabinetCount={cabinets.length}
+                  onApplyLayout={applyWizardLayout}
+                  choices={EASY_CABINET_CHOICES}
+                  selectedCab={selectedCab}
+                  onAddUnit={handleAddCabinet}
+                  onResizeSelected={updateCabinetDimension}
+                  onMoveSelected={nudgeSelected}
+                  onRotateSelected={rotateSelected}
+                  onStartSwap={startSwap}
+                  swapSourceId={swapSourceId}
+                  onDrawUnit={addDrawnUnit}
+                  onDuplicateSelected={handleDuplicateSelected}
+                  onDeleteSelected={handleDeleteSelected}
+                  gridOn={gridOn}
+                  onOpenGrid={toggleGrid}
+                  onOpenBuilder={() => setBuilderOn(true)}
+                  insideText={selectedCab ? easyInsideText(selectedCab) : ""}
+                  shelfCount={firstCol?.shelves ?? 0}
+                  drawerCount={activeDrawers.length}
+                  onApplyInside={applyWizardInside}
+                  onBumpShelves={bumpSelectedShelves}
+                  onAddDrawer={addDrawerToSelected}
+                  onRemoveLastDrawer={() => {
+                    const last = activeDrawers[activeDrawers.length - 1];
+                    if (last) removeDrawerFromSelected(last.id);
+                  }}
+                  frontsHidden={frontsHidden}
+                  onToggleFronts={() => setFrontsHidden((v) => !v)}
+                  doorsOpen={doorsOpen}
+                  drawersOpen={drawersOpen}
+                  onToggleDoors={() => setDoorsOpen((v) => !v)}
+                  onToggleDrawers={() => setDrawersOpen((v) => !v)}
+                  explodeAmount={explodeAmount}
+                  onExplode={setExplodeAmount}
+                  onPatchSelected={(patch) => updateSelectedCabinet((c) => ({ ...c, ...patch }))}
+                  onApplyHandleStyle={(style) => applyHandle({ handleStyle: style }, "selected")}
+                  materialScope={materialScope}
+                  onMaterialScope={setMaterialScope}
+                  onApplyMaterial={applyWizardMaterial}
+                  renderBusy={renderBusy}
+                  renderProgress={renderProgress}
+                  renderLabel={renderLabel}
+                  onRender={() => void handleRealRender()}
+                  onSavePng={handleSaveHighResPng}
+                  onView={setEasyView}
+                  scenes={scenes}
+                  activeSceneId={activeSceneId}
+                  onApplyScene={applyScene}
+                  onAddScene={addScene}
+                  onRecordVideo={recordClientVideo}
+                  cabinets={cabinets}
+                  price={price}
+                  auditAlertLevel={auditAlertLevel}
+                  onCutList={handlePrintSimpleSummary}
+                  onPdf={handleOpenProposal}
+                  onOpenPack={onOpenPack}
+                  onOpenAudit={onOpenAudit}
+                  onSaveProject={handleSaveEasyJson}
+                />
+              ) : (
+                <>
+                  <div className={`flex items-center justify-between border-b px-3 py-2 ${dividerClass}`}>
+                    <span className="text-xs font-bold">{isAr ? "الأدوات الكلاسيكية" : "Classic tools"}</span>
+                    <button
+                      type="button"
+                      onClick={() => setWizardOn(true)}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${chipActive}`}
+                    >
+                      {isAr ? "← المعالج السهل" : "← Easy Wizard"}
+                    </button>
+                  </div>
               {/* Sub-nav for Build tab */}
               {dockTab === "build" && (
                 <div className={`grid grid-cols-4 border-b p-1.5 gap-1 ${dividerClass}`}>
@@ -2477,6 +2923,8 @@ export function EasyModeWorkspace({
                   </div>
                 )}
               </div>
+                </>
+              )}
             </aside>
           )}
 
@@ -2506,10 +2954,14 @@ export function EasyModeWorkspace({
               <EasyWarningsStrip
                 warnings={easyWarnings}
                 lang={lang}
+                side={wizardOn ? "start" : "end"}
                 onSelectCabinet={(id) => {
                   onSelectCabinet(id);
-                  setDockTab("build");
-                  setBuildSection("cabinet");
+                  if (wizardOn) setWizardStep("units");
+                  else {
+                    setDockTab("build");
+                    setBuildSection("cabinet");
+                  }
                   setDrawerOpen(true);
                 }}
               />
@@ -2727,7 +3179,7 @@ export function EasyModeWorkspace({
 
           {/* END-SIDE FLOATING CAMERA & PRESENTATION HUD */}
           {stageView === "design" && (
-          <div className={`fixed end-3 top-1/2 z-20 -translate-y-1/2 hidden sm:flex flex-col gap-1 rounded-2xl border p-1.5 backdrop-blur-xl ${glassPanel}`}>
+          <div className={`fixed ${wizardOn ? "start-3" : "end-3"} top-1/2 z-20 -translate-y-1/2 hidden sm:flex flex-col gap-1 rounded-2xl border p-1.5 backdrop-blur-xl ${glassPanel}`}>
             {(
               [
                 { preset: "iso", label: "Iso" },
@@ -2743,7 +3195,7 @@ export function EasyModeWorkspace({
               <button
                 key={cam.preset}
                 type="button"
-                onClick={() => viewerRef.current?.setView(cam.preset)}
+                onClick={() => setEasyView(cam.preset)}
                 className={`rounded-lg px-2 py-1.5 text-[10px] font-semibold transition cursor-pointer ${chipIdle}`}
               >
                 {cam.label}
@@ -2831,35 +3283,97 @@ export function EasyModeWorkspace({
           </div>
           )}
 
+          {/* Floating black contextual toolbar for the selected unit */}
+          {wizardOn && stageView === "design" && selectedCab && (
+            <div className="pointer-events-none fixed inset-x-0 bottom-[76px] z-30 flex flex-col items-center gap-1.5 px-3">
+              {swapSourceId && (
+                <div className="pointer-events-auto rounded-full bg-slate-950 px-4 py-1.5 text-xs font-bold text-amber-300 shadow-xl" role="status">
+                  {isAr
+                    ? "اضغط وحدة أخرى في الشريط أو في العرض ثلاثي الأبعاد — Esc للإلغاء"
+                    : "Click another unit in the strip or the 3D view — Esc to cancel"}
+                </div>
+              )}
+              <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-slate-950/95 p-1.5 text-white shadow-2xl backdrop-blur-xl" role="toolbar" aria-label={isAr ? "أدوات الوحدة المحددة" : "Selected unit tools"}>
+                <span className="max-w-[180px] truncate px-2 text-[11px] font-bold text-slate-300">{selectedCab.name}</span>
+                <button type="button" onClick={startSwap}
+                  className={`rounded-full px-3 py-2 text-xs font-black cursor-pointer ${swapSourceId === selectedCab.id ? "bg-amber-400 text-slate-950" : "hover:bg-white/15"}`}>
+                  ⇄ {isAr ? "تبديل" : "Swap"}
+                </button>
+                <button type="button" onClick={handleDuplicateSelected}
+                  className="rounded-full px-3 py-2 text-xs font-black cursor-pointer hover:bg-white/15">
+                  {isAr ? "نسخ" : "Duplicate"}
+                </button>
+                <button type="button" onClick={handleDeleteSelected}
+                  className="rounded-full px-3 py-2 text-xs font-black text-rose-300 cursor-pointer hover:bg-rose-500/25">
+                  {isAr ? "حذف" : "Delete"}
+                </button>
+                <button type="button" onClick={() => { setWizardStep("units"); setDrawerOpen(true); }}
+                  className="rounded-full bg-amber-400 px-3 py-2 text-xs font-black text-slate-950 cursor-pointer hover:bg-amber-300">
+                  {isAr ? "تعديل" : "Edit"}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* BOTTOM FLOATING SINGLE NAVIGATION BAR */}
           <footer className="pointer-events-none fixed inset-x-0 bottom-3 z-30 flex justify-center px-3">
             <div
               className={`pointer-events-auto flex w-full max-w-4xl items-center justify-between gap-2.5 rounded-2xl border px-3 py-2 backdrop-blur-xl ${glassPanel}`}
             >
-              <nav className="flex min-w-0 items-center gap-1 overflow-x-auto" aria-label={isAr ? "مراحل المشروع" : "Project steps"}>
-                {(
-                  [
-                    { id: "space", label: isAr ? "1. المساحة" : "1. Space", active: stageView === "design" && dockTab === "build" && (buildSection === "rooms" || buildSection === "room"), go: () => { setStageView("design"); setDockTab("build"); setBuildSection("rooms"); setDrawerOpen(true); } },
-                    { id: "design", label: isAr ? "2. التصميم" : "2. Design", active: stageView === "design" && dockTab === "build" && (buildSection === "cabinet" || buildSection === "groups"), go: () => { setStageView("design"); setDockTab("build"); setBuildSection("cabinet"); setDrawerOpen(true); } },
-                    { id: "style", label: isAr ? "3. التشطيب" : "3. Style", active: stageView === "design" && dockTab === "style", go: () => { setStageView("design"); setDockTab("style"); setDrawerOpen(true); } },
-                    { id: "render", label: isAr ? "العرض" : "Render", active: stageView === "design" && dockTab === "render", go: () => { setStageView("design"); setDockTab("render"); setDrawerOpen(true); } },
-                    { id: "share", label: isAr ? "مشاركة" : "Share", active: stageView === "design" && dockTab === "share", go: () => { setStageView("design"); setDockTab("share"); setDrawerOpen(true); } },
-                    { id: "parts", label: isAr ? "4. القطع" : "4. Parts", active: stageView === "parts", go: () => setStageView("parts") },
-                    { id: "price", label: isAr ? "5. التسعير" : "5. Quote", active: stageView === "price", go: () => setStageView("price") },
-                  ] as const
-                ).map((step) => (
-                  <button
-                    key={step.id}
-                    type="button"
-                    onClick={step.go}
-                    className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
-                      step.active ? chipActive : chipIdle
-                    }`}
-                  >
-                    {step.label}
-                  </button>
-                ))}
-              </nav>
+              {wizardOn ? (
+                <nav className="flex min-w-0 items-center gap-1.5 overflow-x-auto" aria-label={isAr ? "الخزائن" : "Cabinets"}>
+                  {cabinets.length === 0 ? (
+                    <span className={`whitespace-nowrap px-1 text-xs font-semibold ${subtleText}`}>
+                      {isAr ? "لا خزائن بعد — اختر تخطيطًا في الخطوة 2" : "No cabinets yet — pick a layout in step 2"}
+                    </span>
+                  ) : (
+                    cabinets.map((cab) => (
+                      <button
+                        key={cab.id}
+                        type="button"
+                        onClick={() => {
+                          if (pickSwapTarget(cab.id)) return;
+                          onSelectCabinet(cab.id);
+                          setDrawerOpen(true);
+                        }}
+                        title={`${cab.name} · ${easyInsideText(cab)}`}
+                        className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                          swapSourceId === cab.id
+                            ? "bg-slate-900 text-white border-slate-900 ring-2 ring-amber-400"
+                            : selectedCab?.id === cab.id ? chipActive : chipIdle
+                        }`}
+                      >
+                        {cab.name}
+                      </button>
+                    ))
+                  )}
+                </nav>
+              ) : (
+                <nav className="flex min-w-0 items-center gap-1 overflow-x-auto" aria-label={isAr ? "مراحل المشروع" : "Project steps"}>
+                  {(
+                    [
+                      { id: "space", label: isAr ? "1. المساحة" : "1. Space", active: stageView === "design" && dockTab === "build" && (buildSection === "rooms" || buildSection === "room"), go: () => { setStageView("design"); setDockTab("build"); setBuildSection("rooms"); setDrawerOpen(true); } },
+                      { id: "design", label: isAr ? "2. التصميم" : "2. Design", active: stageView === "design" && dockTab === "build" && (buildSection === "cabinet" || buildSection === "groups"), go: () => { setStageView("design"); setDockTab("build"); setBuildSection("cabinet"); setDrawerOpen(true); } },
+                      { id: "style", label: isAr ? "3. التشطيب" : "3. Style", active: stageView === "design" && dockTab === "style", go: () => { setStageView("design"); setDockTab("style"); setDrawerOpen(true); } },
+                      { id: "render", label: isAr ? "العرض" : "Render", active: stageView === "design" && dockTab === "render", go: () => { setStageView("design"); setDockTab("render"); setDrawerOpen(true); } },
+                      { id: "share", label: isAr ? "مشاركة" : "Share", active: stageView === "design" && dockTab === "share", go: () => { setStageView("design"); setDockTab("share"); setDrawerOpen(true); } },
+                      { id: "parts", label: isAr ? "4. القطع" : "4. Parts", active: stageView === "parts", go: () => setStageView("parts") },
+                      { id: "price", label: isAr ? "5. التسعير" : "5. Quote", active: stageView === "price", go: () => setStageView("price") },
+                    ] as const
+                  ).map((step) => (
+                    <button
+                      key={step.id}
+                      type="button"
+                      onClick={step.go}
+                      className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
+                        step.active ? chipActive : chipIdle
+                      }`}
+                    >
+                      {step.label}
+                    </button>
+                  ))}
+                </nav>
+              )}
               <div className="hidden md:flex items-center gap-2 shrink-0 text-xs tabular-nums">
                 <span className={subtleText}>{totalUnits} {isAr ? "وحدة" : "u"} · ~{price.sheetEstimate} {isAr ? "لوح" : "sh"}</span>
                 <span className="font-bold text-emerald-600 dark:text-emerald-400">
