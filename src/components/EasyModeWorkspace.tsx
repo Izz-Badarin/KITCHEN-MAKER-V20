@@ -707,13 +707,13 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
     addPlacedCabinet(cab);
     setDrawOpen(false);
   };
-  const generateSpace = (generated: Cabinet[], mode: "add" | "replace") => {
+  const generateSpace = (generated: Cabinet[], mode: "add" | "replace", toast?: string) => {
     onSetCabinets(mode === "replace" ? generated : [...cabinets, ...generated]);
     if (generated[0]) onSelectCabinet(generated[0].id);
     setSpaceOpen(false);
     setStep("units");
     setUnitsSub("layout");
-    onToast(`${T("gap.spaceWizard")}: ${T("gap.unitsCount", { count: generated.length })}`, "ok");
+    onToast(toast ?? T("sb.createdToast", { count: generated.length }), "ok");
     window.setTimeout(() => viewerRef.current?.setView("iso"), 200);
   };
   const buildReplacement = (presetId: string): Cabinet | null => {
@@ -1019,6 +1019,17 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
   /* ================= side panel: ROOM ================= */
   const roomPanel = (
     <div className="space-y-3">
+      <h2 className="flex items-center gap-2 text-[16px] font-extrabold text-slate-900">
+        <Home className="h-5 w-5 text-amber-600" />{T("step.room")}
+      </h2>
+      <button type="button" onClick={() => setSpaceOpen(true)}
+        className={`flex w-full items-center gap-3 rounded-2xl border-2 px-4 py-4 text-start shadow-md ${YELLOW}`}>
+        <Sparkles className="h-8 w-8 shrink-0" />
+        <span className="min-w-0 flex-1">
+          <span className="block text-[17px] font-extrabold leading-tight">{T("sb.builder")}</span>
+          <span className="block text-[12px] font-bold opacity-75">{T("sb.wizardKitchen")} · ① {T("sb.step1")} ② {T("sb.step2")} ③ {T("sb.step3")} ④ {T("sb.step4")} ⑤ {T("sb.step5")}</span>
+        </span>
+      </button>
       <Accordion title={T("audit.createRoom")} icon={Home} open onToggle={() => {}}>
         <div className="grid grid-cols-3 gap-1.5">
           <button type="button" onClick={() => showHint(T("audit.straightWalls"))} className={`rounded-lg border px-1 py-2 text-[11.5px] font-extrabold ${YELLOW}`}>{T("audit.straightWalls")}</button>
@@ -1044,10 +1055,6 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
         </div>
       </Accordion>
       <RecentProjectsPanel lang={L} currentName={project.name} onOpenProjectFile={onOpenProjectFile} />
-        <button type="button" onClick={() => setSpaceOpen(true)}
-          className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-[14px] font-extrabold shadow-sm ${YELLOW}`}>
-          <Sparkles className="h-5 w-5" />{T("gap.spaceWizard")}
-        </button>
       <Accordion title={T("room.title")} icon={Home} open={acc("roomType")} onToggle={() => toggleAcc("roomType")}>
         <div className="grid grid-cols-3 gap-2">
           {EASY_ROOM_TYPES.map((rt) => {
@@ -1107,13 +1114,13 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
             <Chip key={k} on={openingWall === i} onClick={() => setOpeningWall(i)}>{T(k)}</Chip>
           ))}
         </div>
-        <p className="mb-1 text-[11px] font-extrabold text-slate-500">{T("audit.doorTypes")}</p>
+        <p className="mb-1 flex items-center gap-1.5 text-[12.5px] font-extrabold text-slate-700"><DoorOpen className="h-4 w-4 text-amber-600" />{T("sb.doors")} · {T("audit.doorTypes")}</p>
         <div className="mb-2 flex flex-wrap gap-1">
           {(["audit.doorSingle", "audit.doorDouble", "audit.doorGlass", "audit.doorSliding", "audit.doorPocket", "audit.doorFolding", "audit.doorOpening", "audit.doorExternalSliding"] as EasyKey[]).map((k) => (
             <Chip key={k} on={doorType === k} onClick={() => setDoorType(k)}>{T(k)}</Chip>
           ))}
         </div>
-        <p className="mb-1 text-[11px] font-extrabold text-slate-500">{T("audit.windowTypes")}</p>
+        <p className="mb-1 flex items-center gap-1.5 text-[12.5px] font-extrabold text-slate-700"><AppWindow className="h-4 w-4 text-amber-600" />{T("sb.windows")} · {T("audit.windowTypes")}</p>
         <div className="mb-2 flex flex-wrap gap-1">
           {(["audit.winHinged", "audit.winSliding", "audit.winFixed", "audit.winTopHung"] as EasyKey[]).map((k) => (
             <Chip key={k} on={windowType === k} onClick={() => setWindowType(k)}>{T(k)}</Chip>
@@ -1259,7 +1266,7 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
 
         <button type="button" onClick={() => setSpaceOpen(true)}
           className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-3 py-3 text-[14px] font-extrabold shadow-sm ${YELLOW}`}>
-          <Sparkles className="h-5 w-5" />{T("gap.spaceWizard")}
+          <Sparkles className="h-5 w-5" />{T("sb.builder")} · {T("sb.wizardKitchen")}
         </button>
       <MyUnitsPanel lang={L} selected={selected} existingIds={cabinets.map((c) => c.id)}
         onAdd={addPlacedCabinet} onToast={onToast} />
@@ -1797,8 +1804,10 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
       )}
       {/* top bar */}
       <header className="z-20 flex items-center gap-2 border-b border-slate-800 bg-slate-950 px-3 py-2 text-white">
-        <span className="hidden items-center gap-1.5 text-[13px] font-extrabold tracking-tight md:flex">
-          <Boxes className="h-5 w-5 text-amber-400" />{T("app.easyMode")}
+        <span className="hidden items-center gap-1.5 text-[14px] font-extrabold tracking-tight md:flex">
+          <Boxes className="h-6 w-6 text-amber-400" />
+          {T("sb.brand")}
+          <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10.5px] font-extrabold text-slate-950">Easy · {T("app.easyMode")}</span>
         </span>
         <input value={project.name} aria-label={T("quote.projectName")} placeholder={T("quote.projectName")}
           onChange={(e) => onSetProject({ ...project, name: e.target.value })}
@@ -1810,13 +1819,13 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
           </button>
           <button type="button" onClick={() => setLang("ar")}
             className={`px-3.5 py-1.5 text-[13px] font-extrabold transition ${L === "ar" ? "bg-amber-400 text-slate-950" : "bg-transparent text-white hover:bg-white/10"}`}>
-            عربي
+            العربية
           </button>
         </div>
         <button type="button" onClick={() => setMeasureUnit(measureUnit === "cm" ? "mm" : "cm")}
           title={T("gap.measurements")} aria-label={T("gap.measurements")}
-          className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-2 text-[12px] font-extrabold transition hover:bg-white/20" dir="ltr">
-          {measureUnit}
+          className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-2 text-[12px] font-extrabold transition hover:bg-white/20">
+          {measureUnit === "cm" ? T("sb.unitCm") : "mm"}
         </button>
         <button type="button" onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
           title={T(theme === "dark" ? "gap.lightMode" : "gap.darkMode")}
@@ -2111,7 +2120,7 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
               ))}
             </div>
             <div className="mt-3 flex flex-wrap gap-1.5">
-              <Chip on={L === "ar"} onClick={() => setLang("ar")}>عربي</Chip>
+              <Chip on={L === "ar"} onClick={() => setLang("ar")}>العربية</Chip>
               <Chip on={L === "en"} onClick={() => setLang("en")}>EN</Chip>
               <Chip on={measureUnit === "cm"} onClick={() => setMeasureUnit("cm")}>cm</Chip>
               <Chip on={measureUnit === "mm"} onClick={() => setMeasureUnit("mm")}>mm</Chip>
