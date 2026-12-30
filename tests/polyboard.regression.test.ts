@@ -588,7 +588,7 @@ console.log("PASS polyboard: methods, overpass/underpass joints, grooved backs, 
   assert.equal(qSettings.shelfGapMax, 450);
   assert.equal(qSettings.shelfGapTarget, 425);
   assert.equal(qSettings.shelfHolesPerSide, 1);
-  assert.equal(qSettings.shelfHoleCenter, 59);
+  assert.equal(qSettings.shelfHoleCenter, 39);
 
   // Automatic shelf count at 900mm height -> Qarnawi targets 425mm (1 shelf), Izzat targets 325mm (2 shelves)
   assert.equal(recommendedShelves(900, qSettings), 1, "Qarnawi recommends 1 shelf for 900mm height (~442mm gap in 400-450 range)");
@@ -607,14 +607,14 @@ console.log("PASS polyboard: methods, overpass/underpass joints, grooved backs, 
   iShelfCab.rows[0]!.h = 900;
   iShelfCab.rows[0]!.columns = [mkColumn({ shelves: 1 })];
 
-  // Qarnawi shelf depth = D - 20; pin holes: 1 per edge at X=59 and X=D-59
+  // Qarnawi shelf depth = D - 20; pin holes: 1 per edge at X=39 and X=D-39
   const qParts = generateCabinetParts(qShelfCab, qSettings);
   const qShelf = qParts.find((p) => p.name.startsWith("Shelf"))!;
   const qSideL = qParts.find((p) => p.panelKey === "side-L")!;
   const qShelfHoles = qSideL.holes.filter((h) => h.kind === "shelf");
   assert.equal(qShelf.h, qSideL.w - 20, "Qarnawi shelf depth = carcass depth - 20mm");
   assert.equal(qShelfHoles.length, 2, "Qarnawi drills 1 pin hole front + 1 pin hole back per shelf (2 total on Side L)");
-  assert.ok(qShelfHoles.some((h) => h.x === 59) && qShelfHoles.some((h) => h.x === qSideL.w - 59), "Qarnawi shelf holes centered at 59mm from front and rear edges");
+  assert.ok(qShelfHoles.some((h) => h.x === 39) && qShelfHoles.some((h) => h.x === qSideL.w - 39), "Qarnawi shelf holes centered at 39mm from front and rear edges");
   assert.equal(validateCabinet(qShelfCab, qSettings).filter((v) => v.msg.includes("Shelf spacing")).length, 0, "Qarnawi 900mm 1-shelf spacing passes 400-450mm validation without warning");
 
   // Izzat cabinet in the same Qarnawi project keeps Izzat's standard (5mm setback, 3 holes per edge at 39mm)

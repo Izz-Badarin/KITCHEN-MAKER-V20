@@ -45,6 +45,12 @@ export const CONSTRUCTION_COLORS = {
   frontStroke: "#0369a1",
 } as const;
 
+/** Distinct muted teal-grey used for 5mm back panels across 3D display modes. */
+export const BACK_PANEL_COLOR = "#5f7f8c";
+
+/** Legacy brown back-panel default that blended into carcass wood; mapped to BACK_PANEL_COLOR on display. */
+export const LEGACY_BACK_PANEL_COLOR = "#9a8268";
+
 export interface ConstructionRoleSummary {
   methodId: string;
   methodName: string;

@@ -219,6 +219,17 @@ export function ParametersPanel({
     (!qLower || "edge band deduction grain lock toe kick mdf finish sheet size".includes(qLower));
 
   const kitchenPatternStr = (settings.slideHolePatterns?.kitchen ?? []).join(", ");
+  const activeProfile =
+    settings.machineProfiles?.find((p) => p.id === settings.activeMachineProfileId) ??
+    settings.machineProfiles?.[0] ??
+    null;
+  const carcassDeduct = Math.round((settings.bodyThk ?? 16.5) * 2 * 100) / 100;
+  const constructionBadge =
+    activeMethod?.structure?.topPriority === "overpass" && activeMethod?.structure?.bottomPriority === "overpass"
+      ? `H−${carcassDeduct}`
+      : activeMethod?.structure?.topPriority === "underpass" && activeMethod?.structure?.bottomPriority === "underpass"
+        ? `W−${carcassDeduct}`
+        : `W−${carcassDeduct} / H−${carcassDeduct}`;
 
   return (
     <div className="cad-pane rounded-[5px] border border-slate-200 dark:border-white/[0.08] overflow-hidden focus:outline-none">
@@ -231,9 +242,27 @@ export function ParametersPanel({
           {activeUser && (
             <span className="text-[11px] text-ink-400">
               · <span className="font-semibold text-ink-100">{activeUser.name}</span>
+              {activeMethod && (
+                <>
+                  {" · "}
+                  <span className="font-medium text-ink-200">{activeMethod.name}</span>
+                </>
+              )}
               {" · "}
               <span className="font-mono tabular-nums">
-                Dual W−33 / H−33
+                {constructionBadge}
+              </span>
+              {activeProfile && (
+                <>
+                  {" · "}
+                  <span className="font-mono tabular-nums text-ink-300">
+                    {activeProfile.name}
+                  </span>
+                </>
+              )}
+              {" · "}
+              <span className="font-mono tabular-nums text-teal-700 dark:text-teal-300">
+                Shelf: {settings.shelfHolesPerSide}×/edge · {settings.shelfHoleCenter}mm · −{settings.shelfFrontSetback}mm · {settings.shelfGapMin}–{settings.shelfGapMax}
               </span>
               {kitchenPatternStr && (
                 <>

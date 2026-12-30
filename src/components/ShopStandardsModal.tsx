@@ -9,7 +9,14 @@ import {
   createIzzat12ToolPreset,
   createQarnawi20ToolPreset,
 } from "../lib/atcTools";
-import { IZZAT_METHOD_ID, QARNAWI_METHOD_ID } from "../lib/polyboard";
+import {
+  DEFAULT_KITCHEN_SLIDE_PATTERN,
+  IZZAT_KITCHEN_SLIDE_PATTERN,
+  IZZAT_METHOD_ID,
+  QARNAWI_METHOD_ID,
+  QARNAWI_WORKSHOP_SNAPSHOT,
+  WORKSHOP_165_SNAPSHOT,
+} from "../lib/polyboard";
 import { IZZAT_USER_NAME, QARNAWI_USER_NAME } from "../lib/users";
 import { Btn } from "./ui";
 import { emitToast } from "../lib/toast";
@@ -66,6 +73,10 @@ export function ShopStandardsModal({ open, onClose, settings, activeUserName }: 
   const izzatDepthMode = izzatMethod?.structure?.carcassDepthMode ?? "deduct-front-and-back";
   const qarnawiBackMode = qarnawiMethod?.structure?.backMode ?? "applied";
   const qarnawiDepthMode = qarnawiMethod?.structure?.carcassDepthMode ?? "deduct-front-and-back";
+  const iWs = { ...WORKSHOP_165_SNAPSHOT, ...(izzatMethod?.workshopSettings ?? {}) };
+  const qWs = { ...QARNAWI_WORKSHOP_SNAPSHOT, ...(qarnawiMethod?.workshopSettings ?? {}) };
+  const izzatKitchenX = (iWs.kitchenSlideHolePattern?.length ? iWs.kitchenSlideHolePattern : IZZAT_KITCHEN_SLIDE_PATTERN).join(", ");
+  const qarnawiKitchenX = (qWs.kitchenSlideHolePattern?.length ? qWs.kitchenSlideHolePattern : DEFAULT_KITCHEN_SLIDE_PATTERN).join(", ");
 
   const rows = useMemo(
     () => [
@@ -74,18 +85,28 @@ export function ShopStandardsModal({ open, onClose, settings, activeUserName }: 
         items: [
           {
             label: "Shelf pin holes",
-            izzat: `Ø${settings.holeDiameter} mm × ${settings.shelfPinDepth ?? ATC_SHELF_DRAWER_HOLE_DEPTH} mm blind (via T5 Ø4.9 mm drill, F6000 / F9000)`,
-            qarnawi: `Ø${settings.holeDiameter} mm × ${settings.shelfPinDepth ?? ATC_SHELF_DRAWER_HOLE_DEPTH} mm blind (via T4 Ø4 mm)`,
+            izzat: `Ø${iWs.holeDiameter ?? settings.holeDiameter} mm × ${iWs.shelfPinDepth ?? ATC_SHELF_DRAWER_HOLE_DEPTH} mm blind (via T5 Ø4.9 mm drill, F6000 / F9000)`,
+            qarnawi: `Ø${qWs.holeDiameter ?? settings.holeDiameter} mm × ${qWs.shelfPinDepth ?? ATC_SHELF_DRAWER_HOLE_DEPTH} mm blind (via T4 Ø4 mm)`,
+          },
+          {
+            label: "Shelf spacing & setback",
+            izzat: `${iWs.shelfGapMin ?? 300}–${iWs.shelfGapMax ?? 350} mm (target ${iWs.shelfGapTarget ?? 325}) · −${iWs.shelfFrontSetback ?? 5} mm · ${iWs.shelfHolesPerSide ?? 3}/edge @ ${iWs.shelfHoleCenter ?? 39} mm`,
+            qarnawi: `${qWs.shelfGapMin ?? 400}–${qWs.shelfGapMax ?? 450} mm (target ${qWs.shelfGapTarget ?? 425}) · −${qWs.shelfFrontSetback ?? 20} mm · ${qWs.shelfHolesPerSide ?? 1}/edge @ ${qWs.shelfHoleCenter ?? 39} mm`,
           },
           {
             label: "Drawer slide holes",
-            izzat: `Ø${settings.slideHoleDiameter} mm × ${settings.slideHoleDepth ?? ATC_SHELF_DRAWER_HOLE_DEPTH} mm blind (via T5 Ø4.9 mm drill, F6000 / F9000)`,
-            qarnawi: `Ø${settings.slideHoleDiameter} mm × ${settings.slideHoleDepth ?? ATC_SHELF_DRAWER_HOLE_DEPTH} mm blind (via T4 Ø4 mm)`,
+            izzat: `Ø${iWs.slideHoleDiameter ?? settings.slideHoleDiameter} mm × ${iWs.slideHoleDepth ?? ATC_SHELF_DRAWER_HOLE_DEPTH} mm blind (via T5 Ø4.9 mm drill, F6000 / F9000)`,
+            qarnawi: `Ø${qWs.slideHoleDiameter ?? settings.slideHoleDiameter} mm × ${qWs.slideHoleDepth ?? ATC_SHELF_DRAWER_HOLE_DEPTH} mm blind (via T4 Ø4 mm)`,
+          },
+          {
+            label: "Kitchen slide X pattern",
+            izzat: `${izzatKitchenX} mm`,
+            qarnawi: `${qarnawiKitchenX} mm`,
           },
           {
             label: "Drawer back corner connectors",
-            izzat: `Ø${settings.drawerCornerHoleDiameter} mm × ${settings.drawerCornerHoleDepth ?? 10} mm blind (${settings.drawerCornerHoleOffset} mm inset · straight drill T6 Ø6 mm)`,
-            qarnawi: `Ø${settings.drawerCornerHoleDiameter} mm × ${settings.drawerCornerHoleDepth == null || settings.drawerCornerHoleDepth === 10 ? 12 : settings.drawerCornerHoleDepth} mm blind (${settings.drawerCornerHoleOffset} mm inset · straight drill T6 Ø6 mm)`,
+            izzat: `Ø${settings.drawerCornerHoleDiameter} mm × ${iWs.drawerCornerHoleDepth ?? 10} mm blind (${settings.drawerCornerHoleOffset} mm inset · straight drill T6 Ø6 mm)`,
+            qarnawi: `Ø${settings.drawerCornerHoleDiameter} mm × ${qWs.drawerCornerHoleDepth == null || qWs.drawerCornerHoleDepth === 10 ? 12 : qWs.drawerCornerHoleDepth} mm blind (${settings.drawerCornerHoleOffset} mm inset · straight drill T6 Ø6 mm)`,
           },
           {
             label: "Ø6 mm & other holes",
@@ -99,24 +120,24 @@ export function ShopStandardsModal({ open, onClose, settings, activeUserName }: 
         items: [
           {
             label: "Linear side slot width",
-            izzat: `${settings.slotWidth} mm (editable global & per cab)`,
-            qarnawi: `${settings.slotWidth} mm (editable global & per cab)`,
+            izzat: `${iWs.slotWidth ?? settings.slotWidth} mm (editable global & per cab)`,
+            qarnawi: `${qWs.slotWidth ?? settings.slotWidth} mm (editable global & per cab)`,
           },
           {
             label: "Linear side slot offset",
-            izzat: `${settings.slotFromFront} mm from front (editable)`,
-            qarnawi: `${settings.slotFromFront} mm from front (editable)`,
+            izzat: `${iWs.slotFromFront ?? settings.slotFromFront} mm from front (editable)`,
+            qarnawi: `${qWs.slotFromFront ?? settings.slotFromFront} mm from front (editable)`,
           },
           {
             label: "Linear side slot length",
-            izzat: `Part length + ${(settings.linearSlotOverhangMm ?? 3) * 2} mm (+${settings.linearSlotOverhangMm ?? 3} mm each end)`,
-            qarnawi: `Part length + ${(settings.linearSlotOverhangMm ?? 3) * 2} mm (+${settings.linearSlotOverhangMm ?? 3} mm each end)`,
+            izzat: `Part length + ${(iWs.linearSlotOverhangMm ?? settings.linearSlotOverhangMm ?? 3) * 2} mm (+${iWs.linearSlotOverhangMm ?? settings.linearSlotOverhangMm ?? 3} mm each end)`,
+            qarnawi: `Part length + ${(qWs.linearSlotOverhangMm ?? settings.linearSlotOverhangMm ?? 3) * 2} mm (+${qWs.linearSlotOverhangMm ?? settings.linearSlotOverhangMm ?? 3} mm each end)`,
           },
           {
             label: "Drawer bottom groove length",
-            izzat: `Cut side length + ${(settings.drawerGrooveOverhangMm ?? 3) * 2} mm (+${settings.drawerGrooveOverhangMm ?? 3} mm each end)`,
+            izzat: `Cut side length + ${(iWs.drawerGrooveOverhangMm ?? settings.drawerGrooveOverhangMm ?? 3) * 2} mm (+${iWs.drawerGrooveOverhangMm ?? settings.drawerGrooveOverhangMm ?? 3} mm each end)`,
             qarnawi: (() => {
-              const oh = settings.drawerGrooveOverhangMm == null || settings.drawerGrooveOverhangMm === 3 ? 3.5 : settings.drawerGrooveOverhangMm;
+              const oh = qWs.drawerGrooveOverhangMm == null || qWs.drawerGrooveOverhangMm === 3 ? 3.5 : qWs.drawerGrooveOverhangMm;
               return `Cut side length + ${oh * 2} mm (+${oh} mm each end)`;
             })(),
           },
@@ -195,7 +216,7 @@ export function ShopStandardsModal({ open, onClose, settings, activeUserName }: 
         ],
       },
     ],
-    [izzatBackMode, izzatDepthMode, izzatProfile, qarnawiBackMode, qarnawiDepthMode, qarnawiProfile, settings],
+    [iWs, izzatBackMode, izzatDepthMode, izzatKitchenX, izzatProfile, qWs, qarnawiBackMode, qarnawiDepthMode, qarnawiKitchenX, qarnawiProfile, settings],
   );
 
   if (!open) return null;

@@ -1590,11 +1590,35 @@ export default function App() {
       setManualSheetPlacementsState(st.manualSheetPlacements);
       setSelectedId(st.cabinets[0]?.id ?? null);
       setSelectedZone(null);
+      setActiveGroupId(null);
+      setCheckedCabinetIds(new Set());
+      setCutListOnlyChecked(false);
+      setNestSummary(null);
+      setNestingJumpTarget(null);
+      setSyncConflicts([]);
       setStage("design");
       setDesignView(st.cabinets.length > 0 ? "studio" : "project");
       lastFileRef.current = null;
       dirtyRef.current = false;
       setQuotaWarn(null);
+      if (targetUser) {
+        const activeMethod = st.settings.manufacturingMethods?.find((m) => m.id === st.settings.activeMethodId);
+        const activeMachine = st.settings.machineProfiles?.find((p) => p.id === st.settings.activeMachineProfileId);
+        const kitchenX = (st.settings.slideHolePatterns?.kitchen ?? []).join(", ");
+        emitToast(
+          [
+            targetUser.name,
+            activeMethod?.name,
+            activeMachine?.name,
+            `Shelf ${st.settings.shelfHolesPerSide}×/${st.settings.shelfHoleCenter}mm/−${st.settings.shelfFrontSetback}mm (${st.settings.shelfGapMin}–${st.settings.shelfGapMax})`,
+            kitchenX ? `Kitchen X: ${kitchenX}` : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          "ok",
+          { durationMs: 4200 },
+        );
+      }
       return true;
     },
     [activeUserId, resetGlobalHistory, saveActiveUserNow],
@@ -4632,6 +4656,7 @@ export default function App() {
 
           {stage === "design" && designView === "settings" && (
             <SettingsTab
+              key={activeUserId}
               undoRedo={undoRedoControls}
               settings={settings}
               setSettings={setSettingsFromUi}
