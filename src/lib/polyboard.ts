@@ -78,7 +78,7 @@ export const QARNAWI_WORKSHOP_SNAPSHOT: MethodWorkshopSnapshot = {
   shelfGapTarget: 425,
   shelfFrontSetback: 20,
   shelfHolesPerSide: 1,
-  shelfHoleCenter: 59,
+  shelfHoleCenter: 39,
   kickInNesting: true,
 };
 
