@@ -343,8 +343,11 @@ function buildExplodeParts(cab: Cabinet, S: Settings): XpPart[] {
       const faceW = lays.length === 1 ? W : columnFaceWidth(cab, lay, S);
       const cTag = lays.length > 1 ? ` R${ri + 1}C${ci + 1}` : ` R${ri + 1}`;
       // vertical divider between columns
-      if (!lay.last)
-        add({ x: innerX + lay.w, y: y0 + T, z: BT, w: T, h: row.h - T - S.dividerDeduct, d: carcD, ox: 0, oy: 0.25 * H, oz: 0.3 * D, c: XP_PAL.ply }, `Vertical divider${cTag}`);
+      if (!lay.last) {
+        const divH = Math.max(20, row.h - S.dividerDeduct);
+        const divY = y0 + Math.max(0, (row.h - divH) / 2);
+        add({ x: innerX + lay.w, y: divY, z: BT, w: T, h: divH, d: carcD, ox: 0, oy: 0.25 * H, oz: 0.3 * D, c: XP_PAL.ply }, `Vertical divider${cTag}`);
+      }
 
       const hasDr = columnHasDrawers(col);
       const allHidden = hasDr && col.drawers.every((dr) => dr.hidden);

@@ -625,6 +625,39 @@ console.log("PASS polyboard: methods, overpass/underpass joints, grooved backs, 
   assert.equal(iShelf.h, iSideL.w - 5, "Izzat shelf depth = carcass depth - 5mm even when active project method is Qarnawi");
   assert.equal(iShelfHoles.length, 6, "Izzat keeps 3 pin holes per side edge (6 total on Side L)");
   assert.ok(iShelfHoles.some((h) => h.x === 39), "Izzat keeps 39mm edge setback");
+
+  // Qarnawi Vertical divider R1C1 uses full carcass depth D (same as Izzat), keeps 39mm shelf pin offset
+  // from BOTH front and rear edges, and keeps drawer slide holes anchored to the banded front edge.
+  const qDivCab = makeCabinet("doorBase", 900, 900, 580, "QarnawiDivCab", qSettings, { kickHeight: 0, hasToeKick: false });
+  qDivCab.hasFronts = true;
+  qDivCab.hasBack = true;
+  qDivCab.methodId = QARNAWI_METHOD_ID;
+  qDivCab.rows[0]!.h = 900;
+  qDivCab.rows[0]!.columns = [
+    mkColumn({ shelves: 1, width: 420 }),
+    mkColumn({ shelves: 0, width: 420, drawers: [{ id: "qdr1", frontHeight: 200, slideDepthCm: 45, hidden: false, frontMdf: false }] }),
+  ];
+  const qDivParts = generateCabinetParts(qDivCab, qSettings);
+  const qDiv = qDivParts.find((p) => p.name === "Vertical divider R1C1")!;
+  const qDivSideL = qDivParts.find((p) => p.panelKey === "side-L")!;
+  assert.equal(qDiv.w, qDivSideL.w, "Qarnawi Vertical divider R1C1 depth = full carcass depth D");
+  const qDivShelfXs = [...new Set(qDiv.holes.filter((h) => h.kind === "shelf").map((h) => h.x))].sort((a, b) => a - b);
+  assert.deepEqual(qDivShelfXs, [39, qDiv.w - 39], "Qarnawi divider shelf pins are 39mm from both front and rear edges");
+  const qDivSlideXs = [...new Set(qDiv.holes.filter((h) => h.kind === "slide").map((h) => h.x))].sort((a, b) => a - b);
+  assert.equal(qDiv.drawerSlideFrontEdge, "left", "oppositeL=true divider anchors slide holes to LEFT front edge");
+  const qDivFrontEdgeXs = qDivSlideXs;
+
+  // Same cabinet with dividerOppositeSideL = false (front edge on RIGHT)
+  const qNoOppMethods = (qSettings.manufacturingMethods ?? []).map((m) =>
+    m.id === QARNAWI_METHOD_ID ? { ...m, structure: { ...m.structure, dividerOppositeSideL: false } } : m,
+  );
+  const qNoOppSettings: Settings = { ...qSettings, manufacturingMethods: qNoOppMethods };
+  const qNoOppDiv = generateCabinetParts(qDivCab, qNoOppSettings).find((p) => p.name === "Vertical divider R1C1")!;
+  assert.equal(qNoOppDiv.band.right, true, "oppositeL=false bands RIGHT as front edge");
+  const qNoOppShelfXs = [...new Set(qNoOppDiv.holes.filter((h) => h.kind === "shelf").map((h) => h.x))].sort((a, b) => a - b);
+  assert.deepEqual(qNoOppShelfXs, [39, qNoOppDiv.w - 39], "oppositeL=false Qarnawi divider shelf pins stay 39mm from both edges");
+  const qNoOppSlideFromFront = [...new Set(qNoOppDiv.holes.filter((h) => h.kind === "slide").map((h) => qNoOppDiv.w - h.x))].sort((a, b) => a - b);
+  assert.deepEqual(qNoOppSlideFromFront, qDivFrontEdgeXs, "oppositeL=false Qarnawi divider slide holes stay identical distance from front edge");
 }
 
 console.log("PASS polyboard: workshop 16.5mm method, cab #9 divider alignment/centering, Khazana presets, shop drawing, client quote, and all-user audit");

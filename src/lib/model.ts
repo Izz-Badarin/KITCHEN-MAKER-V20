@@ -1505,9 +1505,7 @@ function buildBody(cab: Cabinet, S: Settings, mk: MkFn, T: number) {
 
     // vertical dividers between columns (side-panel depth, height − deduction)
     const oppositeL = method.structure.dividerOppositeSideL !== false;
-    const divDepth = method.id === QARNAWI_METHOD_ID
-      ? Math.max(40, D - resolveCabinetShelfSettings(cab, S).shelfFrontSetback)
-      : D;
+    const divDepth = D;
     lays.forEach((lay, ci) => {
       if (lay.last) return;
       const dvBand = oppositeL ? { left: true } : { right: true };
@@ -1519,7 +1517,7 @@ function buildBody(cab: Cabinet, S: Settings, mk: MkFn, T: number) {
         material: "plywood",
         thickness: T,
         band: methodDefaultBand("divider", method, dvBand),
-        note: `${method.id === QARNAWI_METHOD_ID ? `shelf depth (D − ${resolveCabinetShelfSettings(cab, S).shelfFrontSetback}mm)` : "side depth"} × row − ${S.dividerDeduct}mm · banding: front${oppositeL ? " (opposite Side L)" : ""}`,
+        note: `side depth × row − ${S.dividerDeduct}mm · banding: front${oppositeL ? " (opposite Side L)" : ""}`,
       });
       lay.divider = dv;
     });
@@ -1822,9 +1820,7 @@ function buildStackedBody(cab: Cabinet, S: Settings, mk: MkFn, T: number) {
       }
       const stackMethod = method;
       const stackOppositeL = stackMethod.structure.dividerOppositeSideL !== false;
-      const stackDivDepth = stackMethod.id === QARNAWI_METHOD_ID
-        ? Math.max(40, jointBox.depthMm - resolveCabinetShelfSettings(cab, S).shelfFrontSetback)
-        : jointBox.depthMm;
+      const stackDivDepth = jointBox.depthMm;
       lays.forEach((lay, ci) => {
         if (lay.last) return;
         const dvBand = stackOppositeL ? { left: true } : { right: true };
@@ -1835,7 +1831,7 @@ function buildStackedBody(cab: Cabinet, S: Settings, mk: MkFn, T: number) {
           material: "plywood",
           thickness: T,
           band: methodDefaultBand("divider", stackMethod, dvBand),
-          note: `${stackMethod.id === QARNAWI_METHOD_ID ? `shelf depth (D − ${resolveCabinetShelfSettings(cab, S).shelfFrontSetback}mm)` : "side depth"} × row − ${S.dividerDeduct}mm · banding: front${stackOppositeL ? " (opposite Side L)" : ""}`,
+          note: `side depth × row − ${S.dividerDeduct}mm · banding: front${stackOppositeL ? " (opposite Side L)" : ""}`,
         });
         lay.divider = dv;
       });
@@ -1930,10 +1926,7 @@ function buildColumn(
         });
 
       const subLays = columnLayoutIn(lay.w, sub.columns, S);
-      const subMethod = resolveCabinetMethod(cab, S);
-      const subDivDepth = subMethod.id === QARNAWI_METHOD_ID
-        ? Math.max(40, D - cabS.shelfFrontSetback)
-        : D;
+      const subDivDepth = D;
       const subDividers: (Part | null)[] = [];
       subLays.forEach((sl, sci) => {
         if (!sl.last) {
@@ -1988,8 +1981,10 @@ function buildColumn(
    * Vertical dividers deduct `S.dividerDeduct` (33mm = top + bottom thickness), so
    * they sit centered inside rowH (+divYOff from rowY) and match Side panel L elevations
    * when hole Y subtracts divYOff. When a divider front edge mirrors opposite Side L
-   * (`band.left`), both faces place front-referenced holes at the left datum (`D - x`). */
-  const drillLeft = (x: number, y: number, dia: number, kind: "shelf" | "slide", forcedY?: number) => {
+   * (`band.left`), both faces place front-referenced holes using that panel's own
+   * width (`part.w`) rather than full cabinet depth `D` so Qarnawi dividers cut to
+   * shelf depth (`D - shelfFrontSetback`) keep exact front and rear edge offsets. */
+  const drillLeft = (x: number, y: number, dia: number, kind: "shelf" | "slide", forcedY?: number, xFromFront = false) => {
     const part = sides.first ? sides.L : sides.dividerL;
     if (!part) return;
     const divYOff = !sides.first && centerDivY ? Math.max(0, (divBaseHL - part.h) / 2) : 0;
@@ -1999,14 +1994,16 @@ function buildColumn(
         ? y - ySideOff
         : y - divBaseYL - divYOff;
     const flipX = !sides.first && !!part.band.left && !part.band.right;
-    const holeX = flipX ? D - x : x;
+    const holeX = xFromFront
+      ? (flipX ? x : part.w - x)
+      : (flipX ? part.w - x : x);
     const holeDepth = kind === "slide"
       ? resolvePositiveSetting(S.slideHoleDepth, 12)
       : resolvePositiveSetting(S.shelfPinDepth, 12);
     part.holes.push({ x: holeX, y: clamp(rawY, 8, part.h - 8), dia, depth: holeDepth, kind });
     if (kind === "slide") part.drawerSlideFrontEdge = flipX ? "left" : "right";
   };
-  const drillRight = (x: number, y: number, dia: number, kind: "shelf" | "slide", forcedY?: number) => {
+  const drillRight = (x: number, y: number, dia: number, kind: "shelf" | "slide", forcedY?: number, xFromFront = false) => {
     const part = sides.last ? sides.R : sides.dividerR;
     if (!part) return;
     const divYOff = !sides.last && centerDivY ? Math.max(0, (divBaseHR - part.h) / 2) : 0;
@@ -2016,12 +2013,20 @@ function buildColumn(
         ? y - ySideOff
         : y - divBaseYR - divYOff;
     const flipX = sides.last || (!!part.band.left && !part.band.right);
-    const holeX = flipX ? D - x : x;
+    const holeX = xFromFront
+      ? (flipX ? x : part.w - x)
+      : (flipX ? part.w - x : x);
     const holeDepth = kind === "slide"
       ? resolvePositiveSetting(S.slideHoleDepth, 12)
       : resolvePositiveSetting(S.shelfPinDepth, 12);
     part.holes.push({ x: holeX, y: clamp(rawY, 8, part.h - 8), dia, depth: holeDepth, kind });
     if (kind === "slide") part.drawerSlideFrontEdge = flipX ? "left" : "right";
+  };
+  const drillShelfPair = (edgeOff: number, y: number, dia: number, yyLeftDiv?: number, yyRightDiv?: number) => {
+    drillLeft(edgeOff, y, dia, "shelf", yyLeftDiv, false);
+    drillLeft(edgeOff, y, dia, "shelf", yyLeftDiv, true);
+    drillRight(edgeOff, y, dia, "shelf", yyRightDiv, false);
+    drillRight(edgeOff, y, dia, "shelf", yyRightDiv, true);
   };
 
   /* ---- drawer bank placement ---- */
@@ -2076,10 +2081,7 @@ function buildColumn(
         const yy = clamp(sy + offsetJ, minShelfY, maxShelfY);
         const yyLeftDiv = leftDivShortCenter && sides.dividerL ? sides.dividerL.h / 2 + offsetJ : undefined;
         const yyRightDiv = rightDivShortCenter && sides.dividerR ? sides.dividerR.h / 2 + offsetJ : undefined;
-        [cabS.shelfHoleCenter, D - cabS.shelfHoleCenter].forEach((x) => {
-          drillLeft(x, yy, cabS.holeDiameter, "shelf", yyLeftDiv);
-          drillRight(x, yy, cabS.holeDiameter, "shelf", yyRightDiv);
-        });
+        drillShelfPair(cabS.shelfHoleCenter, yy, cabS.holeDiameter, yyLeftDiv, yyRightDiv);
       }
     }
   }
@@ -2129,10 +2131,7 @@ function buildColumn(
       const sy = shelfZoneY + positions[k];
       for (let j = 0; j < per; j++) {
         const yy = clamp(sy + (j - (per - 1) / 2) * cabS.shelfHoleSpacing, minSplitShelfY, maxSplitShelfY);
-        [cabS.shelfHoleCenter, D - cabS.shelfHoleCenter].forEach((x) => {
-          drillLeft(x, yy, cabS.holeDiameter, "shelf");
-          drillRight(x, yy, cabS.holeDiameter, "shelf");
-        });
+        drillShelfPair(cabS.shelfHoleCenter, yy, cabS.holeDiameter);
       }
     }
   }
@@ -2231,9 +2230,8 @@ function buildColumn(
         innerBoxR.drawerSlideFrontEdge = "left";
       } else {
         pattern.forEach((p) => {
-          const xL = D - p; // measured from the front edge
-          drillLeft(xL, y, drawerSettings.slideHoleDiameter, "slide");
-          drillRight(xL, y, drawerSettings.slideHoleDiameter, "slide");
+          drillLeft(p, y, drawerSettings.slideHoleDiameter, "slide", undefined, true);
+          drillRight(p, y, drawerSettings.slideHoleDiameter, "slide", undefined, true);
         });
       }
       if (effectiveIsKitchen) genKitchenDrawer(drawerSettings, mk, dr, hBox.enabled ? hBox.boxW : faceW, tag, i, cab);
@@ -2259,9 +2257,8 @@ function buildColumn(
           const pattern = resolveSlidePatternX(d2, cab.isKitchen, drawerSettings, cab);
           const ySub = clamp(y0 + si * subH + subBank.y + effectiveDrawerHoleY(d2, sub.drawers, cab.isKitchen, di, S, cab), minSubDrawerY, maxSubDrawerY);
           pattern.forEach((p) => {
-            const xL = D - p; // measured from the front edge
-            drillLeft(xL, ySub, drawerSettings.slideHoleDiameter, "slide");
-            drillRight(xL, ySub, drawerSettings.slideHoleDiameter, "slide");
+            drillLeft(p, ySub, drawerSettings.slideHoleDiameter, "slide", undefined, true);
+            drillRight(p, ySub, drawerSettings.slideHoleDiameter, "slide", undefined, true);
           });
           if (cab.isKitchen) genKitchenDrawer(drawerSettings, mk, d2, lay.w, stag, di, cab);
           else genStandardDrawer(drawerSettings, mk, d2, lay.w, stag, di, undefined, undefined, cab);
@@ -2304,10 +2301,7 @@ function buildColumn(
           const sy = subBaseY + subPositions[k];
           for (let j = 0; j < perSub; j++) {
             const yy = clamp(sy + (j - (perSub - 1) / 2) * cabS.shelfHoleSpacing, minSubShelfY, maxSubShelfY);
-            [cabS.shelfHoleCenter, D - cabS.shelfHoleCenter].forEach((x) => {
-              drillLeft(x, yy, cabS.holeDiameter, "shelf");
-              drillRight(x, yy, cabS.holeDiameter, "shelf");
-            });
+            drillShelfPair(cabS.shelfHoleCenter, yy, cabS.holeDiameter);
           }
         }
       }
@@ -2484,10 +2478,7 @@ function buildColumn(
       for (const y of ys) {
         for (let j = 0; j < n; j++) {
           const yy = clamp(y0 + y + (j - (n - 1) / 2) * cabS.shelfHoleSpacing, Math.max(y0 + 4, minRailShelfY), maxRailShelfY);
-          [cabS.shelfHoleCenter, D - cabS.shelfHoleCenter].forEach((x) => {
-            drillLeft(x, yy, cabS.holeDiameter, "shelf");
-            drillRight(x, yy, cabS.holeDiameter, "shelf");
-          });
+          drillShelfPair(cabS.shelfHoleCenter, yy, cabS.holeDiameter);
         }
       }
     }
