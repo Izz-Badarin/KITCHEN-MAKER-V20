@@ -1030,12 +1030,9 @@ const S: Settings = { ...DEFAULT_SETTINGS };
     return hit!;
   })();
   const plyOak = plyMaterialById(S, "ply-grain");
-  check("3D back uses the cabinet plywood colour",
-    !!backW.material && (backW.material as THREE.MeshStandardMaterial).color.equals(new THREE.Color(plyOak.color)));
-  check("3D back is textured like non-solid plywood",
-    !!(backW.material as THREE.MeshStandardMaterial).map);
-  check("3D back (wide) keeps grain along the span (no 90° rotate)",
-    Math.abs((backW.material as THREE.MeshStandardMaterial).map!.rotation) < 1e-6);
+  check("3D back panel has its own distinct colour (not plywood)",
+    !!backW.material && (backW.material as THREE.MeshStandardMaterial).color.equals(new THREE.Color(S.colorBack)) &&
+    !(backW.material as THREE.MeshStandardMaterial).color.equals(new THREE.Color(plyOak.color)));
 
   // back — tall cabinet: grain runs vertically along the height
   const tall = makeCabinet("wall", 350, 1000, 300, "BackTall");
@@ -1046,8 +1043,8 @@ const S: Settings = { ...DEFAULT_SETTINGS };
     bT.traverse((o) => { if ((o as THREE.Mesh).userData?.tag === "back") hit = o as THREE.Mesh; });
     return hit!;
   })();
-  check("3D back (tall) runs grain vertically",
-    Math.abs((backT.material as THREE.MeshStandardMaterial).map!.rotation - Math.PI / 2) < 1e-6);
+  check("3D back (tall) keeps distinct back-panel colour",
+    (backT.material as THREE.MeshStandardMaterial).color.equals(new THREE.Color(S.colorBack)));
 
   // back — custom plywood opacity flows through
   const S3: Settings = { ...S, plyMaterials: [...(S.plyMaterials ?? []), { id: "ply-op", name: "Op", color: "#88aa66", opacity: 0.35, solid: false }] };
@@ -1060,7 +1057,7 @@ const S: Settings = { ...DEFAULT_SETTINGS };
     return hit!;
   })();
   const mO = backO.material as THREE.MeshStandardMaterial;
-  check("3D back uses the plywood opacity", mO.transparent === true && Math.abs(mO.opacity - 0.35) < 1e-6, `op=${mO.opacity} trans=${mO.transparent}`);
+  check("3D back stays distinct colour regardless of plywood opacity", mO.color.equals(new THREE.Color(S.colorBack)), `op=${mO.opacity} trans=${mO.transparent}`);
 
   // drawer MDF front — visible: flush on the overlay front plane
   const c = makeCabinet("base", 600, 720, 560, "Drw3D");
