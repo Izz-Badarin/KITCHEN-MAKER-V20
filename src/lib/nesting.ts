@@ -83,7 +83,7 @@ export function nestingPartsSig(parts: Part[]): string {
           .sort()
           .join(",")
       : "";
-    s += `${p.cabId}:${p.name}:${p.w}x${p.h}:${p.qty}:${p.material}:${p.matId ?? ""}:${p.thickness ?? ""}:${p.grain ? 1 : 0}:${p.noRotate ? 1 : 0}:${p.skipNest ? 1 : 0}:${bandCount}:${p.holes.length}:${p.grooves.length}:${p.drawerSlideLengthMm ?? ""}:${p.drawerSlideAxis ?? ""}:${p.drawerSlideGrooveOverhangMm ?? ""}:${miterSig}`;
+    s += `${p.cabId}:${p.name}:${p.w}x${p.h}:${p.qty}:${p.material}:${p.matId ?? ""}:${p.thickness ?? ""}:${p.grain ? 1 : 0}:${p.noRotate ? 1 : 0}:${p.skipNest ? 1 : 0}:${bandCount}:${p.holes.length}:${p.grooves.length}:${p.drawerSlideLengthMm ?? ""}:${p.drawerSlideAxis ?? ""}:${p.drawerSlideGrooveOverhangMm ?? ""}:${miterSig}:${p.groupId ?? ""}:${p.groupName ?? ""}`;
     if (p.sizeOverride) {
       s += `:ov${p.sizeOverride.w}x${p.sizeOverride.h}`;
     }
@@ -4418,6 +4418,357 @@ function attachToeKicksToLockedMainGroup(
   return capped.group;
 }
 
+const GROUP_NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+/**
+ * Sequential group-by-group nesting is enabled strictly for محمد القرناوي
+ * when the material group contains parts from 2+ distinct cabinet groups.
+ */
+function isQarnawiSequentialGroupNest(S: Settings): boolean {
+  return S.activeMethodId === QARNAWI_SPARE_METHOD_ID;
+}
+
+function cabinetGroupBucketKey(p: Part): { key: string; label: string; isUngrouped: boolean } {
+  const name = (p.groupName ?? "").trim();
+  const id = (p.groupId ?? "").trim();
+  if (!id && !name) {
+    return { key: "__ungrouped__", label: "Ungrouped", isUngrouped: true };
+  }
+  return {
+    key: id || `name:${name.toLowerCase()}`,
+    label: name || id,
+    isUngrouped: false,
+  };
+}
+
+function partitionPartsByCabinetGroup(
+  plist: Part[],
+): Array<{ key: string; label: string; isUngrouped: boolean; parts: Part[] }> {
+  const map = new Map<string, { key: string; label: string; isUngrouped: boolean; parts: Part[] }>();
+  for (const p of plist) {
+    const info = cabinetGroupBucketKey(p);
+    let bucket = map.get(info.key);
+    if (!bucket) {
+      bucket = { key: info.key, label: info.label, isUngrouped: info.isUngrouped, parts: [] };
+      map.set(info.key, bucket);
+    }
+    bucket.parts.push(p);
+  }
+  return [...map.values()].sort((a, b) => {
+    if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
+    const byName = GROUP_NAME_COLLATOR.compare(a.label, b.label);
+    if (byName !== 0) return byName;
+    return a.key.localeCompare(b.key);
+  });
+}
+
+function hasMultipleCabinetGroups(plist: Part[]): boolean {
+  let firstKey: string | null = null;
+  for (const p of plist) {
+    const k = cabinetGroupBucketKey(p).key;
+    if (firstKey === null) {
+      firstKey = k;
+    } else if (k !== firstKey) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function slideGrooveExtraPad(part: Part, clr: number): { padX: number; padY: number } {
+  let padX = 0;
+  let padY = 0;
+  const geom = drawerSlideGrooveGeometry(part);
+  if (geom && geom.overhang > 0) {
+    const extraPad = Math.max(0, Math.ceil((geom.overhang - clr + 0.05) * 10) / 10);
+    if (geom.horizontal) padX = Math.max(padX, extraPad);
+    else padY = Math.max(padY, extraPad);
+  }
+  for (const g of part.grooves) {
+    if (g.kind !== "slot") continue;
+    const ohX = Math.max(0, -Math.min(g.x1, g.x2), Math.max(g.x1, g.x2) - part.w);
+    const ohY = Math.max(0, -Math.min(g.y1, g.y2), Math.max(g.y1, g.y2) - part.h);
+    if (ohX > 0) padX = Math.max(padX, Math.max(0, Math.ceil((ohX - clr + 0.05) * 10) / 10));
+    if (ohY > 0) padY = Math.max(padY, Math.max(0, Math.ceil((ohY - clr + 0.05) * 10) / 10));
+  }
+  return { padX, padY };
+}
+
+function buildGroupPocketState(
+  rawSheets: Sheet[],
+  packW: number,
+  packH: number,
+  clr: number,
+  minFreeSide: number,
+): { sheets: Sheet[]; frees: FreeRect[][] } {
+  const sheets: Sheet[] = [];
+  const frees: FreeRect[][] = [];
+  for (const src of rawSheets) {
+    const cloned: Sheet = {
+      ...src,
+      placed: src.placed.map((p) => ({ ...p })),
+      offcuts: [],
+    };
+    const free: FreeRect[] = [{ x: 0, y: 0, w: packW, h: packH }];
+    for (const pp of cloned.placed) {
+      const basePad = slideGrooveExtraPad(pp.part, clr);
+      const effPadX = pp.rotated ? basePad.padY : basePad.padX;
+      const effPadY = pp.rotated ? basePad.padX : basePad.padY;
+      const ox = Math.max(0, pp.x - effPadX);
+      const oy = Math.max(0, pp.y - effPadY);
+      const ow = Math.min(packW - ox, pp.w + 2 * effPadX + clr);
+      const oh = Math.min(packH - oy, pp.h + 2 * effPadY + clr);
+      splitFreeRects(free, ow, oh, { x: ox, y: oy, w: ow, h: oh }, minFreeSide);
+    }
+    sheets.push(cloned);
+    frees.push(free);
+  }
+  return { sheets, frees };
+}
+
+function fillSequentialGroupSheets(
+  rawSheets: Sheet[],
+  futureBuckets: Item[][],
+  SW: number,
+  SH: number,
+  packW: number,
+  packH: number,
+  clr: number,
+  allowRot: boolean,
+  minOffcut: number,
+  minFreeSide: number,
+): { sheets: Sheet[]; frees: FreeRect[][]; remainingByBucket: Item[][]; filledCount: number; filledArea: number } {
+  const hasFuture = futureBuckets.some((b) => b.length > 0);
+  if (!hasFuture || !rawSheets.length) {
+    return { sheets: rawSheets, frees: [], remainingByBucket: futureBuckets, filledCount: 0, filledArea: 0 };
+  }
+
+  const comparators: Array<(a: Item, b: Item) => number> = [
+    (a, b) => b.w * b.h - a.w * a.h || Math.max(b.w, b.h) - Math.max(a.w, a.h),
+    (a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h) || b.w * b.h - a.w * a.h,
+    (a, b) => a.w * a.h - b.w * b.h || Math.min(a.w, a.h) - Math.min(b.w, b.h),
+    (a, b) => Math.min(b.w, b.h) - Math.min(a.w, a.h) || b.w * b.h - a.w * a.h,
+  ];
+
+  const sheetArea = Math.max(1, SW * SH);
+  let best: {
+    sheets: Sheet[];
+    frees: FreeRect[][];
+    remainingByBucket: Item[][];
+    filledCount: number;
+    filledArea: number;
+    primaryFilledArea: number;
+    maxOffcutArea: number;
+  } | null = null;
+
+  for (const cmp of comparators) {
+    const { sheets, frees } = buildGroupPocketState(rawSheets, packW, packH, clr, minFreeSide);
+    const remainingByBucket: Item[][] = [];
+    let filledCount = 0;
+    let filledArea = 0;
+    let primaryFilledArea = 0;
+
+    // Strictly pull from Group gi+1 first, then gi+2, etc.
+    for (let bi = 0; bi < futureBuckets.length; bi++) {
+      const ordered = [...futureBuckets[bi]].sort(cmp);
+      const unplaced: Item[] = [];
+      for (const it of ordered) {
+        const realW = it.part.w;
+        const realH = it.part.h;
+        const trueW = it.baseRotated ? realH : realW;
+        const trueH = it.baseRotated ? realW : realH;
+        const basePad = slideGrooveExtraPad(it.part, clr);
+        const effBasePadX = it.baseRotated ? basePad.padY : basePad.padX;
+        const effBasePadY = it.baseRotated ? basePad.padX : basePad.padY;
+        const pw = it.w + clr;
+        const ph = it.h + clr;
+        const canRot = allowRot && it.canRotate && Math.abs(it.w - it.h) > 0.1;
+        const opts = canRot ? [false, true] : [false];
+
+        let pick: { si: number; fr: FreeRect; w: number; h: number; rot: boolean; score: number } | null = null;
+        for (let si = 0; si < sheets.length; si++) {
+          const free = frees[si];
+          for (let fi = 0; fi < free.length; fi++) {
+            const fr = free[fi];
+            for (const rot of opts) {
+              const w = rot ? ph : pw;
+              const h = rot ? pw : ph;
+              if (w > fr.w + 1e-6 || h > fr.h + 1e-6) continue;
+              const dw = fr.w - w;
+              const dh = fr.h - h;
+              const exact = (dw < 1 ? 1 : 0) + (dh < 1 ? 1 : 0);
+              const tinySliver = (dw > 0.5 && dw < 45 ? 1 : 0) + (dh > 0.5 && dh < 45 ? 1 : 0);
+              // Lightly prefer the trailing sheet of the current group so earlier sheets stay purest,
+              // while still allowing earlier sheets' open pockets to absorb parts and minimize sheet count.
+              const score = exact * 1e6 - tinySliver * 3e5 - Math.min(dw, dh) * 2500 - Math.max(dw, dh) * 40 + si * 250;
+              if (!pick || score > pick.score) {
+                pick = { si, fr, w, h, rot, score };
+              }
+            }
+          }
+        }
+        if (!pick) {
+          unplaced.push(it);
+          continue;
+        }
+        const padX = pick.rot ? effBasePadY : effBasePadX;
+        const padY = pick.rot ? effBasePadX : effBasePadY;
+        const placedW = pick.rot ? trueH : trueW;
+        const placedH = pick.rot ? trueW : trueH;
+        const targetSheet = sheets[pick.si];
+        targetSheet.placed.push({
+          part: it.part,
+          x: pick.fr.x + padX,
+          y: pick.fr.y + padY,
+          w: placedW,
+          h: placedH,
+          rotated: Boolean(it.baseRotated) !== pick.rot,
+        });
+        const realArea = placedW * placedH;
+        targetSheet.usedArea += realArea;
+        targetSheet.util = targetSheet.usedArea / sheetArea;
+        splitFreeRects(frees[pick.si], pick.w, pick.h, pick.fr, minFreeSide);
+        filledCount++;
+        filledArea += realArea;
+        if (bi === 0) primaryFilledArea += realArea;
+      }
+      remainingByBucket.push(unplaced);
+    }
+
+    attachLargestOffcut(sheets, frees, SW, SH, minOffcut);
+    trimOffcutsToUsableSheet(sheets, SW, SH, minOffcut);
+    if (!layoutHasClearance(sheets, SW, SH, clr)) continue;
+    const maxOffcutArea = sheets.reduce((m, s) => s.offcuts.reduce((om, o) => Math.max(om, o.w * o.h), m), 0);
+    const better =
+      !best ||
+      filledArea > best.filledArea + 0.5 ||
+      (Math.abs(filledArea - best.filledArea) <= 0.5 &&
+        (primaryFilledArea > best.primaryFilledArea + 0.5 ||
+          (Math.abs(primaryFilledArea - best.primaryFilledArea) <= 0.5 &&
+            (filledCount > best.filledCount ||
+              (filledCount === best.filledCount && maxOffcutArea > best.maxOffcutArea)))));
+    if (better) {
+      best = { sheets, frees, remainingByBucket, filledCount, filledArea, primaryFilledArea, maxOffcutArea };
+    }
+  }
+
+  if (!best) {
+    return { sheets: rawSheets, frees: [], remainingByBucket: futureBuckets, filledCount: 0, filledArea: 0 };
+  }
+  return {
+    sheets: best.sheets,
+    frees: best.frees,
+    remainingByBucket: best.remainingByBucket,
+    filledCount: best.filledCount,
+    filledArea: best.filledArea,
+  };
+}
+
+/**
+ * Packs a material group strictly group-by-group for محمد القرناوي:
+ *  1. Starts with Group 1 onto the minimum sheets needed for Group 1.
+ *  2. Fills any leftover space on Group 1's sheet(s) from Group 2, then Group 3, etc.
+ *  3. Repeats for Group 2's remaining parts on the next sheet(s), filling from Group 3+, etc.
+ *  4. Preserves zero overlaps, exact bit clearance, and slide-groove overhang padding.
+ */
+function packSequentialByCabinetGroup(
+  activePlist: Part[],
+  key: string,
+  dims: { w: number; h: number },
+  SRun: Settings,
+): NestGroup | null {
+  if (!isQarnawiSequentialGroupNest(SRun)) return null;
+  const buckets = partitionPartsByCabinetGroup(activePlist);
+  if (buckets.length < 2) return null;
+
+  const clr = SRun.partClearance || SRun.bitDiameter * 1.05;
+  const S2 = { ...SRun, sheetW: dims.w, sheetH: dims.h };
+  const { width: SW, height: SH } = usableSheetSize(dims.w, dims.h, S2);
+  const packW = SW + clr;
+  const packH = SH + clr;
+  const allowRot = !S2.grainLock;
+  const sheetArea = Math.max(1, SW * SH);
+
+  let remainingByBucket: Item[][] = buckets.map((b) =>
+    orientItemsForSheet(padItemsForSlideGroove(expand(b.parts, S2), clr), dims, S2),
+  );
+  const allItemSizes = remainingByBucket.flat().map((it) => Math.min(it.w, it.h) + clr);
+  const minItemSide = allItemSizes.length ? Math.min(...allItemSizes) : 30;
+  const minFreeSide = Math.max(4, Math.min(30, minItemSide - 0.1));
+
+  const allSheets: Sheet[] = [];
+  const allUnplaced: UnplacedPart[] = [];
+  let totalWaves = 0;
+  let pulledCount = 0;
+
+  for (let gi = 0; gi < buckets.length; gi++) {
+    const curItems = remainingByBucket[gi];
+    if (!curItems.length) continue;
+    totalWaves++;
+
+    const waveGroup = packGroupSyncCore(curItems, key, dims, S2, []);
+    if (waveGroup.unplacedParts.length > 0) {
+      allUnplaced.push(...waveGroup.unplacedParts);
+    }
+
+    const rawWaveSheets = unapplySheetEdgeOffsets(waveGroup.sheets, S2);
+    const futureSlice = remainingByBucket.slice(gi + 1);
+    let waveSheets = rawWaveSheets;
+
+    if (futureSlice.some((b) => b.length > 0) && rawWaveSheets.length > 0) {
+      const filled = fillSequentialGroupSheets(
+        rawWaveSheets,
+        futureSlice,
+        SW,
+        SH,
+        packW,
+        packH,
+        clr,
+        allowRot,
+        S2.minOffcut,
+        minFreeSide,
+      );
+      waveSheets = filled.sheets;
+      pulledCount += filled.filledCount;
+      for (let fj = 0; fj < filled.remainingByBucket.length; fj++) {
+        remainingByBucket[gi + 1 + fj] = filled.remainingByBucket[fj];
+      }
+    }
+
+    applySheetEdgeOffsets(waveSheets, S2);
+    for (const s of waveSheets) {
+      s.key = key;
+      s.sheetW = dims.w;
+      s.sheetH = dims.h;
+      s.index = allSheets.length;
+      s.usedArea = s.placed.reduce((a, p) => a + p.w * p.h, 0);
+      s.util = s.usedArea / sheetArea;
+      s.strategy = s.strategy?.includes("grp-seq") ? s.strategy : `${s.strategy || "nest"}+grp-seq`;
+      allSheets.push(s);
+    }
+    remainingByBucket[gi] = [];
+  }
+
+  const [mat, thk, mid] = key.split("@");
+  const totalArea = allSheets.reduce((a, s) => a + s.usedArea, 0);
+  const partCount = allSheets.reduce((a, s) => a + s.placed.length, 0);
+  const avgUtil = allSheets.length ? allSheets.reduce((a, s) => a + s.util, 0) / allSheets.length : 0;
+  return {
+    key,
+    material: mat as PartMaterial,
+    matId: mid && mid !== "def" ? mid : null,
+    thickness: parseFloat(thk),
+    sheets: allSheets,
+    partCount,
+    totalArea,
+    avgUtil,
+    unplaced: allUnplaced.length,
+    unplacedParts: allUnplaced,
+    strategy: `grp-seq (${totalWaves}g${pulledCount > 0 ? `, +${pulledCount} filled` : ""})`,
+    clampAxis: S2.nestDirection === "Y" ? "Y" : "X",
+  };
+}
+
 export function nestParts(parts: Part[], S: Settings): NestGroup[] {
   if (parts.length > 0) {
     const cKey = nestCacheKey(parts, S);
@@ -4467,6 +4818,41 @@ export function nestParts(parts: Part[], S: Settings): NestGroup[] {
         strategy: "kick-skipped-no-main",
         clampAxis: direction,
       };
+    } else if (offcutSheets.length === 0 && isQarnawiSequentialGroupNest(S) && hasMultipleCabinetGroups(activePlist)) {
+      if (auto6mmEnabled) {
+        const baseIsAuto6Margin = Math.abs(baseMargin - SMART_BIT_6_GAP) <= 0.15;
+        const margin4 = baseIsAuto6Margin ? SMART_BIT_4_GAP : baseMargin;
+        const prevMargin = Math.max(NEST_OTHER_EDGE_CLEARANCE, margin4);
+        const newMargin = Math.max(SMART_BIT_6_GAP, prevMargin);
+
+        const S4: Settings = { ...S, bitDiameter: 4, partClearance: SMART_BIT_4_GAP, sheetMargin: margin4 };
+        const seq4 = packSequentialByCabinetGroup(activePlist, key, dims, S4);
+        if (seq4 && Math.abs(margin4 - baseMargin) > 1e-6) {
+          shiftGroupCoordinates(seq4, margin4, baseMargin);
+        }
+        const group6ToolValid =
+          Boolean(seq4 && seq4.sheets.length > 0) &&
+          resolveActiveProfileCutTool(S, 6, seq4!.material, seq4!.thickness).valid;
+        let seq6: NestGroup | null = null;
+        if (group6ToolValid && seq4 && seq4.sheets.length > 0) {
+          const S6: Settings = { ...S, bitDiameter: 6, partClearance: SMART_BIT_6_GAP, sheetMargin: newMargin };
+          seq6 = packSequentialByCabinetGroup(activePlist, key, dims, S6);
+          if (seq6) shiftGroupCoordinates(seq6, newMargin, baseMargin);
+        }
+        if (seq6 && seq4 && (seq6.unplaced < seq4.unplaced || (seq6.unplaced === seq4.unplaced && seq6.sheets.length <= seq4.sheets.length))) {
+          stampGroup6mmRespectingExemptBacks(seq6, baseMargin, newMargin, S);
+          g = seq6;
+        } else if (seq4) {
+          for (const s of seq4.sheets) {
+            stampSheetBitMeta(s, baseMargin, 4, SMART_BIT_4_GAP, prevMargin, "kept-4mm", S);
+          }
+          g = seq4;
+        } else {
+          g = packGroupSyncCore(activeRawItems, key, dims, S, offcutSheets);
+        }
+      } else {
+        g = packSequentialByCabinetGroup(activePlist, key, dims, S) ?? packGroupSyncCore(activeRawItems, key, dims, S, offcutSheets);
+      }
     } else if (auto6mmEnabled && offcutSheets.length === 0) {
       const baseIsAuto6Margin = Math.abs(baseMargin - SMART_BIT_6_GAP) <= 0.15;
       const margin4 = baseIsAuto6Margin ? SMART_BIT_4_GAP : baseMargin;
@@ -8688,6 +9074,60 @@ export async function runNesting(
         rawItems: rawItemsForKey,
         offcutSheets: [],
       };
+    } else if (offcutsForKey.length === 0 && isQarnawiSequentialGroupNest(S) && hasMultipleCabinetGroups(activePlist)) {
+      onProgress({ running: true, phase: `Nesting group-by-group (${key}) …`, done, total, groups: [...groups] });
+      await yield0();
+      if (auto6mmEnabled) {
+        const baseIsAuto6Margin = Math.abs(baseMargin - SMART_BIT_6_GAP) <= 0.15;
+        const margin4 = baseIsAuto6Margin ? SMART_BIT_4_GAP : baseMargin;
+        const prevMargin = Math.max(NEST_OTHER_EDGE_CLEARANCE, margin4);
+        const newMargin = Math.max(SMART_BIT_6_GAP, prevMargin);
+
+        const S4: Settings = { ...S, bitDiameter: 4, partClearance: SMART_BIT_4_GAP, sheetMargin: margin4 };
+        const seq4 = packSequentialByCabinetGroup(activePlist, key, dimsForKey, S4);
+        if (seq4 && Math.abs(margin4 - baseMargin) > 1e-6) {
+          shiftGroupCoordinates(seq4, margin4, baseMargin);
+        }
+        const group6ToolValid =
+          Boolean(seq4 && seq4.sheets.length > 0) &&
+          resolveActiveProfileCutTool(S, 6, seq4!.material, seq4!.thickness).valid;
+        let seq6: NestGroup | null = null;
+        if (!shouldStop() && group6ToolValid && seq4 && seq4.sheets.length > 0) {
+          onProgress({ running: true, phase: `Checking 6mm group-by-group (${key}) …`, done, total, groups: [...groups] });
+          await yield0();
+          const S6: Settings = { ...S, bitDiameter: 6, partClearance: SMART_BIT_6_GAP, sheetMargin: newMargin };
+          seq6 = packSequentialByCabinetGroup(activePlist, key, dimsForKey, S6);
+          if (seq6) shiftGroupCoordinates(seq6, newMargin, baseMargin);
+        }
+        if (seq6 && seq4 && (seq6.unplaced < seq4.unplaced || (seq6.unplaced === seq4.unplaced && seq6.sheets.length <= seq4.sheets.length))) {
+          stampGroup6mmRespectingExemptBacks(seq6, baseMargin, newMargin, S);
+          chosenPack = { group: seq6, rawItems: rawItemsForKey, offcutSheets: [] };
+        } else if (seq4) {
+          for (const s of seq4.sheets) {
+            stampSheetBitMeta(s, baseMargin, 4, SMART_BIT_4_GAP, prevMargin, "kept-4mm", S);
+          }
+          chosenPack = { group: seq4, rawItems: rawItemsForKey, offcutSheets: [] };
+        } else {
+          const stdPack = await packSingleGroup(key, activePlist, S, "Optimizing");
+          chosenPack = {
+            group: unpadGroupSlideGrooves(finalizeGroupWithOffcuts(stdPack.group, stdPack.offcutSheets, stdPack.rawItems), S),
+            rawItems: stdPack.rawItems,
+            offcutSheets: stdPack.offcutSheets,
+          };
+        }
+      } else {
+        const seqG = packSequentialByCabinetGroup(activePlist, key, dimsForKey, S);
+        if (seqG) {
+          chosenPack = { group: seqG, rawItems: rawItemsForKey, offcutSheets: [] };
+        } else {
+          const stdPack = await packSingleGroup(key, activePlist, S, "Optimizing");
+          chosenPack = {
+            group: unpadGroupSlideGrooves(finalizeGroupWithOffcuts(stdPack.group, stdPack.offcutSheets, stdPack.rawItems), S),
+            rawItems: stdPack.rawItems,
+            offcutSheets: stdPack.offcutSheets,
+          };
+        }
+      }
     } else if (auto6mmEnabled) {
       const dims = dimsForKey;
       const baseIsAuto6Margin = Math.abs(baseMargin - SMART_BIT_6_GAP) <= 0.15;
@@ -9140,16 +9580,25 @@ export function stampGroupInstanceKeys(group: NestGroup): NestGroup {
   const counts = new Map<string, number>();
   return {
     ...group,
-    sheets: group.sheets.map((sheet) => ({
-      ...sheet,
-      placed: sheet.placed.map((pp) => {
+    sheets: group.sheets.map((sheet) => {
+      const seenGroups = new Set<string>();
+      const placed = sheet.placed.map((pp) => {
+        if (!pp.part.cabId.startsWith("spare:")) {
+          const gName = (pp.part.groupName ?? "").trim();
+          if (gName) seenGroups.add(gName);
+        }
         if (pp.instanceKey) return pp;
         const baseId = pp.part.canonicalId ?? nestingPartKey(pp.part);
         const idx = counts.get(baseId) ?? 0;
         counts.set(baseId, idx + 1);
         return { ...pp, instanceKey: placementInstanceKey(pp.part, group.key, idx) };
-      }),
-    })),
+      });
+      const groupNames =
+        seenGroups.size > 0
+          ? [...seenGroups].sort((a, b) => GROUP_NAME_COLLATOR.compare(a, b))
+          : undefined;
+      return { ...sheet, placed, groupNames };
+    }),
   };
 }
 

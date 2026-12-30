@@ -128,6 +128,21 @@ export function SettingsTab({
   const [standardsOpen, setStandardsOpen] = useState(false);
   const groups = [...new Set(SETTINGS_META.map((m) => m.group))];
   const activeUser = users?.find((user) => user.id === activeUserId);
+  const activeMethod =
+    settings.manufacturingMethods?.find((m) => m.id === settings.activeMethodId) ??
+    settings.manufacturingMethods?.[0] ??
+    null;
+  const activeProfile =
+    settings.machineProfiles?.find((p) => p.id === settings.activeMachineProfileId) ??
+    settings.machineProfiles?.[0] ??
+    null;
+  const carcassDeduct = Math.round((settings.bodyThk ?? 16.5) * 2 * 100) / 100;
+  const constructionBadge =
+    activeMethod?.structure?.topPriority === "overpass" && activeMethod?.structure?.bottomPriority === "overpass"
+      ? `H−${carcassDeduct}`
+      : activeMethod?.structure?.topPriority === "underpass" && activeMethod?.structure?.bottomPriority === "underpass"
+        ? `W−${carcassDeduct}`
+        : `W−${carcassDeduct} / H−${carcassDeduct}`;
   const settingsIssues = validateSettings(settings);
   const blockingIssues = settingsIssues.filter((issue) => issue.level === "error");
   const groupId = (g: string) => `settings-group-${g.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
@@ -382,9 +397,27 @@ export function SettingsTab({
             {activeUser && (
               <span className="text-[11.5px] text-ink-400">
                 · <span className="font-semibold text-ink-100">{activeUser.name}</span>
+                {activeMethod && (
+                  <>
+                    {" · "}
+                    <span className="font-medium text-ink-200">{activeMethod.name}</span>
+                  </>
+                )}
                 {" · "}
                 <span className="font-mono tabular-nums text-[11px]">
-                  Dual W−33 / H−33
+                  {constructionBadge}
+                </span>
+                {activeProfile && (
+                  <>
+                    {" · "}
+                    <span className="font-mono tabular-nums text-[11px] text-ink-300">
+                      {activeProfile.name}
+                    </span>
+                  </>
+                )}
+                {" · "}
+                <span className="font-mono tabular-nums text-[11px] text-teal-700 dark:text-teal-300">
+                  Shelf: {settings.shelfHolesPerSide}×/edge · {settings.shelfHoleCenter}mm · −{settings.shelfFrontSetback}mm · {settings.shelfGapMin}–{settings.shelfGapMax}
                 </span>
                 {" · "}
                 <span className="font-mono tabular-nums text-[11px] text-sky-700 dark:text-sky-300">

@@ -1296,13 +1296,20 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
       customizedKeys.has("shelfHoleCenter") ||
       customizedKeys.has("shelfHolesPerSide") ||
       customizedKeys.has("shelfFrontSetback") ||
-      customizedKeys.has("shelfGapMin");
+      customizedKeys.has("shelfGapMin") ||
+      customizedKeys.has("shelfGapMax") ||
+      customizedKeys.has("shelfGapTarget");
+    const isGenericGap =
+      raw?.shelfGapMin == null ||
+      (raw.shelfGapMin === 300 &&
+        (raw.shelfGapMax == null || raw.shelfGapMax === 350) &&
+        (raw.shelfGapTarget == null || raw.shelfGapTarget === 325));
     const isLegacyQarnawi =
       !hasShelfCustom &&
-      raw?.shelfHoleCenter === 39 &&
-      raw?.shelfHolesPerSide === 3 &&
-      raw?.shelfFrontSetback === 5 &&
-      raw?.shelfGapMin == null;
+      (raw?.shelfHoleCenter === 39 || raw?.shelfHoleCenter === 59 || raw?.shelfHoleCenter == null) &&
+      (raw?.shelfHolesPerSide === 3 || raw?.shelfHolesPerSide == null) &&
+      (raw?.shelfFrontSetback === 5 || raw?.shelfFrontSetback == null) &&
+      isGenericGap;
     if (isLegacyQarnawi || raw?.shelfHoleCenter == null) {
       base.shelfGapMin = QARNAWI_WORKSHOP_SNAPSHOT.shelfGapMin ?? 400;
       base.shelfGapMax = QARNAWI_WORKSHOP_SNAPSHOT.shelfGapMax ?? 450;
@@ -1310,6 +1317,8 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
       base.shelfFrontSetback = QARNAWI_WORKSHOP_SNAPSHOT.shelfFrontSetback ?? 20;
       base.shelfHolesPerSide = QARNAWI_WORKSHOP_SNAPSHOT.shelfHolesPerSide ?? 1;
       base.shelfHoleCenter = QARNAWI_WORKSHOP_SNAPSHOT.shelfHoleCenter ?? 39;
+    } else if (!customizedKeys.has("shelfHoleCenter") && raw?.shelfHoleCenter === 59) {
+      base.shelfHoleCenter = 39;
     }
   }
   if (!raw?.colorEdge || raw.colorEdge === "#f5b33c") base.colorEdge = "#0284c7";

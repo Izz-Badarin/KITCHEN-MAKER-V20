@@ -1590,11 +1590,38 @@ export default function App() {
       setManualSheetPlacementsState(st.manualSheetPlacements);
       setSelectedId(st.cabinets[0]?.id ?? null);
       setSelectedZone(null);
+      setActiveGroupId(null);
+      setCheckedCabinetIds(new Set());
+      setCutListOnlyChecked(false);
+      setNestSummary(null);
+      setNestingJumpTarget(null);
+      setSyncConflicts([]);
+      setViewGroupFilter("all");
+      setWorkshopPackOpen(false);
+      setGlobalAuditOpen(false);
       setStage("design");
       setDesignView(st.cabinets.length > 0 ? "studio" : "project");
       lastFileRef.current = null;
       dirtyRef.current = false;
       setQuotaWarn(null);
+      if (targetUser) {
+        const activeMethod = st.settings.manufacturingMethods?.find((m) => m.id === st.settings.activeMethodId);
+        const activeMachine = st.settings.machineProfiles?.find((p) => p.id === st.settings.activeMachineProfileId);
+        const kitchenX = (st.settings.slideHolePatterns?.kitchen ?? []).join(", ");
+        emitToast(
+          [
+            targetUser.name,
+            activeMethod?.name,
+            activeMachine?.name,
+            `Shelf ${st.settings.shelfHolesPerSide}×/${st.settings.shelfHoleCenter}mm/−${st.settings.shelfFrontSetback}mm (${st.settings.shelfGapMin}–${st.settings.shelfGapMax})`,
+            kitchenX ? `Kitchen X: ${kitchenX}` : "",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          "ok",
+          { durationMs: 4200 },
+        );
+      }
       return true;
     },
     [activeUserId, resetGlobalHistory, saveActiveUserNow],
@@ -2998,6 +3025,7 @@ export default function App() {
         }}
       >
         <EasyModeWorkspace
+          key={activeUserId}
           cabinets={cabinets}
           settings={settings}
           project={project}
@@ -3028,6 +3056,7 @@ export default function App() {
           onToast={(msg, tone) => showToast(msg, tone ?? "ok")}
         />
         <WorkshopPackModal
+          key={`easy-pack-${activeUserId}`}
           open={workshopPackOpen}
           onClose={() => setWorkshopPackOpen(false)}
           cabinets={cabinets}
@@ -3258,6 +3287,7 @@ export default function App() {
       )}
 
       <WorkshopPackModal
+        key={`pro-pack-${activeUserId}`}
         open={workshopPackOpen}
         onClose={() => setWorkshopPackOpen(false)}
         cabinets={cabinets}
@@ -4360,7 +4390,7 @@ export default function App() {
       )}
 
       {/* DOCKED POLYBOARD WORKSPACE: Left Tree | Center Viewport (+ Right Properties) */}
-      <main id="app-tab-panel" className="flex flex-1 min-h-0 flex-col lg:flex-row overflow-y-auto lg:overflow-hidden overscroll-y-contain">
+      <main key={activeUserId} id="app-tab-panel" className="flex flex-1 min-h-0 flex-col lg:flex-row overflow-y-auto lg:overflow-hidden overscroll-y-contain">
         {showExplorer && (
           <ProjectExplorer
             project={project}
@@ -4632,6 +4662,7 @@ export default function App() {
 
           {stage === "design" && designView === "settings" && (
             <SettingsTab
+              key={activeUserId}
               undoRedo={undoRedoControls}
               settings={settings}
               setSettings={setSettingsFromUi}
