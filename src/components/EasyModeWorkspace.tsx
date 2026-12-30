@@ -1,162 +1,68 @@
+/**
+ * Easy Mode — Khazana Windows-app rebuild.
+ *
+ * The old Easy screens are gone: no dock, no HUD, no step panels from the
+ * previous design. One layout, like the Khazana Windows videos:
+ *   top bar (project, EN/عربي, undo/redo, save)
+ *   grouped steps  Room → Units → Quote → Manufacturing
+ *     Units substeps: Layout / Inside / Materials
+ *     Quote substeps: Render / Price
+ *     Manufacturing substeps: Cut / Nesting / CNC
+ *   centre: large 3D always · side panel: properties / library accordions
+ *   (right side in Arabic RTL, mirrored in English LTR)
+ *   bottom: unit strip + dimension chain
+ * Every label goes through easyI18n t(); Arabic is full RTL. All actions
+ * edit the real project cabinets (undoable through App history), depth is
+ * carcass depth, and generated cabinets keep methodId null so the method
+ * follows the active user.
+ */
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowDown,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUp,
-  Camera,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  Copy,
-  Download,
-  Eye,
-  EyeOff,
-  FilePlus2,
-  FileText,
-  FolderOpen,
-  FolderPlus,
-  Home,
-  Image as ImageIcon,
-  Layers,
-  Link2,
-  Maximize2,
-  Moon,
-  MoreHorizontal,
-  Package,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Play,
-  Plus,
-  Printer,
-  Redo2,
-  RotateCcw,
-  RotateCw,
-  Save,
-  ShieldCheck,
-  Sun,
-  Trash2,
-  Undo2,
-  Wrench,
-  X,
+  AlertTriangle, AppWindow, Armchair, ArrowLeftRight, BedDouble, Boxes, Camera, Check,
+  ChevronDown, Columns3, Copy, DoorOpen, Download, Eye, EyeOff, Factory, FileText,
+  FolderOpen, Grid2x2, Home, Layers, LayoutGrid, Lightbulb, Move, Package, Palette,
+  Pencil, Play, Plus, Printer, Receipt, Redo2, RotateCw, Ruler, Save, Scissors, Search,
+  Shirt, Sparkles, Trash2, Tv, Undo2, UtensilsCrossed, Video, Wrench, X,
 } from "lucide-react";
 import type {
-  Cabinet,
-  CabinetGroup,
-  CabinetHandleFinish,
-  CabinetHandleStyle,
-  CountertopEdgeProfile,
-  DoorSpec,
-  DrawerSpec,
-  ProjectInfo,
-  RoomConfig,
-  Settings,
-  ShowroomFloorMaterial,
-  ShowroomLightingMood,
+  Cabinet, CabinetHandleFinish, CabinetHandleStyle, ProjectInfo, RoomConfig, Settings,
+  ShowroomFloorMaterial, ShowroomLightingMood,
 } from "../types";
 import type { CabinetViewer } from "../three/scene";
 import { ThreeCanvas } from "./ThreeCanvas";
-import { CatalogThumb } from "./CatalogThumb";
-import {
-  EASY_CABINET_CHOICES,
-  EASY_FINISH_SWATCHES,
-  HANDLE_FINISH_OPTIONS,
-  HANDLE_STYLE_OPTIONS,
-  READY_MADE_ROOMS,
-  SHOWROOM_FLOOR_OPTIONS,
-  SHOWROOM_LIGHTING_MOODS,
-  buildSimplePartsSummary,
-  estimateEasyProjectPrice,
-  simplePartsSummaryHtml,
-  type ReadyMadeRoomTemplate,
-} from "../lib/easyMode";
-import { findCatalogPreset, swapCabinetWithPreset } from "../lib/catalog";
-import {
-  COUNTERTOP_FINISH_PRESETS,
-  KITCHEN_STUDIO_THEMES,
-  applyCabinetFinishColor,
-  applyStudioThemeToProject,
-} from "../lib/cabinetFinishes";
-import {
-  assignCabinetsToGroupWithNames,
-  filterVisibleCabinets,
-  getCabinetGroups,
-  nextGroupName,
-  stripGroupPrefix,
-} from "../lib/cabinetGroups";
-import { createRectangularRoom, createRoomOpening, findRoomPlacement, getRoomDimensions } from "../lib/roomPlanner";
-import { effectiveDrawerHoleY } from "../lib/model";
-import { clientPresentationPackHtml, openPrintWindow } from "../lib/export";
-import { mkDoor, mkDrawer, uid } from "../lib/defaults";
 import { useI18n } from "../lib/i18n";
-import { toggleUiTheme, useUiTheme } from "../lib/theme";
+import { dir as easyDir, t as et, type EasyKey, type EasyLang } from "../lib/easyI18n";
+import { findCatalogPreset } from "../lib/catalog";
+import { applyCabinetFinishColor } from "../lib/cabinetFinishes";
+import { createRectangularRoom, createRoomOpening, findRoomPlacement, getRoomDimensions } from "../lib/roomPlanner";
+import { openPrintWindow } from "../lib/export";
+import { uid } from "../lib/defaults";
+import { buildSimplePartsSummary, estimateEasyProjectPrice } from "../lib/easyMode";
+import { computeEasyWarnings } from "../lib/easyModeChecks";
 import {
-  EASY_ALUMETAL_PRESETS,
-  computeEasyWarnings,
-  isDressingCabinetChoice,
-  isKitchenCabinetChoice,
-  parseEasyProjectJson,
-  type EasyMaterialTrack,
-  type EasyProjectKind,
-} from "../lib/easyModeChecks";
-import {
-  EasyOverlayControlsCard,
-  EasyStageImageLayers,
-  EasyWarningsStrip,
-  createOverlayFromFile,
-  type EasyImageOverlayState,
-} from "./easy/EasyStageOverlays";
-import { EasyDocsView } from "./easy/EasyDocsView";
-import {
-  EASY_LAYER_META,
-  assignEasyLayers,
-  easyInsideText,
-  easyLayerInputsFromCabinets,
-  easyLayerMeta,
-  type EasyGridSceneState,
-  type EasyLayerSelection,
+  EASY_LAYER_META, assignEasyLayers, easyInsideText, easyLayerInputsFromCabinets,
+  type EasyGridSceneState, type EasyLayerId, type EasyLayerSelection,
 } from "../lib/easyLayers";
-import { buildDrawingRoomLayout } from "../lib/roomAssembly";
+import { applyFrontMaterial, type FrontMaterial } from "../lib/frontMaterials";
+import { applyPlanPositionsToCabinets, itemFootprint, planFromCabinets, snapMm } from "../lib/layerBuilder";
 import {
-  FRONT_MATERIALS,
-  applyFrontMaterial,
-  effectiveFrontMaterial,
-  frontMaterialByCode,
-  type FrontMaterial,
-} from "../lib/frontMaterials";
-import { LayerBuilderWizard } from "./easy/LayerBuilderWizard";
-import { EasyWizardPanel, type EasyWizardOpeningKind } from "./easy/EasyWizardPanel";
-import {
-  DEFAULT_EASY_SCENES,
-  addEasyScene,
-  applyInsidePreset,
-  buildDrawnCabinet,
-  drawUnitWarnings,
-  buildLayoutCabinets,
-  swapCabinetPlacements,
-  easyWizardStartStep,
-  swatchToFrontMaterial,
-  type EasyInsidePresetId,
-  type EasyLayoutPresetId,
-  type EasyMaterialRoleId,
-  type DrawUnitSpec,
-  type EasyMaterialSwatch,
-  type EasyScene,
-  type EasyWizardStepId,
+  DEFAULT_EASY_SCENES, DRAW_UNIT_TYPES, EASY_INSIDE_PRESETS,
+  EASY_MATERIAL_ROLES, EASY_MATERIAL_SWATCHES, EASY_ROOM_TYPES, EASY_UNIT_GROUPS,
+  applyInsidePreset, buildDrawnCabinet, buildLayoutCabinets, clampDrawUnitSpec,
+  defaultDrawUnitSpec, drawUnitWarnings, easyUnitsInGroup, layoutsForRoomType,
+  swapCabinetPlacements, swatchToFrontMaterial,
+  type DrawUnitSpec, type DrawUnitTypeId, type EasyInsidePresetId, type EasyLayoutPresetId,
+  type EasyMaterialRoleId, type EasyMaterialSwatch, type EasyRoomTypeId, type EasyScene,
+  type EasyUnitGroupId,
 } from "../lib/easyWizard";
 import {
-  LAYER_BUILDER_RUN_ID,
-  LAYER_BUILDER_RUN_NAME,
-  applyPlanPositionsToCabinets,
-  buildCabinetsFromPlan,
-  mergeGeneratedCabinets,
-  type LayerGenerateMode,
-  type LayerPlan,
-} from "../lib/layerBuilder";
-
-type DockTab = "build" | "style" | "render" | "share";
-type BuildSection = "rooms" | "cabinet" | "room" | "groups";
-type StageView = "design" | "parts" | "price";
+  ACCESSORY_CATALOG, DEFAULT_ACCESSORY_SELECTIONS, DEFAULT_SHEET_PRICES, DEFAULT_UNIT_PRICES,
+  addPlaylistScene, applyAccessories, boxesFromPlacements, buildPlaylistQuote, cornerUnitSpec,
+  dimensionChain, doorsOpeningSequence, duplicatePlaylistScene, exportDxfPlan, exportObj,
+  formatMoney, normalizeBranding, placementsFromCabinets, planRunFillers, removePlaylistScene,
+  toPlaylistScene, validatePlaylist,
+  type AccessorySelection, type PlaylistScene, type QuoteBranding,
+} from "../lib/easyPlaylist";
 
 export interface EasyModeWorkspaceProps {
   cabinets: Cabinet[];
@@ -184,1200 +90,745 @@ export interface EasyModeWorkspaceProps {
   onToast: (message: string, tone?: "ok" | "warn" | "err") => void;
 }
 
-function downloadDataUrl(url: string, filename: string) {
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-}
+type StepId = "room" | "units" | "quote" | "manufacturing";
+type UnitsSub = "layout" | "inside" | "materials";
+type QuoteSub = "render" | "price";
+type MakeSub = "cut" | "nesting" | "cnc";
+type CameraView = "front" | "top" | "iso" | "bottom";
 
-function downloadHtmlFile(html: string, filename: string) {
-  const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  downloadDataUrl(url, filename);
+const YELLOW = "bg-amber-400 text-slate-950 hover:bg-amber-300 border-amber-500";
+const DARK_BTN = "bg-slate-900 text-white hover:bg-slate-700 border-slate-900";
+const GHOST = "bg-white text-slate-700 hover:bg-slate-100 border-slate-200";
+const CHIP_ON = "bg-slate-900 text-white border-slate-900";
+const CHIP_OFF = "bg-white text-slate-600 hover:bg-slate-100 border-slate-200";
+
+function downloadText(filename: string, text: string, mime = "text/plain;charset=utf-8") {
+  const url = URL.createObjectURL(new Blob([text], { type: mime }));
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
-
-function printHtmlSilently(html: string) {
-  openPrintWindow(html);
-  return true;
+function downloadUrl(url: string, filename: string) {
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
 }
+const cm = (mm: number) => Math.round(mm / 10);
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-function fmtDim(mm: number, unit: "cm" | "mm"): string {
-  if (unit === "mm") return `${Math.round(mm)} mm`;
-  const cm = mm / 10;
-  return `${Number.isInteger(cm) ? cm : cm.toFixed(1)} cm`;
-}
+/* ---------- label maps: lib ids -> easyI18n keys ---------- */
+const ROOM_TYPE_KEY: Record<EasyRoomTypeId, EasyKey> = {
+  kitchen: "roomType.kitchen", wardrobe: "roomType.wardrobe", bedroom: "roomType.bedroom",
+  tv: "roomType.tv", dining: "roomType.dining",
+};
+const ROOM_TYPE_ICON: Record<EasyRoomTypeId, typeof Home> = {
+  kitchen: UtensilsCrossed, wardrobe: Shirt, bedroom: BedDouble, tv: Tv, dining: Armchair,
+};
+const PRESET_KEY: Record<EasyLayoutPresetId, EasyKey> = {
+  "kitchen-u": "preset.kitchenU", "kitchen-l": "preset.kitchenL",
+  "kitchen-straight-island": "preset.kitchenStraightIsland", "wardrobe-wall": "preset.wardrobeWall",
+  "tv-wall": "preset.tvWall", dressing: "preset.dressing",
+};
+const GROUP_KEY: Record<EasyUnitGroupId, EasyKey> = {
+  bottom: "group.bottom", tall: "group.tall", mid: "group.mid",
+  top: "group.top", tv: "group.tv", appliance: "group.appliance",
+};
+const LIBRARY_KEY: Record<string, EasyKey> = {
+  "base-double-door": "unit.base", "base-3-drawers": "unit.drawers",
+  "base-drawer-door": "inside.drawerAndDoor", "base-corner": "unit.corner",
+  "tall-pantry-drawers": "unit.tall", "wardrobe-rail": "unit.wardrobeRail",
+  "wardrobe-inner-drawers": "unit.drawers", "wall-double": "unit.wall",
+  "wall-open": "unit.openShelf", "wall-glass": "material.glass",
+  "wall-top-lift": "group.top", "media-floating-console": "unit.tvLow",
+  "base-sink": "unit.sink", "base-cooktop": "unit.oven",
+  "tall-oven-microwave": "unit.oven", "tall-fridge": "unit.fridge",
+};
+const INSIDE_KEY: Record<EasyInsidePresetId, EasyKey> = {
+  doors: "inside.doors", drawers2: "inside.drawers", drawers3: "inside.drawers",
+  drawers4: "inside.drawers", shelves2: "inside.shelves", shelves3: "inside.shelves",
+  shelves4: "inside.shelves", "drawer-door": "inside.drawerAndDoor", open: "inside.open",
+  sink: "inside.sink", oven: "inside.oven", fridge: "inside.fridge", "tv-niche": "inside.tvNiche",
+};
+const ROLE_KEY: Record<EasyMaterialRoleId, EasyKey> = {
+  carcass: "material.carcass", fronts: "material.fronts", worktop: "material.worktop",
+  accent: "material.accent", back: "material.back",
+};
+const SWATCH_KEY: Record<string, EasyKey> = {
+  oak: "material.oak", fenix: "material.fenix", glass: "material.glass", stone: "material.stone",
+  tile: "material.tile", sage: "material.sage", navy: "material.navy",
+  graphite: "material.graphite", cashmere: "material.cashmere", walnut: "material.walnut",
+};
+const ACC_KEY: Record<string, EasyKey> = {
+  "handle-bar-steel": "acc.handleBarSteel", "handle-bar-black": "acc.handleBarBlack",
+  "handle-knob-brass": "acc.handleKnobBrass", "handle-rail-champagne": "acc.handleRailChampagne",
+  "handle-none-push": "acc.handleNonePush", "leg-adjustable": "acc.legAdjustable",
+  "leg-plinth": "acc.legPlinth", "hinge-soft-close": "acc.hingeSoftClose",
+  "hinge-wide-angle": "acc.hingeWideAngle", "basket-pull-out-450": "acc.basketPullOut",
+  "led-strip": "acc.ledStrip", "led-spot": "acc.ledSpot", "tray-cutlery": "acc.trayCutlery",
+};
+const DRAW_TYPE_KEY: Record<DrawUnitTypeId, EasyKey> = {
+  base: "unit.base", wall: "unit.wall", tall: "unit.tall",
+  wardrobe: "roomType.wardrobe", "tv-low": "unit.tvLow", "open-shelf": "unit.openShelf",
+};
+const LAYER_KEY: Record<EasyLayerId, EasyKey> = {
+  1: "view.layerBottom", 2: "view.layerExtension", 3: "view.layerMid", 4: "view.layerTop",
+};
+const FLOOR_OPTIONS: Array<{ id: ShowroomFloorMaterial; key: EasyKey; swatch: string }> = [
+  { id: "oak", key: "room.floorOak", swatch: "#c6a37b" },
+  { id: "limestone", key: "room.floorLimestone", swatch: "#dcd5c8" },
+  { id: "concrete", key: "room.floorConcrete", swatch: "#b5b8bd" },
+  { id: "slate", key: "room.floorSlate", swatch: "#4b5058" },
+];
+const LIGHT_OPTIONS: Array<{ id: ShowroomLightingMood; key: EasyKey }> = [
+  { id: "daylight", key: "room.lightDaylight" }, { id: "warm", key: "room.lightWarm" },
+  { id: "gallery", key: "room.lightGallery" }, { id: "dramatic", key: "room.lightEvening" },
+];
+const HANDLE_STYLES: Array<{ id: CabinetHandleStyle; key: EasyKey }> = [
+  { id: "bar", key: "hardware.barHandle" }, { id: "knob", key: "hardware.knob" },
+  { id: "rail", key: "hardware.integratedHandle" }, { id: "none", key: "app.none" },
+];
+const HANDLE_FINISHES: Array<{ id: CabinetHandleFinish; swatch: string }> = [
+  { id: "black", swatch: "#1f2328" }, { id: "steel", swatch: "#cfd3da" },
+  { id: "brass", swatch: "#c8a359" }, { id: "champagne", swatch: "#d4c3a3" },
+];
 
-function resolveDrawerIsLast(drawers: DrawerSpec[], index: number): boolean {
-  const d = drawers[index];
-  return d.isLastDrawer !== undefined ? d.isLastDrawer === true : index === drawers.length - 1;
-}
-
-function toggleDrawerLastFlag(drawers: DrawerSpec[], id: string): DrawerSpec[] {
-  return drawers.map((dr, idx) => {
-    if (dr.id !== id) return dr;
-    const cur = dr.isLastDrawer !== undefined ? dr.isLastDrawer === true : idx === drawers.length - 1;
-    return { ...dr, isLastDrawer: !cur, yOffset: undefined };
-  });
-}
-
-function defaultDoorSpec(count: 1 | 2): DoorSpec {
-  return mkDoor(count === 2 ? "double" : "single");
-}
-
-export function EasyModeWorkspace({
-  cabinets,
-  settings,
-  project,
-  room,
-  selectedId,
-  onSelectCabinet,
-  onSetCabinets,
-  onSetProject,
-  onSetSettings,
-  onSwitchToPro,
-  onSaveProject,
-  onOpenProjectFile,
-  onOpenAudit,
-  onOpenPack,
-  auditAlertLevel = "ok",
-  onShareLink,
-  onUndo,
-  onRedo,
-  canUndo,
-  canRedo,
-  undoLabel,
-  redoLabel,
-  onToast,
-}: EasyModeWorkspaceProps) {
-  const { lang, toggleLang, isRtl } = useI18n();
-  const isAr = lang === "ar";
-  const uiTheme = useUiTheme();
-  // Easy wizard is the default Easy Mode face: 1 ROOM → 7 PRICE/EXPORT.
-  // The classic dock stays one tap away ("More tools / Classic").
-  const [wizardOn, setWizardOn] = useState(true);
-  const [wizardStep, setWizardStep] = useState<EasyWizardStepId>(() => easyWizardStartStep(cabinets.length));
-  const [swapSourceId, setSwapSourceId] = useState<string | null>(null);
-  const [scenes, setScenes] = useState<EasyScene[]>(DEFAULT_EASY_SCENES);
-  const [activeSceneId, setActiveSceneId] = useState<string | null>("scene-1");
-  const [cameraView, setCameraView] = useState<"front" | "top" | "iso" | "bottom">("iso");
-  const [videoOrbit, setVideoOrbit] = useState(false);
-  const [dockTab, setDockTab] = useState<DockTab>("build");
-  const [buildSection, setBuildSection] = useState<BuildSection>(() => (cabinets.length > 0 ? "cabinet" : "rooms"));
-  const [stageView, setStageView] = useState<StageView>("design");
-  const [projectKind, setProjectKind] = useState<EasyProjectKind>(() =>
-    /wardrobe|closet|dressing/i.test(project.name || "") ? "dressing" : "kitchen",
+/* ---------- small building blocks ---------- */
+function Accordion({ title, icon: Icon, open, onToggle, children }: {
+  title: string; icon: typeof Home; open: boolean; onToggle: () => void; children: React.ReactNode;
+}) {
+  return (
+    <section className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <button type="button" onClick={onToggle}
+        className="flex w-full items-center gap-2 px-3 py-2.5 text-start text-[13px] font-bold text-slate-800 hover:bg-slate-50">
+        <Icon className="h-4 w-4 shrink-0 text-amber-600" />
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        <ChevronDown className={`h-4 w-4 shrink-0 text-slate-400 transition ${open ? "rotate-180" : ""}`} />
+      </button>
+      {open && <div className="border-t border-slate-100 px-3 py-3">{children}</div>}
+    </section>
   );
-  const [materialTrack, setMaterialTrack] = useState<EasyMaterialTrack>("wood");
-  const [drawerOpen, setDrawerOpen] = useState(true);
-  const [dockWidth, setDockWidth] = useState(364);
-  const [overlaysOpen, setOverlaysOpen] = useState(false);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const moreMenuRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (!moreMenuRef.current?.contains(e.target as Node)) setMoreMenuOpen(false);
-    };
-    const onEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMoreMenuOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onEsc);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onEsc);
-    };
-  }, [moreMenuOpen]);
-  const [refPhoto, setRefPhoto] = useState<EasyImageOverlayState | null>(null);
-  const [spacePlan, setSpacePlan] = useState<EasyImageOverlayState | null>(null);
-  const openFileRef = useRef<HTMLInputElement>(null);
-  const [unit, setUnit] = useState<"cm" | "mm">("mm");
-  const [nudgeCm, setNudgeCm] = useState<1 | 5 | 10>(5);
+}
+
+/** Type a size in cm, Enter (or blur) applies it — Khazana wall typing. */
+function CmInput({ label, mm, onApply, minMm = 100, maxMm = 12000 }: {
+  label: string; mm: number; onApply: (mm: number) => void; minMm?: number; maxMm?: number;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    const v = Number(draft.replace(",", "."));
+    setDraft(null);
+    if (Number.isFinite(v) && v > 0) onApply(Math.round(Math.max(minMm, Math.min(maxMm, v * 10))));
+  };
+  return (
+    <label className="block">
+      <span className="mb-1 block text-[11px] font-semibold text-slate-500">{label}</span>
+      <span className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 focus-within:border-amber-500 focus-within:bg-white">
+        <input dir="ltr" inputMode="decimal" value={draft ?? String(cm(mm))}
+          onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+          onKeyDown={(e) => { if (e.key === "Enter") { commit(); (e.target as HTMLInputElement).blur(); } }}
+          className="w-full min-w-0 bg-transparent py-1.5 text-center text-sm font-bold text-slate-900 outline-none" />
+        <span className="text-[11px] font-semibold text-slate-400">cm</span>
+      </span>
+    </label>
+  );
+}
+
+function NumInput({ label, value, onApply, suffix }: {
+  label: string; value: number; onApply: (v: number) => void; suffix?: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const commit = () => {
+    if (draft === null) return;
+    const v = Number(draft.replace(",", "."));
+    setDraft(null);
+    if (Number.isFinite(v)) onApply(v);
+  };
+  return (
+    <label className="block">
+      <span className="mb-1 block text-[11px] font-semibold text-slate-500">{label}</span>
+      <span className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 focus-within:border-amber-500 focus-within:bg-white">
+        <input dir="ltr" inputMode="decimal" value={draft ?? String(value)}
+          onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+          onKeyDown={(e) => { if (e.key === "Enter") { commit(); (e.target as HTMLInputElement).blur(); } }}
+          className="w-full min-w-0 bg-transparent py-1.5 text-center text-sm font-bold text-slate-900 outline-none" />
+        {suffix && <span className="text-[11px] font-semibold text-slate-400">{suffix}</span>}
+      </span>
+    </label>
+  );
+}
+
+function Chip({ on, onClick, children, title }: {
+  on?: boolean; onClick: () => void; children: React.ReactNode; title?: string;
+}) {
+  return (
+    <button type="button" title={title} onClick={onClick}
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11.5px] font-semibold transition ${on ? CHIP_ON : CHIP_OFF}`}>
+      {children}
+    </button>
+  );
+}
+
+function UnitThumb({ group, color }: { group: EasyUnitGroupId; color: string }) {
+  const tall = group === "tall" || group === "appliance";
+  const wide = group === "tv";
+  const w = wide ? 64 : 40;
+  const h = tall ? 58 : wide ? 26 : 42;
+  const x = (72 - w) / 2;
+  const y = 64 - h;
+  return (
+    <svg viewBox="0 0 72 68" className="h-14 w-full" aria-hidden>
+      <rect x={x} y={y} width={w} height={h} rx={2} fill={color} stroke="#94a3b8" strokeWidth={1.2} />
+      <line x1={36} y1={y + 2} x2={36} y2={y + h - 2} stroke="#ffffff" strokeWidth={1.4} opacity={0.75} />
+      {group === "bottom" && <line x1={x + 2} y1={y + h * 0.34} x2={x + w - 2} y2={y + h * 0.34} stroke="#ffffff" strokeWidth={1.4} opacity={0.75} />}
+      {group === "tv" && <rect x={22} y={8} width={28} height={18} rx={2} fill="#111827" />}
+      <circle cx={32} cy={y + h / 2} r={1.8} fill="#334155" />
+      <circle cx={40} cy={y + h / 2} r={1.8} fill="#334155" />
+    </svg>
+  );
+}
+
+/** 2D top-view mini plan with drag (layerBuilder plan positions). */
+function MiniPlan({ cabinets, roomW, roomD, selectedId, layerFilter, lang, onSelect, onMove }: {
+  cabinets: Cabinet[]; roomW: number; roomD: number; selectedId: string | null;
+  layerFilter: EasyLayerSelection; lang: EasyLang;
+  onSelect: (id: string) => void; onMove: (id: string, xMm: number, zMm: number) => void;
+}) {
+  const plan = useMemo(() => planFromCabinets(cabinets, roomW, roomD), [cabinets, roomW, roomD]);
+  const [drag, setDrag] = useState<{ id: string; xMm: number; zMm: number } | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const items = plan.items.filter((i) => layerFilter === 0 || i.layer === layerFilter || (i.span && layerFilter === 1));
+  const toMm = (e: React.PointerEvent) => {
+    const rect = svgRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, z: 0 };
+    return { x: ((e.clientX - rect.left) / rect.width) * roomW, z: ((e.clientY - rect.top) / rect.height) * roomD };
+  };
+  return (
+    <div>
+      <svg ref={svgRef} viewBox={`0 0 ${roomW} ${roomD}`}
+        className="w-full touch-none rounded-lg border border-slate-300 bg-[#f6f1e7]"
+        style={{ aspectRatio: `${roomW} / ${roomD}` }}>
+        {items.map((item) => {
+          const fp = itemFootprint(item);
+          const pos = drag && drag.id === item.id ? drag : { xMm: item.xMm, zMm: item.zMm };
+          const meta = EASY_LAYER_META[item.layer - 1];
+          const sel = item.id === selectedId;
+          return (
+            <g key={item.id}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                onSelect(item.id);
+                const p = toMm(e);
+                const dx = p.x - item.xMm;
+                const dz = p.z - item.zMm;
+                const move = (ev: PointerEvent) => {
+                  const rect = svgRef.current?.getBoundingClientRect();
+                  if (!rect) return;
+                  const mx = ((ev.clientX - rect.left) / rect.width) * roomW;
+                  const mz = ((ev.clientY - rect.top) / rect.height) * roomD;
+                  setDrag({
+                    id: item.id,
+                    xMm: Math.max(0, Math.min(roomW - fp.wMm, snapMm(mx - dx, true, 50))),
+                    zMm: Math.max(0, Math.min(roomD - fp.dMm, snapMm(mz - dz, true, 50))),
+                  });
+                };
+                const up = () => {
+                  window.removeEventListener("pointermove", move);
+                  window.removeEventListener("pointerup", up);
+                  setDrag((d) => {
+                    if (d && d.id === item.id && (d.xMm !== item.xMm || d.zMm !== item.zMm)) onMove(item.id, d.xMm, d.zMm);
+                    return null;
+                  });
+                };
+                window.addEventListener("pointermove", move);
+                window.addEventListener("pointerup", up);
+              }}
+              className="cursor-grab active:cursor-grabbing">
+              <rect x={pos.xMm} y={pos.zMm} width={fp.wMm} height={fp.dMm} rx={30}
+                fill={sel ? "#f59e0b" : meta.color} fillOpacity={sel ? 0.95 : 0.55}
+                stroke={sel ? "#92400e" : "#475569"} strokeWidth={sel ? 26 : 12} />
+              <text x={pos.xMm + fp.wMm / 2} y={pos.zMm + fp.dMm / 2} textAnchor="middle"
+                dominantBaseline="middle" fontSize={Math.max(110, Math.min(190, fp.wMm / 4))}
+                fontWeight={700} fill="#1e293b">{cm(item.widthMm)}</text>
+            </g>
+          );
+        })}
+      </svg>
+      <p className="mt-1.5 flex items-center gap-1 text-[11px] text-slate-500">
+        <Move className="h-3.5 w-3.5" /> {et(lang, "view.dragPlan")} · {cm(roomW)}×{cm(roomD)} cm
+      </p>
+    </div>
+  );
+}
+
+export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
+  const {
+    cabinets, settings, project, room, selectedId, onSelectCabinet, onSetCabinets,
+    onSetProject, onSetSettings, onSwitchToPro, onSaveProject, onOpenProjectFile,
+    onOpenAudit, onOpenPack, auditAlertLevel = "ok", onShareLink,
+    onUndo, onRedo, canUndo, canRedo, onToast,
+  } = props;
+  const { lang, setLang } = useI18n();
+  const L: EasyLang = lang === "ar" ? "ar" : "en";
+  const T = (key: EasyKey, vars?: Record<string, string | number>) => et(L, key, vars);
+  const viewerRef = useRef<CabinetViewer | null>(null);
+
+  const [step, setStep] = useState<StepId>(cabinets.length > 0 ? "units" : "room");
+  const [unitsSub, setUnitsSub] = useState<UnitsSub>("layout");
+  const [quoteSub, setQuoteSub] = useState<QuoteSub>("render");
+  const [makeSub, setMakeSub] = useState<MakeSub>("cut");
+  const [roomType, setRoomType] = useState<EasyRoomTypeId>("kitchen");
+  const [openAcc, setOpenAcc] = useState<Record<string, boolean>>({
+    roomType: true, walls: true, openings: true, plan: true,
+    layouts: true, library: true, selected: true, inside: true, view: true,
+    materials: true, accessories: false, corner: false,
+    scenes: true, render: true, branding: true, pricing: true, quoteTable: true,
+    cut: true, nesting: true, cnc: true, validation: true,
+  });
+  const acc = (id: string) => openAcc[id] !== false;
+  const toggleAcc = (id: string) => setOpenAcc((s) => ({ ...s, [id]: s[id] === false }));
+
+  const [swapSourceId, setSwapSourceId] = useState<string | null>(null);
+  const [hint, setHint] = useState<string | null>(null);
+  const [libraryGroup, setLibraryGroup] = useState<EasyUnitGroupId>("bottom");
+  const [librarySearch, setLibrarySearch] = useState("");
+  const [drawOpen, setDrawOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [frontsHidden, setFrontsHidden] = useState(false);
   const [doorsOpen, setDoorsOpen] = useState(false);
   const [drawersOpen, setDrawersOpen] = useState(false);
-  const [showDims, setShowDims] = useState(false);
-  const [explodeAmount, setExplodeAmount] = useState(0);
-  // 3D GRID LAYERS: 1 Bottom / 2 Extension (tall or NOTHING) / 3 Mid / 4 Top.
-  const [gridOn, setGridOn] = useState(false);
-  const [gridLayer, setGridLayer] = useState<EasyLayerSelection>(0);
-  const [gridSeparate, setGridSeparate] = useState(0);
-  const [gridIsolateMode, setGridIsolateMode] = useState<"hide" | "ghost">("hide");
-  const [materialScope, setMaterialScope] = useState<"selected" | "layer" | "all">("layer");
-  const [customMaterialColor, setCustomMaterialColor] = useState("#7a8b99");
+  const [explode, setExplode] = useState(0);
+  const [cameraView, setCameraView] = useState<CameraView>("iso");
+  const [layerFilter, setLayerFilter] = useState<EasyLayerSelection>(0);
+  const [layerSeparate, setLayerSeparate] = useState(0);
+  const [materialRole, setMaterialRole] = useState<EasyMaterialRoleId>("fronts");
+  const [materialScope, setMaterialScope] = useState<"selected" | "layer" | "all">("all");
+  const [cornerAngle, setCornerAngle] = useState(90);
+  const [cornerLegA, setCornerLegA] = useState(900);
+  const [cornerLegB, setCornerLegB] = useState(900);
+  const [cornerColumn, setCornerColumn] = useState(false);
+  const [cornerColW, setCornerColW] = useState(300);
+  const [cornerColD, setCornerColD] = useState(300);
+
+  const [scenes, setScenes] = useState<PlaylistScene[]>(() => DEFAULT_EASY_SCENES.map((s) => toPlaylistScene(s)));
+  const [activeSceneId, setActiveSceneId] = useState<string | null>("scene-1");
   const [renderBusy, setRenderBusy] = useState(false);
-  const [renderProgress, setRenderProgress] = useState(0);
-  const [renderLabel, setRenderLabel] = useState("");
   const [renderUrl, setRenderUrl] = useState<string | null>(null);
-  const [renderView, setRenderView] = useState<"current" | "iso">("iso");
-  const [renderClosed, setRenderClosed] = useState(true);
-  const [gridXray, setGridXray] = useState(false);
-  const [frontsHidden, setFrontsHidden] = useState(false);
-  const [builderOn, setBuilderOn] = useState(false);
-  const [explodeLabels, setExplodeLabels] = useState(false);
-  const [presenting360, setPresenting360] = useState(false);
-  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
-  const [shareCopied, setShareCopied] = useState(false);
-  const [proposalHtml, setProposalHtml] = useState<string | null>(null);
-  const [newGroupName, setNewGroupName] = useState("");
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-  const [finishScope, setFinishScope] = useState<"selected" | "all">("all");
-  const viewerRef = useRef<CabinetViewer | null>(null);
-  const refUrlRef = useRef<string | null>(null);
-  const spaceUrlRef = useRef<string | null>(null);
-  refUrlRef.current = refPhoto?.url ?? null;
-  spaceUrlRef.current = spacePlan?.url ?? null;
+  const [videoBusy, setVideoBusy] = useState(false);
+  const [videoUrl, setVideoUrl] = useState<string | null>(null);
+  const [videoMime, setVideoMime] = useState("");
+  const [videoOrbit, setVideoOrbit] = useState(false);
+  const [branding, setBranding] = useState<QuoteBranding>(() => {
+    try {
+      const raw = localStorage.getItem("cnc-easy-branding");
+      return normalizeBranding(raw ? (JSON.parse(raw) as Partial<QuoteBranding>) : null);
+    } catch { return normalizeBranding(null); }
+  });
+  const [accessorySel, setAccessorySel] = useState<AccessorySelection[]>(DEFAULT_ACCESSORY_SELECTIONS);
+  const [unitPrices, setUnitPrices] = useState<Record<string, number>>({ ...DEFAULT_UNIT_PRICES });
+  const [sheetPrices, setSheetPrices] = useState<Record<string, number>>({ ...DEFAULT_SHEET_PRICES });
+  const [discountPct, setDiscountPct] = useState(0);
+  const [vatPct, setVatPct] = useState(0);
+  const [currency, setCurrency] = useState(project.bomCurrency || "ILS");
 
-  useEffect(() => {
-    return () => {
-      if (refUrlRef.current) URL.revokeObjectURL(refUrlRef.current);
-      if (spaceUrlRef.current) URL.revokeObjectURL(spaceUrlRef.current);
-    };
-  }, []);
-
-  const lightingMood: ShowroomLightingMood = room.showroomLighting ?? "daylight";
-  const floorMaterial: ShowroomFloorMaterial = room.showroomFloor ?? "oak";
-  const showGrid: boolean = room.showroomGrid ?? false;
-  const isDramatic = lightingMood === "dramatic" || uiTheme === "dark";
-
-  const groups = useMemo(() => getCabinetGroups(project), [project]);
-  const visibleCabinets = useMemo(() => filterVisibleCabinets(cabinets, groups), [cabinets, groups]);
   const roomDims = useMemo(() => getRoomDimensions(room), [room]);
-
-  const selectedCab = useMemo(
-    () => cabinets.find((c) => c.id === selectedId) ?? visibleCabinets[0] ?? cabinets[0] ?? null,
-    [cabinets, visibleCabinets, selectedId],
+  const selected = useMemo(
+    () => cabinets.find((c) => c.id === selectedId) ?? cabinets[0] ?? null,
+    [cabinets, selectedId],
   );
+  const placements = useMemo(() => placementsFromCabinets(cabinets), [cabinets]);
+  const price = useMemo(() => estimateEasyProjectPrice(cabinets, settings, project), [cabinets, settings, project]);
+  const simpleRows = useMemo(
+    () => (step === "manufacturing" ? buildSimplePartsSummary(cabinets, settings, project) : []),
+    [step, cabinets, settings, project],
+  );
+  const layerResult = useMemo(() => assignEasyLayers(easyLayerInputsFromCabinets(cabinets)), [cabinets]);
+  const easyGridState = useMemo<EasyGridSceneState | null>(() => {
+    if (layerFilter === 0 && layerSeparate === 0) return null;
+    return {
+      activeLayer: layerFilter,
+      separationMm: Math.round(layerSeparate * 750),
+      isolateMode: "hide",
+      layerByCabId: Object.fromEntries(layerResult.assignments.map((a) => [a.id, a.layer])),
+      planes: layerResult.layerInfo.map((info) => ({
+        layer: info.layer, label: `${T(LAYER_KEY[info.layer])} · ${info.rangeLabel}`,
+        color: info.color, yMm: info.planeMm,
+      })),
+      emptyCells: [],
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layerFilter, layerSeparate, layerResult, L]);
+  const chain = useMemo(
+    () => dimensionChain(placements.filter((p) => (p.elevationMm ?? 0) <= 150 && (p.rotDeg ?? 0) === 0), { runLengthMm: roomDims.width }),
+    [placements, roomDims.width],
+  );
+  const accessoryLines = useMemo(() => applyAccessories(placements, accessorySel), [placements, accessorySel]);
+  const quote = useMemo(() => buildPlaylistQuote({
+    units: placements, unitPricesByType: unitPrices,
+    sheets: [{ materialId: "plywood", label: T("material.plywood"), sheetCount: price.sheetEstimate }],
+    sheetPricesByMaterial: sheetPrices, accessories: accessoryLines,
+    branding, currency, discountPct, vatPct,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [placements, unitPrices, price.sheetEstimate, sheetPrices, accessoryLines, branding, currency, discountPct, vatPct, L]);
+  const playlistWarnings = useMemo(
+    () => validatePlaylist({ placements, cornerAngleDeg: cornerAngle }),
+    [placements, cornerAngle],
+  );
+  const easyWarnings = useMemo(() => computeEasyWarnings(cabinets, room), [cabinets, room]);
+  const blockedCabs = useMemo(
+    () => cabinets.filter((c) => (c.drawingRef?.criticalWarnings?.length ?? 0) > 0 && !c.drawingRef?.criticalOverride),
+    [cabinets],
+  );
+  const cornerSpec = useMemo(() => cornerUnitSpec({
+    angleDeg: cornerAngle, legAMm: cornerLegA, legBMm: cornerLegB,
+    column: cornerColumn ? { widthMm: cornerColW, depthMm: cornerColD } : null,
+  }), [cornerAngle, cornerLegA, cornerLegB, cornerColumn, cornerColW, cornerColD]);
 
   useEffect(() => {
-    if (!selectedId && cabinets.length > 0) {
-      onSelectCabinet(cabinets[0].id);
-    }
-  }, [selectedId, cabinets, onSelectCabinet]);
-
+    const raf = window.requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+    const timer = window.setTimeout(() => viewerRef.current?.setView("iso"), 160);
+    return () => { window.cancelAnimationFrame(raf); window.clearTimeout(timer); };
+  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (swapSourceId) setSwapSourceId(null);
-        else if (presenting360) setPresenting360(false);
-        else if (proposalHtml) setProposalHtml(null);
-        else if (overlaysOpen) setOverlaysOpen(false);
-        return;
-      }
-      if (e.defaultPrevented) return;
-      if (document.querySelector('[data-undo-scope="local"]')) return;
-      const target = e.target as HTMLElement | null;
-      const inField = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
-      if (inField || !(e.ctrlKey || e.metaKey)) return;
-      const lower = e.key.toLowerCase();
-      if (lower === "z" && !e.shiftKey) {
-        if (canUndo) {
-          e.preventDefault();
-          onUndo();
-        }
-      } else if ((lower === "z" && e.shiftKey) || lower === "y") {
-        if (canRedo) {
-          e.preventDefault();
-          onRedo();
-        }
-      }
+      if (e.key === "Escape") { setSwapSourceId(null); setHint(null); setDrawOpen(false); setEditOpen(false); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [overlaysOpen, presenting360, proposalHtml, canUndo, canRedo, onUndo, onRedo, swapSourceId]);
-
-  // Ensure ThreeCanvas sizes and frames immediately whenever switching into Easy Mode.
-  useEffect(() => {
-    const raf = window.requestAnimationFrame(() => {
-      window.dispatchEvent(new Event("resize"));
-    });
-    const timer = window.setTimeout(() => {
-      window.dispatchEvent(new Event("resize"));
-      viewerRef.current?.setView("iso");
-    }, 140);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.clearTimeout(timer);
-    };
   }, []);
+  useEffect(() => {
+    try { localStorage.setItem("cnc-easy-branding", JSON.stringify(branding)); } catch { /* offline */ }
+  }, [branding]);
 
-  const price = useMemo(() => estimateEasyProjectPrice(cabinets, settings, project), [cabinets, settings, project]);
-  const simpleRows = useMemo(() => buildSimplePartsSummary(cabinets, settings, project), [cabinets, settings, project]);
-  const totalUnits = useMemo(() => cabinets.reduce((sum, c) => sum + (c.qty || 1), 0), [cabinets]);
-  const easyWarnings = useMemo(() => computeEasyWarnings(visibleCabinets, room), [visibleCabinets, room]);
-
-  const filteredRooms = useMemo(() => {
-    if (projectKind === "dressing") {
-      const list = READY_MADE_ROOMS.filter((r) => r.id === "walk-in-wardrobe" || r.id === "single-cabinet");
-      return list.length ? list : READY_MADE_ROOMS;
-    }
-    const list = READY_MADE_ROOMS.filter((r) => r.id !== "walk-in-wardrobe");
-    return list.length ? list : READY_MADE_ROOMS;
-  }, [projectKind]);
-
-  const filteredCabChoices = useMemo(
-    () => EASY_CABINET_CHOICES.filter((c) => (projectKind === "dressing" ? isDressingCabinetChoice(c.presetId) : isKitchenCabinetChoice(c.presetId))),
-    [projectKind],
-  );
-
-  // --- 3D GRID LAYERS -----------------------------------------------------
-  // When the project came from a drawing, grid mode shows the full room
-  // (same placements as Assembly Studio Room: A2 back, A1 right, B1 left,
-  // island front). Otherwise it layers the cabinets as placed in Easy Mode.
-  const drawingRoom = useMemo(
-    () =>
-      gridOn || builderOn
-        ? buildDrawingRoomLayout(project.cabinetRuns ?? [], visibleCabinets, settings)
-        : null,
-    [gridOn, builderOn, project.cabinetRuns, visibleCabinets, settings],
-  );
-  const stageCabinets = gridOn && drawingRoom ? drawingRoom.cabinets : visibleCabinets;
-  const stageRoom = gridOn && drawingRoom ? drawingRoom.room : room;
-  const layerResult = useMemo(
-    () => (gridOn ? assignEasyLayers(easyLayerInputsFromCabinets(stageCabinets)) : null),
-    [gridOn, stageCabinets],
-  );
-  const easyGridState = useMemo<EasyGridSceneState | null>(() => {
-    if (!gridOn || !layerResult) return null;
-    const cabById = new Map(stageCabinets.map((c) => [c.id, c]));
-    return {
-      activeLayer: gridLayer,
-      separationMm: Math.round(gridSeparate * 750),
-      isolateMode: gridIsolateMode,
-      layerByCabId: Object.fromEntries(layerResult.assignments.map((a) => [a.id, a.layer])),
-      planes: layerResult.layerInfo.map((info) => ({
-        layer: info.layer,
-        label: `${info.label} · ${info.rangeLabel}`,
-        color: info.color,
-        yMm: info.planeMm,
-      })),
-      emptyCells: layerResult.emptyExtensionCells.flatMap((cell) => {
-        const cab = cabById.get(cell.baseCabinetId);
-        if (!cab) return [];
-        const rot = cab.plan?.rotDeg ?? 0;
-        const side = rot === 90 || rot === 270;
-        return [
-          {
-            id: cell.id,
-            label: cell.label,
-            xMm: cab.plan?.x ?? cab.layout?.x ?? cell.xMm,
-            yMm: cell.yBottomMm,
-            zMm: cab.plan?.z ?? 0,
-            widthMm: side ? cab.depth : cell.widthMm,
-            heightMm: cell.yTopMm - cell.yBottomMm,
-            depthMm: side ? cell.widthMm : cab.depth,
-          },
-        ];
-      }),
-    };
-  }, [gridOn, layerResult, stageCabinets, gridLayer, gridSeparate, gridIsolateMode]);
-  const selectedStageId = useMemo(() => {
-    if (!selectedCab) return null;
-    return (
-      stageCabinets.find((c) => c.id === selectedCab.id || c.id.startsWith(`${selectedCab.id}#`))?.id ??
-      selectedCab.id
-    );
-  }, [stageCabinets, selectedCab]);
-  const selectedAssignment = useMemo(
-    () => layerResult?.assignments.find((a) => a.id === selectedStageId) ?? null,
-    [layerResult, selectedStageId],
-  );
-  const toggleGrid = () => {
-    setGridOn((on) => {
-      if (!on) {
-        setStageView("design");
-        window.setTimeout(() => viewerRef.current?.setView("iso"), 220);
-      }
-      return !on;
-    });
+  const showHint = (msg: string) => {
+    setHint(msg);
+    window.setTimeout(() => setHint((h) => (h === msg ? null : h)), 4200);
   };
+  const patchRoom = (patch: Partial<RoomConfig>) => onSetProject({ ...project, room: { ...room, ...patch } });
+  const updateCab = (id: string, fn: (c: Cabinet) => Cabinet) =>
+    onSetCabinets(cabinets.map((c) => (c.id === id ? fn(c) : c)));
+  const updateSelected = (fn: (c: Cabinet) => Cabinet) => { if (selected) updateCab(selected.id, fn); };
+  const setView = (v: CameraView) => { setCameraView(v); viewerRef.current?.setView(v); };
 
-  // --- BUILD LAYERS (top-view wizard) ------------------------------------
-  const handleGenerateLayers = (plan: LayerPlan, mode: LayerGenerateMode) => {
-    const generated = buildCabinetsFromPlan(plan, settings);
-    const nextCabinets = mergeGeneratedCabinets(cabinets, generated, mode);
-    const generatedIds = generated.map((c) => c.id);
-    const otherRuns = (project.cabinetRuns ?? []).filter((r) => r.id !== LAYER_BUILDER_RUN_ID);
-    const layerRun = {
-      id: LAYER_BUILDER_RUN_ID,
-      name: LAYER_BUILDER_RUN_NAME,
-      cabinetIds: generatedIds,
-      shape: "straight" as const,
+  /* ---------- room ---------- */
+  const resizeRoom = (dim: "width" | "depth" | "height", mm: number) => {
+    const next = {
+      width: dim === "width" ? mm : roomDims.width,
+      depth: dim === "depth" ? mm : roomDims.depth,
+      height: dim === "height" ? mm : roomDims.height,
     };
-    let nextRoom = room;
-    try {
-      nextRoom = {
-        ...createRectangularRoom(room, {
-          width: plan.roomWidthMm,
-          depth: plan.roomDepthMm,
-          height: Math.max(2600, roomDims.height),
-        }),
-        showWallsIn3D: true,
-        roomColorMode: "finish" as const,
-        showroomLighting: lightingMood,
-        showroomFloor: floorMaterial,
-        showroomGrid: showGrid,
-      };
-    } catch {
-      nextRoom = room;
-    }
+    const rebuilt = createRectangularRoom(room, next);
     onSetProject({
       ...project,
-      room: nextRoom,
-      cabinetRuns:
-        mode === "replace-all"
-          ? [layerRun]
-          : [...otherRuns, layerRun],
+      room: {
+        ...rebuilt, openings: room.openings, countertop: room.countertop, fillers: room.fillers,
+        showWallsIn3D: true, roomColorMode: room.roomColorMode,
+        showroomLighting: room.showroomLighting, showroomFloor: room.showroomFloor,
+        showroomGrid: room.showroomGrid,
+      },
     });
-    onSetCabinets(nextCabinets);
-    if (generated[0]) onSelectCabinet(generated[0].id);
-    setBuilderOn(false);
-    setStageView("design");
-    setGridOn(true);
-    setGridLayer(0);
-    setGridSeparate(0);
-    onToast(
-      `Generated ${generated.length} cabinets from top view — 3D GRID layers shown`,
-      "ok",
-    );
-    window.setTimeout(() => viewerRef.current?.setView("iso"), 260);
   };
-
-  const handleSaveLayerPositions = (plan: LayerPlan) => {
-    onSetCabinets(applyPlanPositionsToCabinets(cabinets, plan));
-  };
-
-  const handleNewEasyProject = () => {
-    const freshRoom = createRectangularRoom(room, { width: 3600, depth: 2800, height: 2600 });
-    onSetCabinets([]);
-    onSelectCabinet(null);
-    onSetProject({
-      ...project,
-      name: projectKind === "dressing" ? (isAr ? "غرفة ملابس جديدة" : "New Dressing Room") : isAr ? "مطبخ جديد" : "New Kitchen",
-      cabinetGroups: [],
-      room: { ...freshRoom, showWallsIn3D: true, roomColorMode: "finish", showroomLighting: lightingMood, showroomFloor: floorMaterial, showroomGrid: showGrid },
-    });
-    setStageView("design");
-    setDockTab("build");
-    setBuildSection("rooms");
-    onToast(isAr ? "تم بدء مشروع جديد" : "Started a new empty project", "ok");
-  };
-
-  const handleSaveEasyJson = () => {
-    if (onSaveProject) {
-      onSaveProject();
+  const corniceOn = (room.fillers ?? []).some((f) => f.id.startsWith("khazana-cornice"));
+  const toggleCornice = () => {
+    if (corniceOn) {
+      patchRoom({ fillers: (room.fillers ?? []).filter((f) => !f.id.startsWith("khazana-cornice")) });
       return;
     }
-    const payload = JSON.stringify({ project, cabinets, settings, savedAt: new Date().toISOString() }, null, 2);
-    const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const slug = (project.name || "project").toLowerCase().replace(/[^a-z0-9]+/g, "-");
-    downloadDataUrl(url, `${slug}.json`);
-    window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-    onToast(isAr ? "تم حفظ ملف المشروع (.json)" : "Saved project file (.json)", "ok");
-  };
-
-  const handleOpenEasyJson = async (file: File | undefined) => {
-    if (!file) return;
-    const text = await file.text();
-    const res = parseEasyProjectJson(text, project, settings);
-    if (!res.ok) {
-      onToast(res.error, "err");
-      return;
-    }
-    onSetProject(res.project);
-    onSetCabinets(res.cabinets);
-    onSetSettings?.(res.settings);
-    onSelectCabinet(res.cabinets[0]?.id ?? null);
-    setStageView("design");
-    onToast(isAr ? `تم فتح "${res.project.name}"` : `Opened "${res.project.name}"`, "ok");
-  };
-
-  const handleUploadRefPhoto = (file: File) => {
-    const res = createOverlayFromFile(file);
-    if (!res.ok) {
-      onToast(res.error, "err");
-      return;
-    }
-    if (refPhoto?.url) URL.revokeObjectURL(refPhoto.url);
-    setRefPhoto({ ...res.state, opacity: 40 });
-    onToast(isAr ? "تمت إضافة الصورة المرجعية" : "Reference photo added", "ok");
-  };
-
-  const handleUploadSpacePlan = (file: File) => {
-    const res = createOverlayFromFile(file);
-    if (!res.ok) {
-      onToast(res.error, "err");
-      return;
-    }
-    if (spacePlan?.url) URL.revokeObjectURL(spacePlan.url);
-    setSpacePlan({ ...res.state, opacity: 60 });
-    onToast(isAr ? "تمت إضافة مخطط المساحة" : "Floor plan added", "ok");
-  };
-
-  const applyAlumetalPreset = (presetId: string) => {
-    const preset = EASY_ALUMETAL_PRESETS.find((p) => p.id === presetId);
-    if (!preset) return;
-    if (finishScope === "selected" && selectedCab) {
-      updateSelectedCabinet((c) => applyCabinetFinishColor(c, preset.frontColor, "fronts"));
-    } else {
-      onSetCabinets(cabinets.map((c) => applyCabinetFinishColor(c, preset.frontColor, "fronts")));
-    }
-    if (onSetSettings) {
-      onSetSettings({
-        ...settings,
-        frameColor: preset.frameColor,
-        glassColor: preset.glassColor,
-        glassOpacity: preset.glassOpacity,
-      });
-    }
-    patchRoom({ roomColorMode: "finish" });
-    onToast(isAr ? `تم تطبيق ${preset.nameAr}` : `Applied ${preset.nameEn}`, "ok");
-  };
-
-  const resetSelectedTransform = () => {
-    if (!selectedCab) return;
-    const place = findRoomPlacement(selectedCab, cabinets.filter((c) => c.id !== selectedCab.id), room, 20);
-    updateSelectedCabinet((c) => ({
-      ...c,
-      plan: { ...c.plan, x: place.x, z: place.z, rotDeg: 0, wallId: "room-front" },
-      layout: { x: place.x, y: c.type === "wall" ? 1460 : 0 },
-    }));
-    onToast(isAr ? "تمت إعادة تموضع الوحدة" : "Reset unit position", "ok");
-  };
-
-  const resetSelectedDefaults = () => {
-    if (!selectedCab) return;
-    const fallbackDims =
-      selectedCab.type === "tall"
-        ? { width: 600, height: 2100, depth: 580 }
-        : selectedCab.type === "wall"
-          ? { width: 800, height: 720, depth: 340 }
-          : { width: 800, height: 720, depth: 580 };
-    updateSelectedCabinet((c) => ({ ...c, ...fallbackDims }));
-    onToast(isAr ? "تمت إعادة المقاسات الافتراضية" : "Reset unit to default size (mm)", "ok");
-  };
-
-  const startDockResize = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startW = dockWidth;
-    const onMove = (ev: PointerEvent) => {
-      // Wizard dock sits on the end side, classic on the start side.
-      const physicalLeft = wizardOn ? isRtl : !isRtl;
-      const dx = physicalLeft ? ev.clientX - startX : startX - ev.clientX;
-      setDockWidth(Math.max(290, Math.min(520, startW + dx)));
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  };
-
-  const patchRoom = (patch: Partial<RoomConfig>) => {
-    onSetProject({ ...project, room: { ...room, ...patch } });
-  };
-
-  const updateSelectedCabinet = (updater: (cab: Cabinet) => Cabinet) => {
-    if (!selectedCab) return;
-    onSetCabinets(cabinets.map((c) => (c.id === selectedCab.id ? updater(c) : c)));
-  };
-
-  const updateCabinetDimension = (key: "width" | "height" | "depth", mmValue: number) => {
-    const bounds = { width: [250, 2400], height: [300, 2800], depth: [220, 900] }[key];
-    const clamped = Math.round(Math.max(bounds[0], Math.min(bounds[1], mmValue)));
-    updateSelectedCabinet((c) => ({ ...c, [key]: clamped }));
-  };
-
-  const applyReadyMadeRoom = (tpl: ReadyMadeRoomTemplate) => {
-    const built = tpl.build(settings, room);
-    let nextGroups = groups;
-    let builtCabs = built.cabinets;
-    if (built.groupName) {
-      const grp: CabinetGroup = { id: uid(), name: built.groupName, visible: true };
-      nextGroups = [...groups, grp];
-      builtCabs = builtCabs.map((c) => ({ ...c, groupId: grp.id }));
-    }
-    const nextRoom: RoomConfig = {
-      ...built.room,
+    patchRoom({
       showWallsIn3D: true,
-      roomColorMode: "finish",
-      showroomLighting: lightingMood,
-      showroomFloor: floorMaterial,
-      showroomGrid: showGrid,
-    };
-    onSetProject({
-      ...project,
-      name: built.projectName,
-      room: nextRoom,
-      cabinetGroups: nextGroups,
+      fillers: [...(room.fillers ?? []), {
+        id: `khazana-cornice-${uid()}`, label: T("room.cornice"), x: 0,
+        y: Math.max(0, roomDims.height - 120), z: 0, width: roomDims.width,
+        height: 120, depth: 140, mat: "plywood" as const, displayOnly: true, decor: "gypsum" as const,
+      }],
     });
-    onSetCabinets(builtCabs);
-    if (builtCabs[0]) onSelectCabinet(builtCabs[0].id);
-    setBuildSection("cabinet");
-    onToast(`Loaded ${tpl.name}`, "ok");
-    window.setTimeout(() => viewerRef.current?.setView("iso"), 160);
+  };
+  const addOpening = (kind: "window" | "door" | "column" | "tv") => {
+    if (kind === "window" || kind === "door") {
+      const wall = room.walls[0];
+      if (!wall) return;
+      patchRoom({ openings: [...(room.openings ?? []), createRoomOpening(wall, kind)], showWallsIn3D: true });
+      onToast(T(kind === "window" ? "room.addWindow" : "room.addDoor"), "ok");
+      return;
+    }
+    const filler = kind === "column"
+      ? {
+          id: `khazana-column-${uid()}`, label: T("room.column"),
+          x: Math.max(0, roomDims.width - 300), y: 0, z: 0, width: 300,
+          height: roomDims.height, depth: 300, mat: "plywood" as const,
+          displayOnly: true, decor: "gypsum" as const,
+        }
+      : {
+          id: `khazana-tv-${uid()}`, label: "TV",
+          x: Math.max(0, Math.round((roomDims.width - Math.min(1500, roomDims.width * 0.5)) / 2)),
+          y: 1050, z: 10, width: Math.min(1500, Math.round(roomDims.width * 0.5)),
+          height: 850, depth: 60, mat: "plywood" as const, displayOnly: true,
+          decor: "appliance" as const, decorColor: "#111827",
+        };
+    patchRoom({ showWallsIn3D: true, fillers: [...(room.fillers ?? []), filler] });
+    onToast(T(kind === "column" ? "room.addColumn" : "room.addTv"), "ok");
+  };
+  const openingRows = [
+    ...(room.openings ?? []).map((op) => ({
+      id: op.id,
+      label: `${T(op.kind === "window" ? "room.window" : "room.door")} ${cm(op.widthMm)}×${cm(op.heightMm)} cm`,
+    })),
+    ...(room.fillers ?? [])
+      .filter((f) => f.id.startsWith("khazana-column") || f.id.startsWith("khazana-tv"))
+      .map((f) => ({ id: f.id, label: `${f.label} ${cm(f.width)}×${cm(f.height)} cm` })),
+  ];
+  const removeOpeningRow = (id: string) => {
+    if ((room.openings ?? []).some((o) => o.id === id)) {
+      patchRoom({ openings: (room.openings ?? []).filter((o) => o.id !== id) });
+    } else {
+      patchRoom({ fillers: (room.fillers ?? []).filter((f) => f.id !== id) });
+    }
   };
 
-  const handleAddCabinet = (presetId: string) => {
+  /* ---------- units ---------- */
+  const applyLayout = (presetId: EasyLayoutPresetId, mode: "add" | "replace") => {
+    const generated = buildLayoutCabinets(
+      presetId, { widthMm: roomDims.width, depthMm: roomDims.depth, heightMm: roomDims.height }, settings,
+    );
+    onSetCabinets(mode === "replace" ? generated : [...cabinets, ...generated]);
+    if (generated[0]) onSelectCabinet(generated[0].id);
+    onToast(T("layout.applied", { count: generated.length }), "ok");
+    window.setTimeout(() => viewerRef.current?.setView("iso"), 200);
+  };
+  const addFromLibrary = (presetId: string) => {
     const preset = findCatalogPreset(presetId);
     if (!preset) return;
-    const raw = preset.build(
-      {
-        width: preset.defaultDims[0],
-        height: preset.defaultDims[1],
-        depth: preset.defaultDims[2],
-        name: preset.name,
-        qty: 1,
-        isKitchen: preset.defaultKitchen,
-        hasToeKick: preset.type !== "wall",
-        methodId: null,
-      },
-      settings,
-    );
+    const raw = preset.build({
+      width: preset.defaultDims[0], height: preset.defaultDims[1], depth: preset.defaultDims[2],
+      name: preset.name, qty: 1, isKitchen: preset.defaultKitchen,
+      hasToeKick: preset.type !== "wall", methodId: null,
+    }, settings);
     const place = findRoomPlacement(raw, cabinets, room, 50);
-    const baseFinish = selectedCab?.roomFinishColor ?? "#f4f3ef";
-    const styled = applyCabinetFinishColor(raw, baseFinish, "fronts");
+    const styled = applyCabinetFinishColor(raw, selected?.roomFinishColor ?? "#f4f3ef", "fronts");
     const placed: Cabinet = {
-      ...styled,
-      methodId: null,
-      id: uid(),
-      groupId: selectedCab?.groupId,
-      handleStyle: selectedCab?.handleStyle,
-      handleFinish: selectedCab?.handleFinish,
+      ...styled, methodId: null, id: uid(),
+      handleStyle: selected?.handleStyle, handleFinish: selected?.handleFinish,
       layout: { x: place.x, y: preset.type === "wall" ? 1460 : 0 },
       plan: { x: place.x, z: place.z, rotDeg: 0, wallId: "room-front" },
     };
     onSetCabinets([...cabinets, placed]);
     onSelectCabinet(placed.id);
-    setBuildSection("cabinet");
-    onToast(`Added ${preset.name}`, "ok");
+    showHint(T("hint.addedUnit"));
   };
-
-  const handleDuplicateSelected = () => {
-    if (!selectedCab) return;
-    const place = findRoomPlacement(selectedCab, cabinets, room, 50);
-    const copy: Cabinet = {
-      ...structuredClone(selectedCab),
-      id: uid(),
-      name: `${selectedCab.name} Copy`,
-      plan: {
-        ...selectedCab.plan,
-        x: place.fits ? place.x : (selectedCab.plan?.x ?? 0) + selectedCab.width,
-        z: place.fits ? place.z : selectedCab.plan?.z ?? 0,
-      },
-    };
-    onSetCabinets([...cabinets, copy]);
-    onSelectCabinet(copy.id);
-    onToast(`Duplicated ${selectedCab.name}`, "ok");
-  };
-
-  const handleDeleteSelected = () => {
-    if (!selectedCab) return;
-    const next = cabinets.filter((c) => c.id !== selectedCab.id);
-    onSetCabinets(next);
-    onSelectCabinet(next[0]?.id ?? null);
-    onToast(`Removed ${selectedCab.name}`, "ok");
-  };
-
-  const nudgeSelected = (dxMm: number, dzMm: number) => {
-    updateSelectedCabinet((c) => ({
-      ...c,
-      plan: {
-        ...c.plan,
-        x: Math.round((c.plan?.x ?? c.layout?.x ?? 0) + dxMm),
-        z: Math.round((c.plan?.z ?? 0) + dzMm),
-      },
-      layout: {
-        x: Math.round((c.plan?.x ?? c.layout?.x ?? 0) + dxMm),
-        y: c.layout?.y ?? 0,
-      },
-    }));
-  };
-
-  const rotateSelected = () => {
-    updateSelectedCabinet((c) => {
-      const nextRot = ((c.plan?.rotDeg ?? 0) + 90) % 360;
-      return {
-        ...c,
-        plan: {
-          ...c.plan,
-          x: c.plan?.x ?? c.layout?.x ?? 0,
-          z: c.plan?.z ?? 0,
-          rotDeg: nextRot,
-        },
-      };
-    });
-  };
-
-  const snapSelectedToBackWall = () => {
-    updateSelectedCabinet((c) => ({
-      ...c,
-      plan: {
-        ...c.plan,
-        x: c.plan?.x ?? c.layout?.x ?? 0,
-        z: 0,
-        rotDeg: 0,
-        wallId: "room-front",
-      },
-    }));
-    onToast("Snapped cabinet to back wall", "ok");
-  };
-
-  const alignSelectedNextToPrev = () => {
-    if (!selectedCab || cabinets.length < 2) return;
-    const idx = cabinets.findIndex((c) => c.id === selectedCab.id);
-    const prev = cabinets[idx > 0 ? idx - 1 : 0];
-    if (!prev || prev.id === selectedCab.id) return;
-    const nextX = (prev.plan?.x ?? prev.layout?.x ?? 0) + prev.width;
-    const nextZ = prev.plan?.z ?? 0;
-    updateSelectedCabinet((c) => ({
-      ...c,
-      plan: { ...c.plan, x: nextX, z: nextZ, rotDeg: prev.plan?.rotDeg ?? 0 },
-      layout: { x: nextX, y: c.layout?.y ?? 0 },
-    }));
-    onToast(`Aligned beside ${prev.name}`, "ok");
-  };
-
-  const handleSwapStyle = (presetId: string) => {
-    if (!selectedCab) return;
-    const swapped = swapCabinetWithPreset(selectedCab, presetId, settings);
-    if (!swapped) return;
-    const merged: Cabinet = {
-      ...swapped,
-      groupId: selectedCab.groupId,
-      handleStyle: selectedCab.handleStyle,
-      handleFinish: selectedCab.handleFinish,
-    };
-    onSetCabinets(cabinets.map((c) => (c.id === selectedCab.id ? merged : c)));
-    onToast(`Swapped layout`, "ok");
-  };
-
-  const setSelectedDoorCount = (count: 0 | 1 | 2) => {
-    updateSelectedCabinet((c) => ({
-      ...c,
-      hasFronts: count > 0,
-      rows: c.rows.map((r, ri) =>
-        ri === 0
-          ? {
-              ...r,
-              columns: r.columns.map((col, ci) =>
-                ci === 0 ? { ...col, door: count === 0 ? null : defaultDoorSpec(count as 1 | 2) } : col,
-              ),
-            }
-          : r,
-      ),
-    }));
-  };
-
-  const bumpSelectedShelves = (delta: number) => {
-    updateSelectedCabinet((c) => ({
-      ...c,
-      rows: c.rows.map((r, ri) =>
-        ri === 0
-          ? {
-              ...r,
-              columns: r.columns.map((col, ci) =>
-                ci === 0 ? { ...col, shelves: Math.max(0, Math.min(8, (col.shelves ?? 0) + delta)) } : col,
-              ),
-            }
-          : r,
-      ),
-    }));
-  };
-
-  const addDrawerToSelected = () => {
-    updateSelectedCabinet((c) => ({
-      ...c,
-      rows: c.rows.map((r, ri) => {
-        if (ri !== 0) return r;
-        const firstCol = r.columns[0];
-        if (!firstCol) return r;
-        const nextDrawers: DrawerSpec[] = [
-          ...firstCol.drawers,
-          mkDrawer(180),
-        ];
-        return {
-          ...r,
-          columns: r.columns.map((col, ci) => (ci === 0 ? { ...col, drawers: nextDrawers, door: null } : col)),
-        };
-      }),
-    }));
-    setDrawersOpen(true);
-  };
-
-  const removeDrawerFromSelected = (drawerId: string) => {
-    updateSelectedCabinet((c) => ({
-      ...c,
-      rows: c.rows.map((r, ri) =>
-        ri === 0
-          ? {
-              ...r,
-              columns: r.columns.map((col, ci) =>
-                ci === 0 ? { ...col, drawers: col.drawers.filter((d) => d.id !== drawerId) } : col,
-              ),
-            }
-          : r,
-      ),
-    }));
-  };
-
-  const patchDrawersOnSelected = (fn: (drawers: DrawerSpec[]) => DrawerSpec[]) => {
-    updateSelectedCabinet((c) => ({
-      ...c,
-      rows: c.rows.map((r, ri) =>
-        ri === 0
-          ? {
-              ...r,
-              columns: r.columns.map((col, ci) => (ci === 0 ? { ...col, drawers: fn(col.drawers) } : col)),
-            }
-          : r,
-      ),
-    }));
-  };
-
-  const applyFinish = (hex: string, scope: "selected" | "all") => {
-    if (scope === "selected" && selectedCab) {
-      updateSelectedCabinet((c) => applyCabinetFinishColor(c, hex, "fronts"));
-    } else {
-      onSetCabinets(cabinets.map((c) => applyCabinetFinishColor(c, hex, "fronts")));
-    }
-    patchRoom({ roomColorMode: "finish" });
-    onToast(`Finish updated (${scope === "all" ? "all units" : "selected unit"})`, "ok");
-  };
-
-  const applyHandle = (patch: { handleStyle?: CabinetHandleStyle; handleFinish?: CabinetHandleFinish }, scope: "selected" | "all") => {
-    if (scope === "selected" && selectedCab) {
-      updateSelectedCabinet((c) => ({ ...c, ...patch }));
-    } else {
-      onSetCabinets(cabinets.map((c) => ({ ...c, ...patch })));
-    }
-    onToast("Handle style updated", "ok");
-  };
-
-  const applyTheme = (themeId: string) => {
-    const theme = KITCHEN_STUDIO_THEMES.find((t) => t.id === themeId);
-    if (!theme) return;
-    const applied = applyStudioThemeToProject(theme, cabinets, settings, room);
-    onSetCabinets(applied.cabinets);
-    onSetSettings?.(applied.settings);
-    onSetProject({
-      ...project,
-      room: {
-        ...applied.room,
-        showroomLighting: lightingMood,
-        showroomFloor: floorMaterial,
-        showroomGrid: showGrid,
-      },
-    });
-    onToast(`Applied ${theme.name}`, "ok");
-  };
-
-  const resizeRoom = (dim: "width" | "depth" | "height", mm: number) => {
-    const nextDims = {
-      width: dim === "width" ? mm : roomDims.width,
-      depth: dim === "depth" ? mm : roomDims.depth,
-      height: dim === "height" ? mm : roomDims.height,
-    };
-    const rebuilt = createRectangularRoom(room, nextDims);
-    onSetProject({
-      ...project,
-      room: {
-        ...rebuilt,
-        openings: room.openings,
-        countertop: room.countertop,
-        showWallsIn3D: room.showWallsIn3D,
-        roomColorMode: room.roomColorMode,
-        showroomLighting: lightingMood,
-        showroomFloor: floorMaterial,
-        showroomGrid: showGrid,
-      },
-    });
-  };
-
-  const addOpening = (kind: "door" | "window") => {
-    const targetWall = room.walls[0];
-    if (!targetWall) return;
-    const opening = createRoomOpening(targetWall, kind);
-    patchRoom({ openings: [...(room.openings ?? []), opening], showWallsIn3D: true });
-    onToast(`Added ${kind}`, "ok");
-  };
-
-  const removeOpening = (openingId: string) => {
-    patchRoom({ openings: (room.openings ?? []).filter((o) => o.id !== openingId) });
-  };
-
-  const createGroup = () => {
-    const name = newGroupName.trim() || nextGroupName(groups);
-    const grp: CabinetGroup = {
-      id: uid(),
-      name,
-      collapsed: false,
-      visible: true,
-      order: groups.length,
-    };
-    const nextGroups = [...groups, grp];
-    onSetProject({ ...project, cabinetGroups: nextGroups });
-    if (selectedCab) {
-      onSetCabinets(assignCabinetsToGroupWithNames(cabinets, [selectedCab.id], grp.id, nextGroups));
-    }
-    setNewGroupName("");
-    onToast(`Created group "${name}"`, "ok");
-  };
-
-  const toggleGroupVisibility = (groupId: string) => {
-    onSetProject({
-      ...project,
-      cabinetGroups: groups.map((g) => (g.id === groupId ? { ...g, visible: g.visible === false ? true : false } : g)),
-    });
-  };
-
-  const deleteGroup = (groupId: string) => {
-    const oldName = groups.find((g) => g.id === groupId)?.name;
-    onSetProject({ ...project, cabinetGroups: groups.filter((g) => g.id !== groupId) });
-    onSetCabinets(
-      cabinets.map((c) =>
-        c.groupId === groupId
-          ? { ...c, groupId: null, name: stripGroupPrefix(c.name, groups, oldName) }
-          : c,
-      ),
-    );
-    onToast(`Deleted group${oldName ? ` "${oldName}"` : ""} (cabinets moved to Ungrouped).`, "warn");
-  };
-
-  const handleRealRender = async () => {
-    if (!viewerRef.current || renderBusy) return;
-    setRenderBusy(true);
-    setRenderProgress(0);
-    setRenderLabel("Preparing render…");
-    try {
-      const url = await viewerRef.current.renderRealPng({
-        view: renderView,
-        closedAssembled: renderClosed,
-        widthPx: 2560,
-        onProgress: (pct, label) => { setRenderProgress(pct); setRenderLabel(label); },
-      });
-      if (!url) { onToast("Render failed — 3D view not ready", "warn"); return; }
-      setRenderUrl(url);
-      onToast("Real render ready (2560px)", "ok");
-    } finally {
-      setRenderBusy(false);
-    }
-  };
-
-  const handleSaveHighResPng = () => { void handleRealRender(); };
-
-  /** Cabinet ids a material scope points at (selected / grid layer / all).
-   *  Layer = the chosen 3D GRID layer, or MID when the grid is closed. */
-  const materialScopeIds = (scope: "selected" | "layer" | "all"): Set<string> => {
-    if (scope === "all") return new Set(cabinets.map((c) => c.id));
-    if (scope === "selected") return new Set(selectedCab ? [selectedCab.id] : []);
-    const assignments = layerResult?.assignments
-      ?? assignEasyLayers(easyLayerInputsFromCabinets(cabinets)).assignments;
-    return new Set(
-      assignments
-        .filter((a) => (gridLayer === 0 ? a.layer === 3 : a.layer === gridLayer))
-        .map((a) => a.id.split("#")[0]),
-    );
-  };
-
-  const applyMaterialEasy = (mat: FrontMaterial, scopeOverride?: "selected" | "layer" | "all") => {
-    const scope = scopeOverride ?? materialScope;
-    const ids = materialScopeIds(scope);
-    onSetCabinets(cabinets.map((c) => (ids.has(c.id) ? applyFrontMaterial(c, mat) : c)));
-    const where = scope === "all" ? "all fronts"
-      : scope === "selected" ? (selectedCab?.name ?? "selected cabinet")
-      : `${gridLayer === 0 ? "MID" : easyLayerMeta(gridLayer).label} layer`;
-    onToast(`Material: ${mat.name} → ${where} (undo works)`, "ok");
-  };
-
-  const handleOpenProposal = () => {
-    const render3dPng = viewerRef.current?.captureCleanPng({ scale: 1.5, hideGrid: true }) || viewerRef.current?.snapshot();
-    const html = clientPresentationPackHtml(cabinets, settings, { project, render3dPng });
-    setProposalHtml(html);
-  };
-
-  const handleCopyShareLink = async () => {
-    const ok = await onShareLink();
-    if (ok) {
-      setShareCopied(true);
-      window.setTimeout(() => setShareCopied(false), 2400);
-    }
-  };
-
-  const handlePrintSimpleSummary = () => {
-    const html = simplePartsSummaryHtml(cabinets, settings, project, unit);
-    if (!printHtmlSilently(html)) {
-      downloadHtmlFile(html, `${(project.name || "project").toLowerCase().replace(/\s+/g, "-")}-parts.html`);
-    }
-  };
-
-  /* --- Easy wizard handlers (steps 1-7, reusing the handlers above) --- */
-
-  const applyWizardLayout = (presetId: EasyLayoutPresetId, mode: "add" | "replace") => {
-    const generated = buildLayoutCabinets(
-      presetId,
-      { widthMm: roomDims.width, depthMm: roomDims.depth, heightMm: roomDims.height },
-      settings,
-    );
-    onSetCabinets(mode === "replace" ? generated : [...cabinets, ...generated]);
-    if (generated[0]) onSelectCabinet(generated[0].id);
-    setStageView("design");
-    setWizardStep("units");
-    onToast(
-      isAr
-        ? `تم إنشاء ${generated.length} خزانة حقيقية — عدّلها في خطوة الوحدات`
-        : `Made ${generated.length} real cabinets — change them in step 3 UNITS (undo works)`,
-      "ok",
-    );
-    window.setTimeout(() => viewerRef.current?.setView("iso"), 200);
-  };
-
-  const applyWizardInside = (presetId: EasyInsidePresetId) => {
-    if (!selectedCab) return;
-    const next = applyInsidePreset(selectedCab, presetId);
-    updateSelectedCabinet(() => next);
-    onToast(`${selectedCab.name}: ${easyInsideText(next)} (undo works)`, "ok");
-  };
-
-  const applyWizardMaterial = (role: EasyMaterialRoleId, swatch: EasyMaterialSwatch) => {
-    const label = isAr ? swatch.labelAr : swatch.labelEn;
-    if (role === "fronts") {
-      applyMaterialEasy(swatchToFrontMaterial(swatch), materialScope);
-      return;
-    }
-    if (role === "worktop") {
-      patchRoom({
-        countertop: { ...room.countertop, enabled: true, materialName: swatch.labelEn, color: swatch.color },
-        showCountertopIn3D: true,
-        roomColorMode: "finish",
-      });
-      onToast(isAr ? `سطح العمل: ${label}` : `Worktop: ${label}`, "ok");
-      return;
-    }
-    if (role === "back") {
-      if (!onSetSettings) {
-        onToast("Back panel colour needs Settings in this build", "warn");
-        return;
-      }
-      onSetSettings({ ...settings, colorBack: swatch.color });
-      onToast(isAr ? `لون الظهر: ${label}` : `Back panel colour: ${label} (stays different from the box)`, "ok");
-      return;
-    }
-    if (role === "accent") {
-      const accentIds = new Set(
-        cabinets.filter((c) => /slat|accent/i.test(c.name)).map((c) => c.id),
-      );
-      if (accentIds.size === 0 && selectedCab) accentIds.add(selectedCab.id);
-      if (accentIds.size === 0) {
-        onToast(isAr ? "اختر خزانة الشرائح أولًا" : "Pick the slat / accent cabinet first", "warn");
-        return;
-      }
-      const mat = swatchToFrontMaterial(swatch);
-      onSetCabinets(cabinets.map((c) => (accentIds.has(c.id) ? applyFrontMaterial(c, mat) : c)));
-      onToast(isAr ? `شرائح الزينة: ${label} (التراجع يعمل)` : `Accent slats: ${label} (undo works)`, "ok");
-      return;
-    }
-    // Carcass: whole-unit colour through the existing finish mechanism.
-    const ids = materialScopeIds(materialScope);
-    onSetCabinets(
-      cabinets.map((c) => (ids.has(c.id) ? applyCabinetFinishColor(c, swatch.color, "all") : c)),
-    );
-    patchRoom({ roomColorMode: "finish" });
-    onToast(isAr ? `لون الجسم: ${label} (التراجع يعمل)` : `Carcass colour: ${label} (undo works)`, "ok");
-  };
-
-  const wizardDecor = (room.fillers ?? []).filter((f) => f.id.startsWith("easy-wizard-"));
-  const corniceOn = wizardDecor.some((f) => f.id.startsWith("easy-wizard-cornice"));
-
-  const toggleWizardCornice = () => {
-    if (corniceOn) {
-      patchRoom({ fillers: (room.fillers ?? []).filter((f) => !f.id.startsWith("easy-wizard-cornice")) });
-      onToast(isAr ? "أزيل كورنيش السقف" : "Ceiling cornice removed", "ok");
-      return;
-    }
-    patchRoom({
-      showWallsIn3D: true,
-      fillers: [
-        ...(room.fillers ?? []),
-        {
-          id: `easy-wizard-cornice-${uid()}`,
-          label: "Ceiling cornice",
-          x: 0,
-          y: Math.max(0, roomDims.height - 120),
-          z: 0,
-          width: roomDims.width,
-          height: 120,
-          depth: 140,
-          mat: "plywood" as const,
-          displayOnly: true,
-          decor: "gypsum" as const,
-        },
-      ],
-    });
-    onToast(isAr ? "أضيف كورنيش السقف (عرض فقط)" : "Ceiling cornice added (display only)", "ok");
-  };
-
-  const addWizardOpening = (kind: EasyWizardOpeningKind) => {
-    if (kind === "window" || kind === "door") {
-      addOpening(kind);
-      return;
-    }
-    // Column / TV have no RoomOpening kind — display-only decor strips,
-    // never manufacturing parts.
-    const filler =
-      kind === "column"
-        ? {
-            id: `easy-wizard-column-${uid()}`,
-            label: "Column",
-            x: Math.max(0, roomDims.width - 300),
-            y: 0,
-            z: 0,
-            width: 300,
-            height: roomDims.height,
-            depth: 300,
-            mat: "plywood" as const,
-            displayOnly: true,
-            decor: "gypsum" as const,
-          }
-        : {
-            id: `easy-wizard-tv-${uid()}`,
-            label: "TV",
-            x: Math.max(0, Math.round((roomDims.width - Math.min(1500, roomDims.width * 0.5)) / 2)),
-            y: 1050,
-            z: 10,
-            width: Math.min(1500, Math.round(roomDims.width * 0.5)),
-            height: 850,
-            depth: 60,
-            mat: "plywood" as const,
-            displayOnly: true,
-            decor: "appliance" as const,
-            decorColor: "#111827",
-          };
-    patchRoom({ showWallsIn3D: true, fillers: [...(room.fillers ?? []), filler] });
-    onToast(
-      kind === "column"
-        ? isAr ? "أضيف عمود (عرض فقط)" : "Column added (display only)"
-        : isAr ? "أضيف تلفاز (عرض فقط)" : "TV added (display only)",
-      "ok",
-    );
-  };
-
-  const removeWizardOpening = (id: string) => {
-    if ((room.openings ?? []).some((o) => o.id === id)) {
-      removeOpening(id);
-      return;
-    }
-    patchRoom({ fillers: (room.fillers ?? []).filter((f) => f.id !== id) });
-  };
-
-  /* --- Swap / Draw Unit / Scenes / Client video --- */
-
-  const startSwap = () => {
-    if (!selectedCab) return;
-    setSwapSourceId(selectedCab.id);
-    onToast(
-      isAr ? "اضغط وحدة أخرى للتبديل — Esc للإلغاء" : "Click another unit to swap places — Esc to cancel",
-      "ok",
-    );
-  };
-
-  const pickSwapTarget = (targetId: string): boolean => {
-    if (!swapSourceId) return false;
-    if (targetId === swapSourceId) {
-      setSwapSourceId(null);
-      return true;
-    }
-    const source = cabinets.find((c) => c.id === swapSourceId);
-    const target = cabinets.find((c) => c.id === targetId);
-    onSetCabinets(swapCabinetPlacements(cabinets, swapSourceId, targetId));
-    setSwapSourceId(null);
-    onSelectCabinet(targetId);
-    onToast(
-      isAr
-        ? `تم تبديل مكان "${source?.name}" و"${target?.name}" (التراجع يعمل)`
-        : `Swapped places: "${source?.name}" ⇄ "${target?.name}" (undo works)`,
-      "ok",
-    );
-    return true;
-  };
-
-  const addDrawnUnit = (spec: DrawUnitSpec) => {
+  const addDrawn = (spec: DrawUnitSpec) => {
     const drawn = buildDrawnCabinet(spec, settings);
     const place = findRoomPlacement(drawn, cabinets, room, 50);
     const placed: Cabinet = {
-      ...drawn,
-      layout: { x: place.x, y: drawn.layout?.y ?? 0 },
-      plan: { x: place.x, z: place.z, rotDeg: 0, wallId: "Draw Unit" },
+      ...drawn, layout: { x: place.x, y: drawn.layout?.y ?? 0 },
+      plan: { x: place.x, z: place.z, rotDeg: 0, wallId: "room-front" },
     };
     onSetCabinets([...cabinets, placed]);
     onSelectCabinet(placed.id);
-    setWizardStep("units");
-    onToast(
-      drawUnitWarnings(spec)[0] ?? (isAr ? `أضيفت ${placed.name} (التراجع يعمل)` : `Added ${placed.name} (undo works)`),
-      "ok",
-    );
-    window.setTimeout(() => viewerRef.current?.setView("iso"), 200);
+    setDrawOpen(false);
+    const warn = drawUnitWarnings(spec)[0];
+    onToast(warn ?? T("hint.addedUnit"), warn ? "warn" : "ok");
+  };
+  const duplicateSelected = () => {
+    if (!selected) return;
+    const place = findRoomPlacement(selected, cabinets, room, 50);
+    const copy: Cabinet = {
+      ...structuredClone(selected), id: uid(), name: `${selected.name} 2`,
+      plan: {
+        ...selected.plan,
+        x: place.fits ? place.x : (selected.plan?.x ?? 0) + selected.width,
+        z: place.fits ? place.z : selected.plan?.z ?? 0,
+      },
+      layout: { x: place.fits ? place.x : (selected.layout?.x ?? 0) + selected.width, y: selected.layout?.y ?? 0 },
+    };
+    onSetCabinets([...cabinets, copy]);
+    onSelectCabinet(copy.id);
+    onToast(T("action.duplicate"), "ok");
+  };
+  const deleteSelected = () => {
+    if (!selected) return;
+    const next = cabinets.filter((c) => c.id !== selected.id);
+    onSetCabinets(next);
+    onSelectCabinet(next[0]?.id ?? null);
+    onToast(T("action.delete"), "ok");
+  };
+  const startSwap = () => {
+    if (!selected) return;
+    setSwapSourceId(selected.id);
+    showHint(`${T("hint.swapHint")} · ${T("hint.esc")}`);
+  };
+  const pickCabinet = (id: string) => {
+    if (swapSourceId) {
+      if (id !== swapSourceId) {
+        onSetCabinets(swapCabinetPlacements(cabinets, swapSourceId, id));
+        onToast(T("action.swap"), "ok");
+      }
+      setSwapSourceId(null);
+      setHint(null);
+    }
+    onSelectCabinet(id);
+  };
+  const moveCabinetPlan = (id: string, xMm: number, zMm: number) => {
+    const plan = planFromCabinets(cabinets, roomDims.width, roomDims.depth);
+    const nextPlan = {
+      ...plan,
+      items: plan.items.map((i) => (i.id === id ? { ...i, xMm, zMm } : i)),
+    };
+    onSetCabinets(applyPlanPositionsToCabinets(cabinets, nextPlan));
+  };
+  const autoFiller = () => {
+    const floor = cabinets.filter((c) => (c.layout?.y ?? 0) <= 150 && (c.plan?.rotDeg ?? 0) === 0)
+      .sort((a, b) => (a.plan?.x ?? 0) - (b.plan?.x ?? 0));
+    const plan = planRunFillers({
+      runLengthMm: roomDims.width, unitWidthsMm: floor.map((c) => c.width), mode: "split-ends",
+    });
+    if (plan.fillers.length === 0) {
+      onToast(plan.warnings[0] ?? T("filler.none"), plan.status === "exact" ? "ok" : "warn");
+      return;
+    }
+    const base = floor[0];
+    const height = base?.height ?? 870;
+    const depth = base?.depth ?? 560;
+    const shifted = cabinets.map((c) => {
+      const idx = floor.findIndex((f) => f.id === c.id);
+      if (idx < 0) return c;
+      return {
+        ...c, plan: { ...c.plan, x: plan.unitXMm[idx], z: c.plan?.z ?? 0 },
+        layout: { x: plan.unitXMm[idx], y: c.layout?.y ?? 0 },
+      };
+    });
+    const fillers: Cabinet[] = plan.fillers.map((f) => {
+      const tpl = base ? structuredClone(base) : null;
+      const cab: Cabinet = tpl ?? ({} as Cabinet);
+      return {
+        ...cab, id: uid(), name: `${T("room.filler")} ${cm(f.widthMm)}`,
+        type: "custom", width: f.widthMm, height, depth, qty: 1,
+        rows: [], hasFronts: true, hasBack: false, methodId: null, drawingRef: null,
+        layout: { x: f.xMm, y: 0 }, plan: { x: f.xMm, z: base?.plan?.z ?? 0, rotDeg: 0, wallId: "room-front" },
+      } as Cabinet;
+    });
+    onSetCabinets([...shifted, ...fillers]);
+    onToast(T("filler.added", { widths: plan.fillers.map((f) => f.widthMm).join(" + ") }), "ok");
+  };
+  const addCornerUnit = () => {
+    const preset = findCatalogPreset("base-corner");
+    if (!preset) return;
+    const raw = preset.build({
+      width: cornerLegA, height: 870, depth: 560, name: T("corner.title"),
+      qty: 1, isKitchen: true, hasToeKick: true, methodId: null,
+    }, settings);
+    const place = findRoomPlacement(raw, cabinets, room, 50);
+    const placed: Cabinet = {
+      ...raw, methodId: null, id: uid(),
+      layout: { x: place.x, y: 0 }, plan: { x: place.x, z: place.z, rotDeg: 0, wallId: "room-front" },
+      drawingRef: {
+        importId: "khazana-corner", drawingCabId: `corner-${cornerAngle}`, pageIds: [],
+        translatedNotes: `Corner ${cornerAngle}° legs ${cornerLegA}×${cornerLegB} front opening ${cornerSpec.frontOpeningMm}mm` +
+          (cornerSpec.columnCutout ? ` column cutout ${cornerSpec.columnCutout.widthMm}×${cornerSpec.columnCutout.depthMm}mm` : ""),
+        generatedAt: Date.now(), wallLabel: "room-front", xPositionMm: place.x,
+        elevationMm: 0, stackLevel: 0,
+        criticalWarnings: cornerSpec.warnings, criticalOverride: null,
+      },
+    };
+    onSetCabinets([...cabinets, placed]);
+    onSelectCabinet(placed.id);
+    onToast(cornerSpec.warnings[0] ?? T("corner.addCorner"), cornerSpec.warnings.length ? "warn" : "ok");
   };
 
-  const setEasyView = (view: "front" | "top" | "iso" | "bottom" | "back" | "left" | "side" | "reset") => {
-    viewerRef.current?.setView(view);
-    if (view === "front" || view === "top" || view === "iso" || view === "bottom") setCameraView(view);
+  /* ---------- inside / materials / accessories ---------- */
+  const applyInside = (presetId: EasyInsidePresetId) => {
+    if (!selected) return;
+    const next = applyInsidePreset(selected, presetId);
+    updateSelected(() => next);
+    onToast(`${selected.name}: ${easyInsideText(next)}`, "ok");
+  };
+  const scopeIds = (): Set<string> => {
+    if (materialScope === "all") return new Set(cabinets.map((c) => c.id));
+    if (materialScope === "selected") return new Set(selected ? [selected.id] : []);
+    const layer = layerFilter === 0 ? 3 : layerFilter;
+    return new Set(layerResult.assignments.filter((a) => a.layer === layer).map((a) => a.id));
+  };
+  const applyMaterial = (swatch: EasyMaterialSwatch) => {
+    const label = T(SWATCH_KEY[swatch.id] ?? "material.chooseMaterial");
+    if (materialRole === "worktop") {
+      patchRoom({
+        countertop: { ...room.countertop, enabled: true, materialName: swatch.labelEn, color: swatch.color },
+        showCountertopIn3D: true, roomColorMode: "finish",
+      });
+    } else if (materialRole === "back") {
+      if (onSetSettings) onSetSettings({ ...settings, colorBack: swatch.color });
+    } else if (materialRole === "accent") {
+      const ids = new Set(cabinets.filter((c) => /slat|accent/i.test(c.name)).map((c) => c.id));
+      if (ids.size === 0 && selected) ids.add(selected.id);
+      const mat: FrontMaterial = swatchToFrontMaterial(swatch);
+      onSetCabinets(cabinets.map((c) => (ids.has(c.id) ? applyFrontMaterial(c, mat) : c)));
+    } else if (materialRole === "carcass") {
+      const ids = scopeIds();
+      onSetCabinets(cabinets.map((c) => (ids.has(c.id) ? applyCabinetFinishColor(c, swatch.color, "all") : c)));
+      patchRoom({ roomColorMode: "finish" });
+    } else {
+      const ids = scopeIds();
+      const mat = swatchToFrontMaterial(swatch);
+      onSetCabinets(cabinets.map((c) => (ids.has(c.id) ? applyFrontMaterial(c, mat) : c)));
+      patchRoom({ roomColorMode: "finish" });
+    }
+    onToast(`${T(ROLE_KEY[materialRole])}: ${label}`, "ok");
+  };
+  const toggleAccessory = (id: string, on: boolean) => {
+    setAccessorySel((sel) => on
+      ? [...sel.filter((s) => s.accessoryId !== id), { accessoryId: id }]
+      : sel.filter((s) => s.accessoryId !== id));
+    const entry = ACCESSORY_CATALOG.find((a) => a.id === id);
+    if (on && entry?.category === "handle" && entry.handleStyle) {
+      onSetCabinets(cabinets.map((c) => ({
+        ...c, handleStyle: entry.handleStyle, handleFinish: entry.handleFinish ?? c.handleFinish,
+      })));
+    }
   };
 
+  /* ---------- quote: scenes / render / video ---------- */
   const applyScene = (scene: EasyScene) => {
     setActiveSceneId(scene.id);
     setFrontsHidden(scene.frontsHidden);
     setDoorsOpen(scene.doorsOpen);
     setDrawersOpen(scene.drawersOpen);
-    setExplodeAmount(scene.explodeAmount);
-    setEasyView(scene.view);
-    onToast(isAr ? `المشهد: ${scene.name}` : `Scene: ${scene.name}`, "ok");
+    setExplode(scene.explodeAmount);
+    setView(scene.view);
   };
-
-  const addScene = () => {
-    const next = addEasyScene(scenes, {
-      view: cameraView,
-      frontsHidden,
-      doorsOpen,
-      drawersOpen,
-      explodeAmount,
+  const saveScene = () => {
+    const next = addPlaylistScene(scenes, {
+      view: cameraView, frontsHidden, doorsOpen, drawersOpen, explodeAmount: explode,
     });
     setScenes(next);
     setActiveSceneId(next[next.length - 1].id);
-    onToast(isAr ? "حُفظ المشهد الحالي" : "Saved current view as a scene", "ok");
+    onToast(T("render.addScene"), "ok");
   };
-
-  const recordClientVideo = async (opts: {
-    transition: "orbit" | "still";
-    doors: "sequence" | "all" | "none";
-    background: "daylight" | "evening";
-    durationSec: number;
-  }): Promise<{ url: string; mime: string } | null> => {
-    const canvases = [...document.querySelectorAll("canvas")].filter(
-      (c) => c.width > 300 && c.height > 200,
-    ) as HTMLCanvasElement[];
+  const realRender = async () => {
+    if (!viewerRef.current || renderBusy) return;
+    setRenderBusy(true);
+    try {
+      const url = await viewerRef.current.renderRealPng({
+        view: "iso", closedAssembled: true, widthPx: 2560,
+        onProgress: () => undefined,
+      });
+      if (!url) { onToast(T("app.error"), "warn"); return; }
+      setRenderUrl(url);
+      onToast(T("render.renderDone"), "ok");
+    } finally { setRenderBusy(false); }
+  };
+  const recordVideo = async () => {
+    if (videoBusy) return;
+    const canvases = [...document.querySelectorAll("canvas")].filter((c) => c.width > 300 && c.height > 200);
     const canvas = canvases.sort((a, b) => b.width * b.height - a.width * a.height)[0];
     if (!canvas || typeof canvas.captureStream !== "function" || typeof MediaRecorder === "undefined") {
-      onToast(isAr ? "تسجيل الفيديو غير متاح على هذا الجهاز" : "Video recording is not available on this device", "warn");
-      return null;
+      onToast(T("app.error"), "warn");
+      return;
     }
     const mime = ["video/mp4;codecs=avc1", "video/mp4", "video/webm;codecs=vp9", "video/webm"]
-      .find((m) => {
-        try { return MediaRecorder.isTypeSupported(m); } catch { return false; }
-      }) ?? "";
-    patchRoom({ showroomLighting: opts.background === "evening" ? "dramatic" : "daylight" });
-    setFrontsHidden(false);
-    setExplodeAmount(0);
-    setDoorsOpen(false);
-    setDrawersOpen(false);
-    setEasyView("iso");
-    if (opts.transition === "orbit") setVideoOrbit(true);
+      .find((m) => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } }) ?? "";
+    setVideoBusy(true);
+    setFrontsHidden(false); setExplode(0); setDoorsOpen(false); setDrawersOpen(false);
+    setView("iso"); setVideoOrbit(true);
     const stream = canvas.captureStream(30);
     const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
     const chunks: Blob[] = [];
@@ -1388,2090 +839,1203 @@ export function EasyModeWorkspace({
         resolve({ url: URL.createObjectURL(new Blob(chunks, { type })), mime: type });
       };
     });
-    const totalMs = Math.max(2000, Math.min(10000, opts.durationSec * 1000));
+    const seq = doorsOpeningSequence(placements, { staggerMs: 350, durationMs: 900, startAtMs: 1200 });
+    const totalMs = Math.max(4000, Math.min(10000, seq.totalMs + 1600));
     recorder.start(200);
-    const timers: number[] = [];
-    if (opts.doors === "sequence") {
-      timers.push(window.setTimeout(() => setDoorsOpen(true), totalMs * 0.35));
-      timers.push(window.setTimeout(() => setDrawersOpen(true), totalMs * 0.6));
-    } else if (opts.doors === "all") {
-      timers.push(window.setTimeout(() => { setDoorsOpen(true); setDrawersOpen(true); }, totalMs * 0.3));
-    }
+    const timers = [
+      window.setTimeout(() => setDoorsOpen(true), 1200),
+      window.setTimeout(() => setDrawersOpen(true), Math.min(totalMs - 1200, 1200 + seq.steps.length * 350)),
+    ];
     await new Promise((r) => window.setTimeout(r, totalMs));
     timers.forEach((t) => window.clearTimeout(t));
     recorder.stop();
     setVideoOrbit(false);
     const result = await done;
-    onToast(
-      result.mime.includes("mp4")
-        ? isAr ? "الفيديو جاهز (MP4)" : "Client video ready (MP4)"
-        : isAr ? "الفيديو جاهز (WebM على هذا الجهاز)" : "Client video ready (WebM on this device)",
-      "ok",
-    );
-    return result;
+    setVideoUrl(result.url);
+    setVideoMime(result.mime);
+    setVideoBusy(false);
+    onToast(`${T("render.videoReady")} (${result.mime.includes("mp4") ? "MP4" : "WebM"})`, "ok");
+  };
+  const quoteHtml = () => {
+    const b = normalizeBranding(branding);
+    const rows = quote.lines.map((l) => {
+      const label = l.kind === "accessory"
+        ? T(ACC_KEY[l.id.replace("accessory:", "")] ?? "room.accessories")
+        : l.kind === "sheet" ? T("material.plywood") : `${T("step.units")} · ${esc(l.id.replace("unit:", ""))}`;
+      return `<tr><td>${esc(label)}</td><td>${l.qty}</td><td>${formatMoney(l.unitPrice, quote.currency)}</td><td>${formatMoney(l.total, quote.currency)}</td></tr>`;
+    }).join("");
+    return `<!doctype html><html lang="${L}" dir="${easyDir(L)}"><head><meta charset="utf-8">
+<title>${esc(T("quote.title"))}</title><style>
+body{font-family:system-ui,sans-serif;margin:40px;color:#0f172a}h1{color:${b.color}}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #e2e8f0;padding:8px;text-align:start}
+.total{font-size:22px;font-weight:800;color:${b.color}}img.logo{max-height:64px}
+@media print{button{display:none}}</style></head><body>
+${b.logoDataUrl ? `<img class="logo" src="${b.logoDataUrl}" alt="">` : ""}
+<h1>${esc(b.companyName || T("quote.title"))}</h1>
+<p>${esc(T("quote.projectName"))}: <b>${esc(project.name)}</b> · ${new Date().toLocaleDateString()}</p>
+${renderUrl ? `<img src="${renderUrl}" style="width:100%;border-radius:12px" alt="">` : ""}
+<table><tr><th>${esc(T("quote.item"))}</th><th>${esc(T("quote.qty"))}</th><th>${esc(T("quote.unitPrice"))}</th><th>${esc(T("quote.lineTotal"))}</th></tr>${rows}</table>
+<p>${esc(T("quote.subtotal"))}: ${formatMoney(quote.subtotal, quote.currency)}</p>
+<p class="total">${esc(T("quote.total"))}: ${formatMoney(quote.grandTotal, quote.currency)}</p>
+<p>${esc(T("quote.priceValidity", { days: 30 }))}</p>
+<script>window.onload=()=>setTimeout(()=>window.print(),300)</script></body></html>`;
   };
 
-  const wizardOpenings = [
-    ...(room.openings ?? []).map((op) => ({
-      id: op.id,
-      label: `${op.kind === "window" ? (isAr ? "نافذة" : "Window") : op.kind === "door" ? (isAr ? "باب" : "Door") : op.kind} ${Math.round(op.widthMm / 10)}×${Math.round(op.heightMm / 10)} cm`,
-    })),
-    ...wizardDecor
-      .filter((f) => !f.id.startsWith("easy-wizard-cornice"))
-      .map((f) => ({ id: f.id, label: `${f.label} (${isAr ? "عرض فقط" : "display"})` })),
+  /* ---------- manufacturing exports ---------- */
+  const slug = (project.name || "project").toLowerCase().replace(/[^a-z0-9]+/g, "-") || "project";
+  const exportObjFile = () => downloadText(`${slug}.obj`, exportObj(boxesFromPlacements(placements), { unit: "m" }));
+  const exportDxfFile = () => downloadText(`${slug}-plan.dxf`, exportDxfPlan(boxesFromPlacements(placements)), "application/dxf");
+  const exportCutCsv = () => {
+    const rows = buildSimplePartsSummary(cabinets, settings, project);
+    const csv = ["cabinet,part,qty,size_mm,material",
+      ...rows.map((r) => [r.cabinetName, r.partName, r.quantity, r.sizeMm, r.materialLabel]
+        .map((v) => `"${String(v).replace(/"/g, '""')}"`).join(","))].join("\n");
+    downloadText(`${slug}-cut-list.csv`, csv, "text/csv;charset=utf-8");
+  };
+
+  const stepOrder: StepId[] = ["room", "units", "quote", "manufacturing"];
+  const goNext = () => {
+    if (step === "units" && unitsSub === "layout") { setUnitsSub("inside"); return; }
+    if (step === "units" && unitsSub === "inside") { setUnitsSub("materials"); return; }
+    if (step === "quote" && quoteSub === "render") { setQuoteSub("price"); return; }
+    if (step === "manufacturing" && makeSub === "cut") { setMakeSub("nesting"); return; }
+    if (step === "manufacturing" && makeSub === "nesting") { setMakeSub("cnc"); return; }
+    const i = stepOrder.indexOf(step);
+    if (i < stepOrder.length - 1) setStep(stepOrder[i + 1]);
+  };
+  const goBack = () => {
+    if (step === "units" && unitsSub === "materials") { setUnitsSub("inside"); return; }
+    if (step === "units" && unitsSub === "inside") { setUnitsSub("layout"); return; }
+    if (step === "quote" && quoteSub === "price") { setQuoteSub("render"); return; }
+    if (step === "manufacturing" && makeSub === "cnc") { setMakeSub("nesting"); return; }
+    if (step === "manufacturing" && makeSub === "nesting") { setMakeSub("cut"); return; }
+    const i = stepOrder.indexOf(step);
+    if (i > 0) setStep(stepOrder[i - 1]);
+  };
+  const isLast = step === "manufacturing" && makeSub === "cnc";
+
+  /* ================= side panel: ROOM ================= */
+  const roomPanel = (
+    <div className="space-y-3">
+      <Accordion title={T("room.title")} icon={Home} open={acc("roomType")} onToggle={() => toggleAcc("roomType")}>
+        <div className="grid grid-cols-3 gap-2">
+          {EASY_ROOM_TYPES.map((rt) => {
+            const Icon = ROOM_TYPE_ICON[rt.id];
+            const on = roomType === rt.id;
+            return (
+              <button key={rt.id} type="button" onClick={() => setRoomType(rt.id)}
+                className={`flex flex-col items-center gap-1.5 rounded-xl border px-1 py-3 text-[11.5px] font-bold transition ${on ? "border-amber-500 bg-amber-50 text-slate-900" : "border-slate-200 bg-white text-slate-600 hover:border-amber-300"}`}>
+                <Icon className={`h-6 w-6 ${on ? "text-amber-600" : "text-slate-400"}`} />
+                {T(ROOM_TYPE_KEY[rt.id])}
+              </button>
+            );
+          })}
+        </div>
+      </Accordion>
+
+      <Accordion title={`${T("room.walls")} · cm`} icon={Ruler} open={acc("walls")} onToggle={() => toggleAcc("walls")}>
+        <div className="grid grid-cols-3 gap-2">
+          <CmInput label={T("room.roomWidth")} mm={roomDims.width} onApply={(mm) => resizeRoom("width", mm)} />
+          <CmInput label={T("room.roomDepth")} mm={roomDims.depth} onApply={(mm) => resizeRoom("depth", mm)} />
+          <CmInput label={T("room.ceilingHeight")} mm={roomDims.height} onApply={(mm) => resizeRoom("height", mm)} />
+        </div>
+        <div className="mt-3 space-y-2.5">
+          <div>
+            <p className="mb-1.5 text-[11px] font-semibold text-slate-500">{T("room.floor")}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {FLOOR_OPTIONS.map((f) => (
+                <Chip key={f.id} on={(room.showroomFloor ?? "oak") === f.id}
+                  onClick={() => patchRoom({ showroomFloor: f.id, showWallsIn3D: true })}>
+                  <span className="h-3 w-3 rounded-full border border-slate-300" style={{ background: f.swatch }} />
+                  {T(f.key)}
+                </Chip>
+              ))}
+            </div>
+          </div>
+          <div>
+            <p className="mb-1.5 text-[11px] font-semibold text-slate-500">{T("room.ceiling")} · {T("room.lighting")}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {LIGHT_OPTIONS.map((l) => (
+                <Chip key={l.id} on={(room.showroomLighting ?? "daylight") === l.id}
+                  onClick={() => patchRoom({ showroomLighting: l.id, showWallsIn3D: true })}>
+                  <Lightbulb className="h-3.5 w-3.5" />{T(l.key)}
+                </Chip>
+              ))}
+              <Chip on={corniceOn} onClick={toggleCornice}>
+                {corniceOn && <Check className="h-3.5 w-3.5" />}{T("room.cornice")}
+              </Chip>
+            </div>
+          </div>
+        </div>
+      </Accordion>
+
+      <Accordion title={T("room.openings")} icon={AppWindow} open={acc("openings")} onToggle={() => toggleAcc("openings")}>
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={() => addOpening("window")}
+            className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
+            <AppWindow className="h-4 w-4 text-amber-600" />{T("room.addWindow")}
+          </button>
+          <button type="button" onClick={() => addOpening("door")}
+            className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
+            <DoorOpen className="h-4 w-4 text-amber-600" />{T("room.addDoor")}
+          </button>
+          <button type="button" onClick={() => addOpening("column")}
+            className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
+            <Columns3 className="h-4 w-4 text-amber-600" />{T("room.addColumn")}
+          </button>
+          <button type="button" onClick={() => addOpening("tv")}
+            className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
+            <Tv className="h-4 w-4 text-amber-600" />{T("room.addTv")}
+          </button>
+        </div>
+        {openingRows.length > 0 && (
+          <ul className="mt-2.5 space-y-1">
+            {openingRows.map((o) => (
+              <li key={o.id} className="flex items-center gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 text-[12px] font-semibold text-slate-700">
+                <span className="min-w-0 flex-1 truncate">{o.label}</span>
+                <button type="button" aria-label={T("action.delete")} onClick={() => removeOpeningRow(o.id)}
+                  className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600">
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Accordion>
+
+      <Accordion title={T("room.plan2d")} icon={LayoutGrid} open={acc("plan")} onToggle={() => toggleAcc("plan")}>
+        <MiniPlan cabinets={cabinets} roomW={roomDims.width} roomD={roomDims.depth}
+          selectedId={selected?.id ?? null} layerFilter={0} lang={L}
+          onSelect={pickCabinet} onMove={moveCabinetPlan} />
+      </Accordion>
+    </div>
+  );
+
+  /* ================= side panel: UNITS / Layout ================= */
+  const libraryEntries = easyUnitsInGroup(libraryGroup).filter((e) => {
+    const q = librarySearch.trim().toLowerCase();
+    if (!q) return true;
+    return T(LIBRARY_KEY[e.presetId] ?? "unit.base").toLowerCase().includes(q)
+      || e.labelEn.toLowerCase().includes(q) || e.labelAr.includes(q);
+  });
+  const unitsLayoutPanel = (
+    <div className="space-y-3">
+      <Accordion title={T("layout.presets")} icon={LayoutGrid} open={acc("layouts")} onToggle={() => toggleAcc("layouts")}>
+        <div className="grid grid-cols-2 gap-2">
+          {layoutsForRoomType(roomType).map((preset) => (
+            <div key={preset.id} className="rounded-xl border border-slate-200 bg-white p-2">
+              <svg viewBox="0 0 100 84" className="h-16 w-full rounded-md bg-[#f6f1e7]" aria-hidden>
+                {preset.thumb.map((b, i) => (
+                  <rect key={i} x={b.x} y={b.y} width={b.w} height={b.h} rx={2}
+                    fill={b.tone === "tv" ? "#111827" : b.tone === "island" ? "#f59e0b" : b.tone === "tall" ? "#a9743f" : "#c9a876"}
+                    stroke="#94a3b8" strokeWidth={0.8} />
+                ))}
+              </svg>
+              <p className="mt-1.5 truncate text-[12px] font-bold text-slate-800">{T(PRESET_KEY[preset.id])}</p>
+              <div className="mt-1.5 flex gap-1">
+                <button type="button" onClick={() => applyLayout(preset.id, "replace")}
+                  className={`flex-1 rounded-md border px-1 py-1 text-[11px] font-bold ${YELLOW}`}>
+                  {T("layout.replaceAll")}
+                </button>
+                <button type="button" onClick={() => applyLayout(preset.id, "add")}
+                  className={`rounded-md border px-2 py-1 text-[11px] font-bold ${GHOST}`} title={T("layout.addToRoom")}>
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+        <button type="button" onClick={autoFiller}
+          className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12.5px] font-bold ${DARK_BTN}`}>
+          <Sparkles className="h-4 w-4" />{T("filler.auto")}
+        </button>
+      </Accordion>
+
+      <Accordion title={T("library.title")} icon={Boxes} open={acc("library")} onToggle={() => toggleAcc("library")}>
+        <label className="mb-2 flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2">
+          <Search className="h-4 w-4 shrink-0 text-slate-400" />
+          <input value={librarySearch} onChange={(e) => setLibrarySearch(e.target.value)}
+            placeholder={T("library.searchUnits")}
+            className="w-full min-w-0 bg-transparent py-1.5 text-[12.5px] outline-none" />
+        </label>
+        <div className="mb-2 flex flex-wrap gap-1">
+          {EASY_UNIT_GROUPS.map((g) => (
+            <Chip key={g.id} on={libraryGroup === g.id} onClick={() => setLibraryGroup(g.id)}>
+              {T(GROUP_KEY[g.id])}
+            </Chip>
+          ))}
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          {libraryEntries.map((entry) => (
+            <button key={entry.presetId} type="button" onClick={() => addFromLibrary(entry.presetId)}
+              className="rounded-xl border border-slate-200 bg-white p-2 text-start transition hover:border-amber-400 hover:bg-amber-50">
+              <UnitThumb group={entry.group} color={selected?.roomFinishColor ?? "#e8dcc8"} />
+              <p className="truncate text-[12px] font-bold text-slate-800">{T(LIBRARY_KEY[entry.presetId] ?? "unit.base")}</p>
+              <p className="text-[11px] font-semibold text-slate-400" dir="ltr">{entry.defaultCm}</p>
+            </button>
+          ))}
+        </div>
+        <button type="button" onClick={() => setDrawOpen(true)}
+          className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-[13px] font-extrabold ${YELLOW}`}>
+          <Pencil className="h-4 w-4" />{T("library.drawUnit")}
+        </button>
+      </Accordion>
+
+      <Accordion title={T("corner.title")} icon={Columns3} open={acc("corner")} onToggle={() => toggleAcc("corner")}>
+        <div className="grid grid-cols-3 gap-2">
+          <NumInput label={T("corner.angle")} value={cornerAngle} suffix="°"
+            onApply={(v) => setCornerAngle(Math.max(30, Math.min(170, v)))} />
+          <CmInput label={T("corner.legA")} mm={cornerLegA} onApply={setCornerLegA} minMm={300} maxMm={2400} />
+          <CmInput label={T("corner.legB")} mm={cornerLegB} onApply={setCornerLegB} minMm={300} maxMm={2400} />
+        </div>
+        <label className="mt-2.5 flex items-center gap-2 text-[12.5px] font-semibold text-slate-700">
+          <input type="checkbox" checked={cornerColumn} onChange={(e) => setCornerColumn(e.target.checked)}
+            className="h-4 w-4 accent-amber-500" />
+          {T("corner.columnCutout")}
+        </label>
+        {cornerColumn && (
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <CmInput label={T("corner.columnWidth")} mm={cornerColW} onApply={setCornerColW} minMm={100} maxMm={1200} />
+            <CmInput label={T("corner.columnDepth")} mm={cornerColD} onApply={setCornerColD} minMm={100} maxMm={1200} />
+          </div>
+        )}
+        <p className="mt-2 text-[12px] font-semibold text-slate-600">
+          {T("corner.frontOpening")}: <b dir="ltr">{cm(cornerSpec.frontOpeningMm)} cm</b>
+        </p>
+        {cornerSpec.warnings.map((w) => (
+          <p key={w} className="mt-1.5 flex gap-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[11.5px] font-semibold text-amber-800">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{w}
+          </p>
+        ))}
+        <button type="button" onClick={addCornerUnit}
+          className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12.5px] font-bold ${YELLOW}`}>
+          <Plus className="h-4 w-4" />{T("corner.addCorner")}
+        </button>
+      </Accordion>
+
+      <Accordion title={T("room.plan2d")} icon={Move} open={acc("plan")} onToggle={() => toggleAcc("plan")}>
+        <MiniPlan cabinets={cabinets} roomW={roomDims.width} roomD={roomDims.depth}
+          selectedId={selected?.id ?? null} layerFilter={layerFilter} lang={L}
+          onSelect={pickCabinet} onMove={moveCabinetPlan} />
+      </Accordion>
+    </div>
+  );
+
+  /* ================= side panel: UNITS / Inside ================= */
+  const unitsInsidePanel = (
+    <div className="space-y-3">
+      <Accordion title={T("inspector.title")} icon={Pencil} open={acc("selected")} onToggle={() => toggleAcc("selected")}>
+        {selected ? (
+          <div className="space-y-2.5">
+            <p className="truncate text-[13px] font-extrabold text-slate-900">{selected.name}</p>
+            <p className="rounded-lg bg-teal-50 px-2.5 py-1.5 text-[12px] font-bold text-teal-900">
+              {easyInsideText(selected)}
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              <CmInput label={T("inspector.width")} mm={selected.width} minMm={200} maxMm={3000}
+                onApply={(mm) => updateSelected((c) => ({ ...c, width: mm }))} />
+              <CmInput label={T("inspector.height")} mm={selected.height} minMm={200} maxMm={3000}
+                onApply={(mm) => updateSelected((c) => ({ ...c, height: mm }))} />
+              <CmInput label={T("inspector.carcassDepth")} mm={selected.depth} minMm={150} maxMm={1000}
+                onApply={(mm) => updateSelected((c) => ({ ...c, depth: mm }))} />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <CmInput label={T("inspector.elevation")} mm={selected.layout?.y ?? 0} minMm={0} maxMm={2800}
+                onApply={(mm) => updateSelected((c) => ({ ...c, layout: { x: c.layout?.x ?? 0, y: mm } }))} />
+              <CmInput label={T("inspector.positionX")} mm={selected.plan?.x ?? selected.layout?.x ?? 0} minMm={0} maxMm={12000}
+                onApply={(mm) => updateSelected((c) => ({
+                  ...c, plan: { ...c.plan, x: mm, z: c.plan?.z ?? 0 },
+                  layout: { x: mm, y: c.layout?.y ?? 0 },
+                }))} />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <Chip onClick={() => updateSelected((c) => ({
+                ...c, plan: { ...c.plan, x: c.plan?.x ?? 0, z: c.plan?.z ?? 0, rotDeg: ((c.plan?.rotDeg ?? 0) + 90) % 360 },
+              }))}>
+                <RotateCw className="h-3.5 w-3.5" />{T("action.rotate")}
+              </Chip>
+              <Chip on={selected.hasFronts !== false}
+                onClick={() => updateSelected((c) => ({ ...c, hasFronts: c.hasFronts === false }))}>
+                {T("inspector.hasFronts")}
+              </Chip>
+              <Chip on={selected.hasBack !== false}
+                onClick={() => updateSelected((c) => ({ ...c, hasBack: c.hasBack === false }))}>
+                {T("inspector.hasBack")}
+              </Chip>
+              <Chip on={selected.hasToeKick}
+                onClick={() => updateSelected((c) => ({ ...c, hasToeKick: !c.hasToeKick }))}>
+                {T("room.toeKick")}
+              </Chip>
+            </div>
+          </div>
+        ) : (
+          <p className="text-[12.5px] font-semibold text-slate-500">{T("validation.noUnits")}</p>
+        )}
+      </Accordion>
+
+      <Accordion title={T("inside.title")} icon={Boxes} open={acc("inside")} onToggle={() => toggleAcc("inside")}>
+        <div className="grid grid-cols-2 gap-1.5">
+          {EASY_INSIDE_PRESETS.map((p) => {
+            const count = p.id.match(/(\d)$/)?.[1];
+            return (
+              <button key={p.id} type="button" disabled={!selected} onClick={() => applyInside(p.id)}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-2 text-start text-[12px] font-bold text-slate-700 transition hover:border-amber-400 hover:bg-amber-50 disabled:opacity-40">
+                {count ? `${count} ` : ""}{T(INSIDE_KEY[p.id])}
+              </button>
+            );
+          })}
+        </div>
+      </Accordion>
+
+      <Accordion title={T("view.layers")} icon={Layers} open={acc("view")} onToggle={() => toggleAcc("view")}>
+        <p className="mb-1.5 text-[11px] font-semibold text-slate-500">{T("view.layerFilter")}</p>
+        <div className="flex flex-wrap gap-1.5">
+          <Chip on={layerFilter === 0} onClick={() => setLayerFilter(0)}>{T("view.showAllLayers")}</Chip>
+          {EASY_LAYER_META.map((m) => (
+            <Chip key={m.id} on={layerFilter === m.id}
+              onClick={() => setLayerFilter(layerFilter === m.id ? 0 : m.id)}>
+              <span className="h-2.5 w-2.5 rounded-full" style={{ background: m.color }} />
+              {T(LAYER_KEY[m.id])} · {layerResult.counts[m.id]}
+            </Chip>
+          ))}
+        </div>
+        <label className="mt-3 block">
+          <span className="mb-1 block text-[11px] font-semibold text-slate-500">{T("view.separateLayers")}</span>
+          <input type="range" min={0} max={1} step={0.05} value={layerSeparate} dir="ltr"
+            onChange={(e) => setLayerSeparate(Number(e.target.value))}
+            className="w-full accent-amber-500" />
+        </label>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          <Chip on={frontsHidden} onClick={() => setFrontsHidden((v) => !v)}>
+            {frontsHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            {T(frontsHidden ? "view.showFronts" : "view.hideFronts")}
+          </Chip>
+          <Chip on={doorsOpen} onClick={() => setDoorsOpen((v) => !v)}>{T(doorsOpen ? "view.closeDoors" : "view.openDoors")}</Chip>
+          <Chip on={drawersOpen} onClick={() => setDrawersOpen((v) => !v)}>{T(drawersOpen ? "view.closeDrawers" : "view.openDrawers")}</Chip>
+        </div>
+        <label className="mt-3 block">
+          <span className="mb-1 block text-[11px] font-semibold text-slate-500">{T("view.explodeAmount")}</span>
+          <input type="range" min={0} max={1} step={0.05} value={explode} dir="ltr"
+            onChange={(e) => setExplode(Number(e.target.value))} className="w-full accent-amber-500" />
+        </label>
+      </Accordion>
+    </div>
+  );
+
+  /* ================= side panel: UNITS / Materials ================= */
+  const unitsMaterialsPanel = (
+    <div className="space-y-3">
+      <Accordion title={T("material.title")} icon={Palette} open={acc("materials")} onToggle={() => toggleAcc("materials")}>
+        <p className="mb-1.5 text-[11px] font-semibold text-slate-500">{T("material.role")}</p>
+        <div className="mb-2.5 flex flex-wrap gap-1.5">
+          {EASY_MATERIAL_ROLES.map((r) => (
+            <Chip key={r.id} on={materialRole === r.id} onClick={() => setMaterialRole(r.id)}>
+              {T(ROLE_KEY[r.id])}
+            </Chip>
+          ))}
+        </div>
+        <div className="mb-2.5 flex flex-wrap gap-1.5">
+          <Chip on={materialScope === "selected"} onClick={() => setMaterialScope("selected")}>{T("material.applyToUnit")}</Chip>
+          <Chip on={materialScope === "layer"} onClick={() => setMaterialScope("layer")}>{T("material.applyToLayer")}</Chip>
+          <Chip on={materialScope === "all"} onClick={() => setMaterialScope("all")}>{T("material.applyToAll")}</Chip>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {EASY_MATERIAL_SWATCHES.map((s) => (
+            <button key={s.id} type="button" onClick={() => applyMaterial(s)}
+              className="rounded-xl border border-slate-200 bg-white p-1.5 text-center transition hover:border-amber-400">
+              <span className="block h-9 rounded-lg border border-slate-200" style={{ background: s.color }} />
+              <span className="mt-1 block truncate text-[11px] font-bold text-slate-700">
+                {T(SWATCH_KEY[s.id] ?? "material.colour")}
+              </span>
+            </button>
+          ))}
+        </div>
+        <p className="mt-2.5 mb-1.5 text-[11px] font-semibold text-slate-500">{T("hardware.handles")}</p>
+        <div className="flex flex-wrap gap-1.5">
+          {HANDLE_STYLES.map((h) => (
+            <Chip key={h.id} on={selected?.handleStyle === h.id}
+              onClick={() => onSetCabinets(cabinets.map((c) => ({ ...c, handleStyle: h.id })))}>
+              {T(h.key)}
+            </Chip>
+          ))}
+          {HANDLE_FINISHES.map((f) => (
+            <button key={f.id} type="button" title={f.id}
+              onClick={() => onSetCabinets(cabinets.map((c) => ({ ...c, handleFinish: f.id })))}
+              className={`h-7 w-7 rounded-full border-2 ${selected?.handleFinish === f.id ? "border-amber-500" : "border-slate-200"}`}
+              style={{ background: f.swatch }} />
+          ))}
+        </div>
+      </Accordion>
+
+      <Accordion title={T("acc.title")} icon={Wrench} open={acc("accessories")} onToggle={() => toggleAcc("accessories")}>
+        <ul className="space-y-1">
+          {ACCESSORY_CATALOG.map((a) => {
+            const on = accessorySel.some((s) => s.accessoryId === a.id);
+            const line = accessoryLines.find((l) => l.accessoryId === a.id);
+            return (
+              <li key={a.id}>
+                <label className={`flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-[12px] font-semibold ${on ? "bg-amber-50 text-slate-900" : "text-slate-600 hover:bg-slate-50"}`}>
+                  <input type="checkbox" checked={on} onChange={(e) => toggleAccessory(a.id, e.target.checked)}
+                    className="h-4 w-4 shrink-0 accent-amber-500" />
+                  <span className="min-w-0 flex-1 truncate">{T(ACC_KEY[a.id] ?? "room.accessories")}</span>
+                  {line && <span className="shrink-0 text-[11px] text-slate-400" dir="ltr">×{line.qty}</span>}
+                </label>
+              </li>
+            );
+          })}
+        </ul>
+      </Accordion>
+    </div>
+  );
+
+  /* ================= side panel: QUOTE / Render ================= */
+  const quoteRenderPanel = (
+    <div className="space-y-3">
+      <Accordion title={T("render.scenes")} icon={Play} open={acc("scenes")} onToggle={() => toggleAcc("scenes")}>
+        <div className="flex flex-wrap gap-1.5">
+          {scenes.map((s, i) => (
+            <span key={s.id} className="inline-flex items-center">
+              <Chip on={activeSceneId === s.id} onClick={() => applyScene(s)}>
+                {T("render.scene")} {i + 1}
+              </Chip>
+              <button type="button" title={T("action.duplicate")}
+                onClick={() => setScenes(duplicatePlaylistScene(scenes, s.id))}
+                className="rounded p-1 text-slate-400 hover:text-slate-700"><Copy className="h-3.5 w-3.5" /></button>
+              <button type="button" title={T("render.deleteScene")}
+                onClick={() => setScenes(removePlaylistScene(scenes, s.id))}
+                className="rounded p-1 text-slate-400 hover:text-red-600"><Trash2 className="h-3.5 w-3.5" /></button>
+            </span>
+          ))}
+          <Chip onClick={saveScene}><Plus className="h-3.5 w-3.5" />{T("render.addScene")}</Chip>
+        </div>
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          <Chip on={frontsHidden} onClick={() => setFrontsHidden((v) => !v)}>{T(frontsHidden ? "view.showFronts" : "view.hideFronts")}</Chip>
+          <Chip on={doorsOpen} onClick={() => setDoorsOpen((v) => !v)}>{T(doorsOpen ? "view.closeDoors" : "view.openDoors")}</Chip>
+          <Chip on={drawersOpen} onClick={() => setDrawersOpen((v) => !v)}>{T(drawersOpen ? "view.closeDrawers" : "view.openDrawers")}</Chip>
+        </div>
+      </Accordion>
+
+      <Accordion title={T("render.title")} icon={Camera} open={acc("render")} onToggle={() => toggleAcc("render")}>
+        <button type="button" disabled={renderBusy} onClick={() => void realRender()}
+          className={`flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-[13px] font-extrabold disabled:opacity-50 ${YELLOW}`}>
+          <Camera className="h-4 w-4" />{renderBusy ? T("render.rendering") : T("render.renderRealImage")}
+        </button>
+        {renderUrl && (
+          <div className="mt-2.5">
+            <img src={renderUrl} alt={T("render.title")} className="w-full rounded-lg border border-slate-200" />
+            <button type="button" onClick={() => downloadUrl(renderUrl, `${slug}-render.png`)}
+              className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12.5px] font-bold ${GHOST}`}>
+              <Download className="h-4 w-4" />{T("render.downloadRender")}
+            </button>
+          </div>
+        )}
+        <button type="button" disabled={videoBusy} onClick={() => void recordVideo()}
+          className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-[13px] font-extrabold disabled:opacity-50 ${DARK_BTN}`}>
+          <Video className="h-4 w-4" />{videoBusy ? T("render.recording") : `${T("render.clientVideo")} · MP4/WebM`}
+        </button>
+        {videoUrl && (
+          <div className="mt-2.5">
+            <video src={videoUrl} controls className="w-full rounded-lg border border-slate-200" />
+            <button type="button"
+              onClick={() => downloadUrl(videoUrl, `${slug}-video.${videoMime.includes("mp4") ? "mp4" : "webm"}`)}
+              className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12.5px] font-bold ${GHOST}`}>
+              <Download className="h-4 w-4" />{T("render.downloadVideo")}
+            </button>
+          </div>
+        )}
+      </Accordion>
+
+      <Accordion title={T("brand.title")} icon={Palette} open={acc("branding")} onToggle={() => toggleAcc("branding")}>
+        <label className="block">
+          <span className="mb-1 block text-[11px] font-semibold text-slate-500">{T("brand.companyName")}</span>
+          <input value={branding.companyName}
+            onChange={(e) => setBranding(normalizeBranding({ ...branding, companyName: e.target.value }))}
+            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[13px] font-semibold outline-none focus:border-amber-500 focus:bg-white" />
+        </label>
+        <div className="mt-2.5 flex items-center gap-2">
+          <label className="flex items-center gap-2 text-[12px] font-semibold text-slate-600">
+            <input type="color" value={branding.color}
+              onChange={(e) => setBranding(normalizeBranding({ ...branding, color: e.target.value }))}
+              className="h-9 w-12 cursor-pointer rounded border border-slate-200 bg-white p-0.5" />
+            {T("brand.brandColour")}
+          </label>
+          <label className={`flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
+            <Download className="h-4 w-4 rotate-180" />{T("brand.uploadLogo")}
+            <input type="file" accept="image/*" className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (!f) return;
+                const reader = new FileReader();
+                reader.onload = () => setBranding(normalizeBranding({ ...branding, logoDataUrl: String(reader.result) }));
+                reader.readAsDataURL(f);
+                e.target.value = "";
+              }} />
+          </label>
+        </div>
+        {branding.logoDataUrl && (
+          <div className="mt-2 flex items-center gap-2">
+            <img src={branding.logoDataUrl} alt={T("brand.logo")} className="h-10 rounded border border-slate-200 bg-white object-contain px-1" />
+            <button type="button" onClick={() => setBranding(normalizeBranding({ ...branding, logoDataUrl: null }))}
+              className="text-[12px] font-bold text-red-600">{T("brand.removeLogo")}</button>
+          </div>
+        )}
+      </Accordion>
+    </div>
+  );
+
+  /* ================= side panel: QUOTE / Price ================= */
+  const quotePricePanel = (
+    <div className="space-y-3">
+      <Accordion title={T("quote.estimate")} icon={Receipt} open={acc("pricing")} onToggle={() => toggleAcc("pricing")}>
+        <p className="mb-1.5 text-[11px] font-semibold text-slate-500">{T("quote.pricePerUnit")}</p>
+        <div className="grid grid-cols-2 gap-2">
+          {Object.keys(unitPrices).filter((k) => placements.some((p) => p.type === k)).map((k) => (
+            <NumInput key={k} label={`${T("step.units")} · ${k}`} value={unitPrices[k]}
+              onApply={(v) => setUnitPrices((s) => ({ ...s, [k]: Math.max(0, v) }))} />
+          ))}
+        </div>
+        <div className="mt-2.5 grid grid-cols-2 gap-2">
+          <NumInput label={`${T("quote.pricePerSheet")} · ${T("material.plywood")}`} value={sheetPrices.plywood}
+            onApply={(v) => setSheetPrices((s) => ({ ...s, plywood: Math.max(0, v) }))} />
+          <label className="block">
+            <span className="mb-1 block text-[11px] font-semibold text-slate-500">{T("quote.currency")}</span>
+            <input dir="ltr" value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase().slice(0, 4))}
+              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-center text-sm font-bold outline-none focus:border-amber-500 focus:bg-white" />
+          </label>
+          <NumInput label={T("quote.discountPct")} value={discountPct} suffix="%"
+            onApply={(v) => setDiscountPct(Math.max(0, Math.min(100, v)))} />
+          <NumInput label={T("quote.vatPct")} value={vatPct} suffix="%"
+            onApply={(v) => setVatPct(Math.max(0, Math.min(100, v)))} />
+        </div>
+        <p className="mt-2 text-[11.5px] font-semibold text-slate-500">
+          {T("quote.sheetEstimate")}: {price.sheetEstimate} · {T("quote.partCount")}: {price.partCount} ·{" "}
+          {T("quote.doorCount")}: {price.doorCount} · {T("quote.drawerCount")}: {price.drawerCount}
+        </p>
+      </Accordion>
+
+      <Accordion title={T("quote.preview")} icon={FileText} open={acc("quoteTable")} onToggle={() => toggleAcc("quoteTable")}>
+        <div className="overflow-hidden rounded-xl border border-slate-200">
+          <div className="px-3 py-2.5" style={{ background: branding.color }}>
+            <p className="truncate text-[14px] font-extrabold text-white">
+              {branding.companyName || T("quote.title")}
+            </p>
+            <p className="truncate text-[11.5px] font-semibold text-white/85">{project.name}</p>
+          </div>
+          <table className="w-full text-[12px]">
+            <thead>
+              <tr className="bg-slate-50 text-slate-500">
+                <th className="px-2.5 py-1.5 text-start font-semibold">{T("quote.item")}</th>
+                <th className="px-1 py-1.5 font-semibold">{T("quote.qty")}</th>
+                <th className="px-2.5 py-1.5 text-end font-semibold">{T("quote.lineTotal")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {quote.lines.map((l) => (
+                <tr key={l.id} className="border-t border-slate-100">
+                  <td className="max-w-[150px] truncate px-2.5 py-1.5 font-semibold text-slate-700">
+                    {l.kind === "accessory"
+                      ? T(ACC_KEY[l.id.replace("accessory:", "")] ?? "room.accessories")
+                      : l.kind === "sheet" ? T("material.plywood") : `${T("step.units")} · ${l.id.replace("unit:", "")}`}
+                  </td>
+                  <td className="px-1 py-1.5 text-center text-slate-500" dir="ltr">{l.qty}</td>
+                  <td className="px-2.5 py-1.5 text-end font-bold text-slate-800" dir="ltr">
+                    {formatMoney(l.total, quote.currency)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="space-y-0.5 border-t border-slate-200 bg-slate-50 px-3 py-2.5 text-[12px] font-semibold text-slate-600">
+            <p className="flex justify-between"><span>{T("quote.unitsTotal")}</span><span dir="ltr">{formatMoney(quote.unitsTotal, quote.currency)}</span></p>
+            <p className="flex justify-between"><span>{T("quote.sheetsTotal")}</span><span dir="ltr">{formatMoney(quote.sheetsTotal, quote.currency)}</span></p>
+            <p className="flex justify-between"><span>{T("quote.accessoriesTotal")}</span><span dir="ltr">{formatMoney(quote.accessoriesTotal, quote.currency)}</span></p>
+            <p className="flex justify-between text-[15px] font-extrabold text-slate-900">
+              <span>{T("quote.total")}</span><span dir="ltr">{formatMoney(quote.grandTotal, quote.currency)}</span>
+            </p>
+          </div>
+        </div>
+        <button type="button" onClick={() => openPrintWindow(quoteHtml())}
+          className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-[13px] font-extrabold ${YELLOW}`}>
+          <Printer className="h-4 w-4" />{T("quote.exportPdf")}
+        </button>
+        <button type="button"
+          onClick={() => { void onShareLink().then((ok) => onToast(T("quote.sendQuote"), ok ? "ok" : "warn")); }}
+          className={`mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12.5px] font-bold ${GHOST}`}>
+          {T("quote.sendQuote")}
+        </button>
+      </Accordion>
+    </div>
+  );
+
+  /* ================= side panel: MANUFACTURING ================= */
+  const validationPanel = (
+    <Accordion title={T("validation.title")} icon={Check} open={acc("validation")} onToggle={() => toggleAcc("validation")}>
+      {cabinets.length === 0 && (
+        <p className="flex gap-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[12px] font-semibold text-amber-800">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{T("validation.noUnits")}
+        </p>
+      )}
+      {blockedCabs.length > 0 ? (
+        <p className="flex gap-1.5 rounded-lg bg-red-50 px-2 py-1.5 text-[12px] font-bold text-red-700">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          {T("make.cncBlockedWarning", { count: blockedCabs.length })}
+        </p>
+      ) : cabinets.length > 0 && (
+        <p className="flex gap-1.5 rounded-lg bg-emerald-50 px-2 py-1.5 text-[12px] font-bold text-emerald-700">
+          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />{T("make.noBlocked")}
+        </p>
+      )}
+      <ul className="mt-1.5 space-y-1">
+        {playlistWarnings.map((w, i) => (
+          <li key={`${w.code}-${i}`} className={`flex gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] font-semibold ${w.severity === "error" ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-800"}`}>
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{w.messageEn}
+          </li>
+        ))}
+        {easyWarnings.map((w) => (
+          <li key={w.id} className="flex gap-1.5 rounded-lg bg-amber-50 px-2 py-1.5 text-[11.5px] font-semibold text-amber-800">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />{L === "ar" ? w.messageAr : w.messageEn}
+          </li>
+        ))}
+      </ul>
+      {playlistWarnings.length === 0 && easyWarnings.length === 0 && cabinets.length > 0 && (
+        <p className="mt-1 text-[12px] font-semibold text-slate-500">{T("make.readyToCut")} · {T("make.checkBeforeCutting")}</p>
+      )}
+    </Accordion>
+  );
+  const makePanel = (
+    <div className="space-y-3">
+      {makeSub === "cut" && (
+        <Accordion title={T("make.cutList")} icon={Scissors} open={acc("cut")} onToggle={() => toggleAcc("cut")}>
+          <div className="grid grid-cols-3 gap-2 text-center">
+            {[
+              { label: T("quote.cabinetCount"), value: cabinets.length },
+              { label: T("make.partCount"), value: price.partCount },
+              { label: T("make.sheetCount"), value: price.sheetEstimate },
+            ].map((s) => (
+              <div key={s.label} className="rounded-xl bg-slate-50 px-1 py-2.5">
+                <p className="text-lg font-extrabold text-slate-900" dir="ltr">{s.value}</p>
+                <p className="truncate text-[10.5px] font-semibold text-slate-500">{s.label}</p>
+              </div>
+            ))}
+          </div>
+          <ul className="mt-2.5 max-h-56 space-y-1 overflow-y-auto pe-1">
+            {simpleRows.slice(0, 60).map((r, i) => (
+              <li key={i} className="flex items-center gap-2 rounded-lg bg-slate-50 px-2 py-1.5 text-[11.5px]">
+                <span className="min-w-0 flex-1 truncate font-semibold text-slate-700">{r.cabinetName} · {r.partName}</span>
+                <span className="shrink-0 font-bold text-slate-500" dir="ltr">{r.sizeCm} ×{r.quantity}</span>
+              </li>
+            ))}
+          </ul>
+          <button type="button" onClick={exportCutCsv}
+            className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12.5px] font-bold ${GHOST}`}>
+            <Download className="h-4 w-4" />{T("make.exportCsv")}
+          </button>
+        </Accordion>
+      )}
+      {makeSub === "nesting" && (
+        <Accordion title={T("make.nesting")} icon={Grid2x2} open={acc("nesting")} onToggle={() => toggleAcc("nesting")}>
+          <div className="grid grid-cols-2 gap-2 text-center">
+            <div className="rounded-xl bg-slate-50 px-1 py-2.5">
+              <p className="text-lg font-extrabold text-slate-900" dir="ltr">{price.sheetEstimate}</p>
+              <p className="text-[10.5px] font-semibold text-slate-500">{T("make.sheetCount")}</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 px-1 py-2.5">
+              <p className="text-lg font-extrabold text-slate-900" dir="ltr">{price.partCount}</p>
+              <p className="text-[10.5px] font-semibold text-slate-500">{T("make.partCount")}</p>
+            </div>
+          </div>
+          <p className="mt-2 text-[12px] font-semibold text-slate-500" dir="ltr">
+            {settings.sheetW}×{settings.sheetH} mm
+          </p>
+          <button type="button" onClick={() => onOpenPack?.()}
+            className={`mt-2.5 flex w-full items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-[13px] font-extrabold ${YELLOW}`}>
+            <Package className="h-4 w-4" />{T("make.workshopPack")}
+          </button>
+        </Accordion>
+      )}
+      {makeSub === "cnc" && (
+        <Accordion title={T("make.cnc")} icon={Factory} open={acc("cnc")} onToggle={() => toggleAcc("cnc")}>
+          {blockedCabs.length > 0 ? (
+            <div className="rounded-xl bg-red-50 px-3 py-2.5 text-red-700">
+              <p className="flex items-center gap-1.5 text-[14px] font-extrabold">
+                <AlertTriangle className="h-4 w-4" />{T("make.cncBlocked")}
+              </p>
+              <p className="mt-1 text-[12px] font-semibold">{T("make.blockedCount", { count: blockedCabs.length })}</p>
+              <ul className="mt-1.5 space-y-0.5 text-[11.5px] font-semibold">
+                {blockedCabs.slice(0, 8).map((c) => <li key={c.id} className="truncate">· {c.name}</li>)}
+              </ul>
+            </div>
+          ) : (
+            <p className="flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2.5 text-[13px] font-extrabold text-emerald-700">
+              <Check className="h-4 w-4" />{T("make.readyToCut")}
+            </p>
+          )}
+          <div className="mt-2.5 grid grid-cols-2 gap-2">
+            <button type="button" onClick={exportDxfFile}
+              className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
+              <Download className="h-4 w-4" />{T("make.exportDxfPlan")}
+            </button>
+            <button type="button" onClick={exportObjFile}
+              className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${GHOST}`}>
+              <Download className="h-4 w-4" />{T("make.exportObj")}
+            </button>
+            <button type="button" onClick={() => onOpenPack?.()}
+              className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-extrabold ${YELLOW}`}>
+              <Package className="h-4 w-4" />{T("make.workshopPack")}
+            </button>
+            <button type="button" onClick={() => onOpenAudit?.()}
+              className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[12px] font-bold ${auditAlertLevel === "err" ? "border-red-300 bg-red-50 text-red-700" : GHOST}`}>
+              <Check className="h-4 w-4" />{T("make.audit")}
+            </button>
+          </div>
+        </Accordion>
+      )}
+      {validationPanel}
+    </div>
+  );
+
+  const sidePanel = step === "room" ? roomPanel
+    : step === "units" ? (unitsSub === "layout" ? unitsLayoutPanel : unitsSub === "inside" ? unitsInsidePanel : unitsMaterialsPanel)
+    : step === "quote" ? (quoteSub === "render" ? quoteRenderPanel : quotePricePanel)
+    : makePanel;
+
+  /* ================= layout ================= */
+  const stepGroups: Array<{ id: StepId; key: EasyKey; icon: typeof Home; subs: Array<{ id: string; key: EasyKey; on: boolean; go: () => void }> }> = [
+    { id: "room", key: "step.room", icon: Home, subs: [] },
+    {
+      id: "units", key: "step.units", icon: Boxes,
+      subs: [
+        { id: "layout", key: "step.layout", on: unitsSub === "layout", go: () => setUnitsSub("layout") },
+        { id: "inside", key: "step.inside", on: unitsSub === "inside", go: () => setUnitsSub("inside") },
+        { id: "materials", key: "step.materials", on: unitsSub === "materials", go: () => setUnitsSub("materials") },
+      ],
+    },
+    {
+      id: "quote", key: "step.quote", icon: Receipt,
+      subs: [
+        { id: "render", key: "step.render", on: quoteSub === "render", go: () => setQuoteSub("render") },
+        { id: "price", key: "step.price", on: quoteSub === "price", go: () => setQuoteSub("price") },
+      ],
+    },
+    {
+      id: "manufacturing", key: "step.manufacturing", icon: Factory,
+      subs: [
+        { id: "cut", key: "make.cutList", on: makeSub === "cut", go: () => setMakeSub("cut") },
+        { id: "nesting", key: "make.nesting", on: makeSub === "nesting", go: () => setMakeSub("nesting") },
+        { id: "cnc", key: "make.cnc", on: makeSub === "cnc", go: () => setMakeSub("cnc") },
+      ],
+    },
   ];
-
-  // Theme-adaptive frosted glass surface classes
-  const glassPanel = isDramatic
-    ? "bg-slate-950/78 border-white/12 text-slate-100 shadow-[0_20px_50px_rgba(0,0,0,0.45)]"
-    : "bg-white/82 border-slate-900/10 text-slate-900 shadow-[0_16px_40px_rgba(15,23,42,0.12)]";
-  const subtleText = isDramatic ? "text-slate-400" : "text-slate-500";
-  const dividerClass = isDramatic ? "border-white/10" : "border-slate-900/10";
-  const chipIdle = isDramatic
-    ? "bg-white/6 hover:bg-white/12 text-slate-200 border-white/10"
-    : "bg-slate-900/4 hover:bg-slate-900/8 text-slate-700 border-slate-900/10";
-  const chipActive = isDramatic
-    ? "bg-amber-400 text-slate-950 border-amber-300"
-    : "bg-slate-900 text-white border-slate-900";
-
-  const firstCol = selectedCab?.rows[0]?.columns[0];
-  const currentDoorCount =
-    !selectedCab || selectedCab.hasFronts === false || !firstCol?.door
-      ? 0
-      : firstCol.door.type === "double" || firstCol.door.type === "sliding"
-        ? 2
-        : 1;
-  const activeDrawers = firstCol?.drawers ?? [];
+  const helpKey: EasyKey = step === "room" ? "step.room.help"
+    : step === "units" ? (unitsSub === "layout" ? "step.layout.help" : unitsSub === "inside" ? "step.inside.help" : "step.materials.help")
+    : step === "quote" ? (quoteSub === "render" ? "step.render.help" : "step.price.help")
+    : "step.manufacturing.help";
 
   return (
-    <div className="relative h-[100dvh] w-screen overflow-hidden select-none bg-[#e8ecf1]">
-      {/* FULL-SCREEN 3D SHOWROOM */}
-      <ThreeCanvas
-        cabinets={stageCabinets}
-        settings={settings}
-        room={stageRoom}
-        spacing={0}
-        followLayout
-        showDims={showDims && !gridOn}
-        doorsOpen={doorsOpen}
-        drawersOpen={drawersOpen}
-        explodeAmount={explodeAmount}
-        showExplodedLabels={explodeLabels}
-        xray={gridOn && gridXray}
-        constructionColorMode={!gridOn}
-        easyGridLayers={easyGridState}
-        frontsHidden={frontsHidden}
-        selectedCabinetId={presenting360 ? null : selectedStageId}
-        lightingMood={lightingMood}
-        floorMaterial={floorMaterial}
-        showGrid={presenting360 ? false : showGrid}
-        autoOrbit={presenting360 || videoOrbit}
-        onReady={(v) => {
-          viewerRef.current = v;
-          window.requestAnimationFrame(() => v.setView("iso"));
-        }}
-        onCabinetClick={(cab) => {
-          if (presenting360) return;
-          if (cab) {
-            const clickedId = cab.id.includes("#") ? cab.id.split("#")[0] : cab.id;
-            if (wizardOn && pickSwapTarget(clickedId)) return;
-            onSelectCabinet(clickedId);
-            if (!wizardOn) {
-              setBuildSection("cabinet");
-              if (dockTab !== "build" && dockTab !== "style") setDockTab("build");
-            }
-          }
-        }}
-        className="absolute inset-0 h-full w-full"
-      />
-      {stageView === "design" && (
-        <EasyStageImageLayers refPhoto={refPhoto} spacePlan={spacePlan} />
-      )}
-      {stageView !== "design" && (
-        <EasyDocsView
-          mode={stageView}
-          lang={lang}
-          isDramatic={isDramatic}
-          projectName={project.name}
-          unitCount={totalUnits}
-          rows={simpleRows}
-          price={price}
-          onPrintSummary={handlePrintSimpleSummary}
-          onOpenProposal={handleOpenProposal}
-        />
-      )}
-      <input
-        ref={openFileRef}
-        type="file"
-        accept=".json,application/json"
-        className="hidden"
-        onChange={(e) => {
-          void handleOpenEasyJson(e.target.files?.[0]);
-          e.target.value = "";
-        }}
-      />
-
-      {/* 360° PRESENTATION MODE MINIMAL BAR */}
-      {presenting360 ? (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-40 flex justify-center px-4">
-          <div className={`pointer-events-auto flex items-center gap-2 rounded-full border px-4 py-2 backdrop-blur-xl ${glassPanel}`}>
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-xs font-semibold tracking-tight pr-2">360° Presentation · {project.name || "Untitled"}</span>
-            <button
-              type="button"
-              onClick={handleSaveHighResPng}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition cursor-pointer ${chipIdle}`}
-            >
-              <Camera className="h-3.5 w-3.5" />
-              Save Photo
-            </button>
-            <button
-              type="button"
-              onClick={() => setPresenting360(false)}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition cursor-pointer ${chipActive}`}
-            >
-              <X className="h-3.5 w-3.5" />
-              Exit 360°
-            </button>
-          </div>
+    <div dir={easyDir(L)} lang={L} className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-slate-100 text-slate-900">
+      {/* top bar */}
+      <header className="z-20 flex items-center gap-2 border-b border-slate-800 bg-slate-950 px-3 py-2 text-white">
+        <span className="hidden items-center gap-1.5 text-[13px] font-extrabold tracking-tight md:flex">
+          <Boxes className="h-5 w-5 text-amber-400" />{T("app.easyMode")}
+        </span>
+        <input value={project.name} aria-label={T("quote.projectName")} placeholder={T("quote.projectName")}
+          onChange={(e) => onSetProject({ ...project, name: e.target.value })}
+          className="min-w-0 flex-1 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 text-[13px] font-bold outline-none placeholder:text-white/40 focus:border-amber-400 md:max-w-64" />
+        <div className="flex shrink-0 overflow-hidden rounded-full border-2 border-amber-400" role="group" aria-label={T("app.language")}>
+          <button type="button" onClick={() => setLang("en")}
+            className={`px-3.5 py-1.5 text-[13px] font-extrabold transition ${L === "en" ? "bg-amber-400 text-slate-950" : "bg-transparent text-white hover:bg-white/10"}`}>
+            EN
+          </button>
+          <button type="button" onClick={() => setLang("ar")}
+            className={`px-3.5 py-1.5 text-[13px] font-extrabold transition ${L === "ar" ? "bg-amber-400 text-slate-950" : "bg-transparent text-white hover:bg-white/10"}`}>
+            عربي
+          </button>
         </div>
-      ) : (
-        <>
-          {/* TOP FLOATING BAR (3 clean zones) */}
-          <header className="pointer-events-none fixed inset-x-0 top-3 z-30 flex items-center justify-between gap-2 px-3">
-            {/* Zone 1: Panel toggle + Project Name + Kitchen/Dressing switch */}
-            <div className={`pointer-events-auto flex items-center gap-1.5 rounded-xl border px-2 py-1.5 backdrop-blur-xl min-w-0 ${glassPanel}`}>
-              <button
-                type="button"
-                onClick={() => setDrawerOpen((v) => !v)}
-                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition cursor-pointer ${chipIdle}`}
-                title={drawerOpen ? (isAr ? "إخفاء اللوحة" : "Hide panel") : isAr ? "إظهار اللوحة" : "Show panel"}
-                aria-label={drawerOpen ? "Hide panel" : "Show panel"}
-              >
-                {drawerOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
-              </button>
-              <input
-                type="text"
-                value={project.name}
-                onChange={(e) => onSetProject({ ...project, name: e.target.value })}
-                aria-label={isAr ? "اسم المشروع" : "Project name"}
-                placeholder={isAr ? "اسم المشروع" : "Project name"}
-                className={`hidden md:block w-36 bg-transparent px-1.5 py-1 text-xs font-semibold outline-none rounded border border-transparent focus:border-emerald-500/60`}
-              />
-              <div className={`hidden sm:flex items-center gap-0.5 rounded-lg border p-0.5 ${dividerClass}`} role="tablist" aria-label={isAr ? "نوع المشروع" : "Space type"}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={projectKind === "kitchen"}
-                  onClick={() => {
-                    setProjectKind("kitchen");
-                    setStageView("design");
-                    setDockTab("build");
-                    setBuildSection("rooms");
-                  }}
-                  className={`rounded-md px-2 py-1 text-[10.5px] font-semibold cursor-pointer whitespace-nowrap ${
-                    projectKind === "kitchen" ? chipActive : isDramatic ? "text-slate-300" : "text-slate-600"
-                  }`}
-                >
-                  {isAr ? "مطبخ" : "Kitchen"}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={projectKind === "dressing"}
-                  onClick={() => {
-                    setProjectKind("dressing");
-                    setStageView("design");
-                    setDockTab("build");
-                    setBuildSection("rooms");
-                  }}
-                  className={`rounded-md px-2 py-1 text-[10.5px] font-semibold cursor-pointer whitespace-nowrap ${
-                    projectKind === "dressing" ? chipActive : isDramatic ? "text-slate-300" : "text-slate-600"
-                  }`}
-                >
-                  {isAr ? "دريسينج" : "Dressing"}
-                </button>
-              </div>
-            </div>
+        <button type="button" onClick={onUndo} disabled={!canUndo} title={T("app.undo")} aria-label={T("app.undo")}
+          className="rounded-lg border border-white/15 bg-white/10 p-2 transition hover:bg-white/20 disabled:opacity-35">
+          <Undo2 className="h-4 w-4" />
+        </button>
+        <button type="button" onClick={onRedo} disabled={!canRedo} title={T("app.redo")} aria-label={T("app.redo")}
+          className="rounded-lg border border-white/15 bg-white/10 p-2 transition hover:bg-white/20 disabled:opacity-35">
+          <Redo2 className="h-4 w-4" />
+        </button>
+        {onOpenProjectFile && (
+          <button type="button" onClick={onOpenProjectFile} title={T("app.openProject")}
+            className="hidden items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-2.5 py-2 text-[12px] font-bold transition hover:bg-white/20 sm:flex">
+            <FolderOpen className="h-4 w-4" />{T("app.openProject")}
+          </button>
+        )}
+        <button type="button" onClick={() => (onSaveProject ? onSaveProject() : onToast(T("app.saved"), "ok"))}
+          className={`flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[12.5px] font-extrabold ${YELLOW}`}>
+          <Save className="h-4 w-4" />{T("app.save")}
+        </button>
+        <button type="button" onClick={onSwitchToPro}
+          className="hidden rounded-lg border border-white/15 bg-white/10 px-2.5 py-2 text-[12px] font-bold transition hover:bg-white/20 lg:block">
+          {T("app.proWorkshop")}
+        </button>
+      </header>
 
-            {/* Zone 2: Undo/Redo, Unit toggle, Overflow More menu, Single Pro Workshop button */}
-            <div className={`pointer-events-auto flex items-center gap-1 rounded-xl border px-2 py-1.5 backdrop-blur-xl ${glassPanel}`}>
-              <button
-                type="button"
-                onClick={onUndo}
-                disabled={!canUndo}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition cursor-pointer disabled:opacity-35 ${chipIdle}`}
-                title={isAr ? "تراجع" : canUndo && undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : "Undo (Ctrl+Z)"}
-                aria-label={isAr ? "تراجع" : "Undo"}
-              >
-                <Undo2 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={onRedo}
-                disabled={!canRedo}
-                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition cursor-pointer disabled:opacity-35 ${chipIdle}`}
-                title={isAr ? "إعادة" : canRedo && redoLabel ? `Redo: ${redoLabel} (Ctrl+Y)` : "Redo (Ctrl+Y)"}
-                aria-label={isAr ? "إعادة" : "Redo"}
-              >
-                <Redo2 className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setUnit((u) => (u === "mm" ? "cm" : "mm"))}
-                className={`hidden sm:inline-flex h-8 items-center rounded-lg border px-2 text-[11px] font-mono font-bold transition cursor-pointer ${chipIdle}`}
-                title={isAr ? "تبديل الوحدة (مم / سم)" : "Toggle unit (mm / cm)"}
-                aria-label="Toggle measurement unit"
-              >
-                {unit}
-              </button>
-              <div className="relative" ref={moreMenuRef}>
-                <button
-                  type="button"
-                  onClick={() => setMoreMenuOpen((v) => !v)}
-                  aria-expanded={moreMenuOpen}
-                  aria-label={isAr ? "المزيد من الأدوات" : "More tools"}
-                  title={isAr ? "المزيد من الأدوات" : "More tools"}
-                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition cursor-pointer ${
-                    moreMenuOpen ? chipActive : chipIdle
-                  }`}
-                >
-                  <MoreHorizontal className="h-4 w-4" />
-                </button>
-                {moreMenuOpen && (
-                  <div
-                    className={`absolute ${isRtl ? "left-0" : "right-0"} mt-2 w-56 rounded-xl border p-1.5 shadow-2xl backdrop-blur-xl z-50 ${
-                      isDramatic
-                        ? "border-white/15 bg-slate-900/95 text-slate-100"
-                        : "border-slate-200 bg-white/95 text-slate-800"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => { setMoreMenuOpen(false); handleNewEasyProject(); }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                    >
-                      <FilePlus2 className="h-3.5 w-3.5" /> {isAr ? "مشروع جديد" : "New project"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setMoreMenuOpen(false); onOpenProjectFile ? onOpenProjectFile() : openFileRef.current?.click(); }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" /> {isAr ? "فتح ملف (.json)" : "Open project (.json)"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setMoreMenuOpen(false); handleSaveEasyJson(); }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                    >
-                      <Save className="h-3.5 w-3.5" /> {isAr ? "حفظ نسخة ملف (.json)" : "Save project (.json)"}
-                    </button>
-                    {(onOpenAudit || onOpenPack) && <div className="my-1 border-t border-slate-500/20" />}
-                    {onOpenAudit && (
-                      <button
-                        type="button"
-                        onClick={() => { setMoreMenuOpen(false); onOpenAudit(); }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                      >
-                        <ShieldCheck
-                          className={`h-3.5 w-3.5 ${
-                            auditAlertLevel === "err" ? "text-rose-500" : auditAlertLevel === "warn" ? "text-amber-500" : "text-emerald-500"
-                          }`}
-                        />
-                        {isAr ? "فحص الأمان" : "Workshop safety audit"}
-                      </button>
-                    )}
-                    {onOpenPack && (
-                      <button
-                        type="button"
-                        onClick={() => { setMoreMenuOpen(false); onOpenPack(); }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                      >
-                        <Package className="h-3.5 w-3.5 text-sky-500" /> {isAr ? "حزمة الورشة" : "Export workshop pack"}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => { setMoreMenuOpen(false); toggleGrid(); }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                    >
-                      <Layers className="h-3.5 w-3.5 text-orange-500" /> {gridOn ? "Hide 3D Grid Layers" : "3D Grid Layers"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setMoreMenuOpen(false); setFrontsHidden((v) => !v); }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                    >
-                      {frontsHidden ? <Eye className="h-3.5 w-3.5 text-emerald-500" /> : <EyeOff className="h-3.5 w-3.5 text-emerald-500" />}
-                      {frontsHidden ? "Show Fronts" : "Hide Fronts (see inside)"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setMoreMenuOpen(false); setWizardOn((v) => !v); setDrawerOpen(true); setStageView("design"); }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                    >
-                      <Layers className="h-3.5 w-3.5 text-emerald-500" />
-                      {wizardOn
-                        ? isAr ? "المزيد من الأدوات / الكلاسيكي" : "More tools / Classic"
-                        : isAr ? "المعالج السهل (7 خطوات)" : "Easy Wizard (7 steps)"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setMoreMenuOpen(false); setStageView("design"); setOverlaysOpen((v) => !v); }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                    >
-                      <ImageIcon className="h-3.5 w-3.5" /> {isAr ? "صورة مرجعية ومخطط" : "Reference Photo & Plan"}
-                    </button>
-                    <div className="my-1 border-t border-slate-500/20" />
-                    <button
-                      type="button"
-                      onClick={() => { setMoreMenuOpen(false); setUnit((u) => (u === "mm" ? "cm" : "mm")); }}
-                      className="flex sm:hidden w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                    >
-                      <span>{isAr ? "وحدة القياس" : "Measurement unit"}</span>
-                      <span className="font-mono font-bold">{unit}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setMoreMenuOpen(false); toggleLang(); }}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                    >
-                      <span>{isAr ? "اللغة" : "Language"}</span>
-                      <span className="font-semibold">{isAr ? "EN" : "عربي"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { setMoreMenuOpen(false); toggleUiTheme(); }}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium hover:bg-slate-500/10 cursor-pointer"
-                    >
-                      <span>{uiTheme === "dark" ? (isAr ? "الوضع الفاتح" : "Light mode") : isAr ? "الوضع الداكن" : "Dark mode"}</span>
-                      {uiTheme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                    </button>
-                  </div>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={onSwitchToPro}
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-500 px-3 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-600 cursor-pointer whitespace-nowrap"
-                title={isAr ? "فتح وضع المحترفين Pro" : "Open full Pro Workshop"}
-              >
-                <Wrench className="h-3.5 w-3.5" />
-                <span>{isAr ? "Pro" : "Pro Workshop"}</span>
-              </button>
-            </div>
-          </header>
-
-          {/* COLLAPSIBLE & RESIZABLE START-SIDE FLOATING DOCK */}
-          {stageView === "design" && drawerOpen && (
-            <aside
-              style={{ width: `${dockWidth}px` }}
-              className={`fixed ${wizardOn ? "end-3" : "start-3"} top-[68px] bottom-[72px] z-20 flex max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border backdrop-blur-xl ${glassPanel}`}
-            >
-              {/* Drag handle splitter */}
-              <div
-                onPointerDown={startDockResize}
-                onDoubleClick={() => setDockWidth(364)}
-                title={isAr ? "اسحب لتغيير عرض اللوحة" : "Drag to resize panel (double-click to reset)"}
-                className={`hidden sm:block absolute top-3 bottom-3 ${wizardOn ? "start-0" : "end-0"} w-1.5 cursor-col-resize hover:bg-amber-400/60 z-30 rounded-full`}
-              />
-              {wizardOn ? (
-                <EasyWizardPanel
-                  step={wizardStep}
-                  onStep={setWizardStep}
-                  isAr={isAr}
-                  isDramatic={isDramatic}
-                  onShowClassic={() => setWizardOn(false)}
-                  roomDims={roomDims}
-                  onResizeRoom={resizeRoom}
-                  floorMaterial={floorMaterial}
-                  floorOptions={SHOWROOM_FLOOR_OPTIONS}
-                  onFloor={(floor) => patchRoom({ showroomFloor: floor })}
-                  showWalls={room.showWallsIn3D !== false}
-                  onToggleWalls={() => patchRoom({ showWallsIn3D: room.showWallsIn3D === false })}
-                  corniceOn={corniceOn}
-                  onToggleCornice={toggleWizardCornice}
-                  openings={wizardOpenings}
-                  onAddOpening={addWizardOpening}
-                  onRemoveOpening={removeWizardOpening}
-                  cabinetCount={cabinets.length}
-                  onApplyLayout={applyWizardLayout}
-                  choices={EASY_CABINET_CHOICES}
-                  selectedCab={selectedCab}
-                  onAddUnit={handleAddCabinet}
-                  onResizeSelected={updateCabinetDimension}
-                  onMoveSelected={nudgeSelected}
-                  onRotateSelected={rotateSelected}
-                  onStartSwap={startSwap}
-                  swapSourceId={swapSourceId}
-                  onDrawUnit={addDrawnUnit}
-                  onDuplicateSelected={handleDuplicateSelected}
-                  onDeleteSelected={handleDeleteSelected}
-                  gridOn={gridOn}
-                  onOpenGrid={toggleGrid}
-                  onOpenBuilder={() => setBuilderOn(true)}
-                  insideText={selectedCab ? easyInsideText(selectedCab) : ""}
-                  shelfCount={firstCol?.shelves ?? 0}
-                  drawerCount={activeDrawers.length}
-                  onApplyInside={applyWizardInside}
-                  onBumpShelves={bumpSelectedShelves}
-                  onAddDrawer={addDrawerToSelected}
-                  onRemoveLastDrawer={() => {
-                    const last = activeDrawers[activeDrawers.length - 1];
-                    if (last) removeDrawerFromSelected(last.id);
-                  }}
-                  frontsHidden={frontsHidden}
-                  onToggleFronts={() => setFrontsHidden((v) => !v)}
-                  doorsOpen={doorsOpen}
-                  drawersOpen={drawersOpen}
-                  onToggleDoors={() => setDoorsOpen((v) => !v)}
-                  onToggleDrawers={() => setDrawersOpen((v) => !v)}
-                  explodeAmount={explodeAmount}
-                  onExplode={setExplodeAmount}
-                  onPatchSelected={(patch) => updateSelectedCabinet((c) => ({ ...c, ...patch }))}
-                  onApplyHandleStyle={(style) => applyHandle({ handleStyle: style }, "selected")}
-                  materialScope={materialScope}
-                  onMaterialScope={setMaterialScope}
-                  onApplyMaterial={applyWizardMaterial}
-                  renderBusy={renderBusy}
-                  renderProgress={renderProgress}
-                  renderLabel={renderLabel}
-                  onRender={() => void handleRealRender()}
-                  onSavePng={handleSaveHighResPng}
-                  onView={setEasyView}
-                  scenes={scenes}
-                  activeSceneId={activeSceneId}
-                  onApplyScene={applyScene}
-                  onAddScene={addScene}
-                  onRecordVideo={recordClientVideo}
-                  cabinets={cabinets}
-                  price={price}
-                  auditAlertLevel={auditAlertLevel}
-                  onCutList={handlePrintSimpleSummary}
-                  onPdf={handleOpenProposal}
-                  onOpenPack={onOpenPack}
-                  onOpenAudit={onOpenAudit}
-                  onSaveProject={handleSaveEasyJson}
-                />
-              ) : (
-                <>
-                  <div className={`flex items-center justify-between border-b px-3 py-2 ${dividerClass}`}>
-                    <span className="text-xs font-bold">{isAr ? "الأدوات الكلاسيكية" : "Classic tools"}</span>
-                    <button
-                      type="button"
-                      onClick={() => setWizardOn(true)}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${chipActive}`}
-                    >
-                      {isAr ? "← المعالج السهل" : "← Easy Wizard"}
-                    </button>
-                  </div>
-              {/* Sub-nav for Build tab */}
-              {dockTab === "build" && (
-                <div className={`grid grid-cols-4 border-b p-1.5 gap-1 ${dividerClass}`}>
-                  {(
-                    [
-                      { id: "rooms", label: isAr ? "المساحات" : "Rooms" },
-                      { id: "cabinet", label: isAr ? "الوحدة" : "Unit" },
-                      { id: "room", label: isAr ? "الجدران" : "Walls" },
-                      { id: "groups", label: isAr ? "المجموعات" : "Groups" },
-                    ] as const
-                  ).map((sec) => (
-                    <button
-                      key={sec.id}
-                      type="button"
-                      onClick={() => setBuildSection(sec.id)}
-                      className={`rounded-lg py-1.5 text-[11px] font-semibold transition cursor-pointer ${
-                        buildSection === sec.id ? chipActive : isDramatic ? "text-slate-300 hover:bg-white/8" : "text-slate-600 hover:bg-slate-900/6"
-                      }`}
-                    >
-                      {sec.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4">
-                {/* === BUILD: READY ROOMS & ADD UNIT === */}
-                {dockTab === "build" && buildSection === "rooms" && (
-                  <>
-                    <div>
-                      <div className="flex items-center justify-between mb-2">
-                        <h3 className="text-xs font-semibold tracking-tight">
-                          {projectKind === "dressing" ? (isAr ? "مساحات دريسينج جاهزة" : "Ready-Made Closets") : isAr ? "مطابخ جاهزة" : "Ready-Made Kitchens"}
-                        </h3>
-                        <span className={`text-[11px] ${subtleText}`}>{filteredRooms.length} {isAr ? "تصاميم" : "presets"}</span>
-                      </div>
-                      <div className="space-y-2">
-                        {filteredRooms.map((tpl) => (
-                          <button
-                            key={tpl.id}
-                            type="button"
-                            onClick={() => applyReadyMadeRoom(tpl)}
-                            className={`group flex w-full items-center gap-3 rounded-xl border p-2 text-start transition cursor-pointer ${chipIdle}`}
-                          >
-                            <div className="h-14 w-20 shrink-0 overflow-hidden rounded-lg bg-slate-200 dark:bg-slate-800">
-                              {!brokenImages[tpl.id] ? (
-                                <img
-                                  src={tpl.imageUrl}
-                                  alt={tpl.name}
-                                  onError={() => setBrokenImages((p) => ({ ...p, [tpl.id]: true }))}
-                                  className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
-                                />
-                              ) : (
-                                <div className="flex h-full w-full items-center justify-center">
-                                  <Home className="h-5 w-5 opacity-40" />
-                                </div>
-                              )}
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs font-semibold truncate">{tpl.name}</div>
-                              <div className={`text-[11px] tabular-nums ${subtleText}`}>
-                                {tpl.dimensionsLabel} · {tpl.unitCountLabel}
-                              </div>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className={`border-t pt-3 ${dividerClass}`}>
-                      <h3 className="text-xs font-semibold tracking-tight mb-2">
-                        {projectKind === "dressing" ? (isAr ? "إضافة وحدة دولاب" : "Add Wardrobe Unit") : isAr ? "إضافة خزانة" : "Add a Cabinet"}
-                      </h3>
-                      <div className="grid grid-cols-2 gap-2">
-                        {filteredCabChoices.map((item) => (
-                          <button
-                            key={item.presetId}
-                            type="button"
-                            onClick={() => handleAddCabinet(item.presetId)}
-                            className={`flex flex-col items-start gap-1.5 rounded-xl border p-2 text-start transition cursor-pointer ${chipIdle}`}
-                          >
-                            <div className="flex h-12 w-full items-center justify-center rounded-lg bg-white/70 text-slate-800">
-                              <CatalogThumb kind={item.preview} className="h-10 w-10" />
-                            </div>
-                            <div className="w-full min-w-0">
-                              <div className="text-[11px] font-semibold truncate">{item.label}</div>
-                              <div className={`text-[10px] tabular-nums ${subtleText}`}>{item.defaultCm}</div>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {/* === BUILD: SELECTED UNIT === */}
-                {dockTab === "build" && buildSection === "cabinet" && (
-                  <>
-                    {!selectedCab ? (
-                      <div className="py-8 text-center">
-                        <p className={`text-xs ${subtleText}`}>Click a cabinet in the room or add one from Rooms.</p>
-                        <button
-                          type="button"
-                          onClick={() => setBuildSection("rooms")}
-                          className={`mt-3 inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold cursor-pointer ${chipActive}`}
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          Browse Rooms & Units
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        {/* Unit selector & actions */}
-                        <div className="space-y-2">
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              value={selectedCab.name}
-                              onChange={(e) => updateSelectedCabinet((c) => ({ ...c, name: e.target.value }))}
-                              className={`min-w-0 flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold bg-transparent focus:outline-none focus:ring-1 focus:ring-emerald-500 ${dividerClass}`}
-                            />
-                            <button
-                              type="button"
-                              onClick={handleDuplicateSelected}
-                              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border cursor-pointer ${chipIdle}`}
-                              title="Duplicate unit"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleDeleteSelected}
-                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                              title="Remove unit"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-
-                          {/* Dimensions sliders */}
-                          <div className={`space-y-2.5 border-t pt-3 ${dividerClass}`}>
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-semibold">Size</span>
-                              <span className={`text-[10px] tabular-nums ${subtleText}`}>
-                                {fmtDim(selectedCab.width, unit)} × {fmtDim(selectedCab.height, unit)} × {fmtDim(selectedCab.depth, unit)}
-                              </span>
-                            </div>
-                            {(
-                              [
-                                { key: "width", label: "Width", min: 250, max: 1800, val: selectedCab.width },
-                                { key: "height", label: "Height", min: 350, max: 2600, val: selectedCab.height },
-                                { key: "depth", label: "Depth", min: 250, max: 800, val: selectedCab.depth },
-                              ] as const
-                            ).map((dim) => (
-                              <label key={dim.key} className="block space-y-1">
-                                <div className="flex justify-between text-[11px]">
-                                  <span className={subtleText}>{dim.label}</span>
-                                  <span className="font-semibold tabular-nums">{fmtDim(dim.val, unit)}</span>
-                                </div>
-                                <input
-                                  type="range"
-                                  min={dim.min}
-                                  max={dim.max}
-                                  step={10}
-                                  value={dim.val}
-                                  onChange={(e) => updateCabinetDimension(dim.key, Number(e.target.value))}
-                                  className="w-full accent-emerald-500 cursor-pointer"
-                                />
-                              </label>
-                            ))}
-                          </div>
-
-                          {/* Move, Rotate & Align */}
-                          <div className={`space-y-2 border-t pt-3 ${dividerClass}`}>
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-semibold">Move & Align</span>
-                              <div className="flex gap-1">
-                                {([1, 5, 10] as const).map((s) => (
-                                  <button
-                                    key={s}
-                                    type="button"
-                                    onClick={() => setNudgeCm(s)}
-                                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold border cursor-pointer ${
-                                      nudgeCm === s ? chipActive : chipIdle
-                                    }`}
-                                  >
-                                    {s}cm
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                            <div className="grid grid-cols-5 gap-1">
-                              <button type="button" onClick={() => nudgeSelected(-nudgeCm * 10, 0)} className={`flex h-8 items-center justify-center rounded-lg border cursor-pointer ${chipIdle}`} title="Move left">
-                                <ArrowLeft className="h-3.5 w-3.5" />
-                              </button>
-                              <button type="button" onClick={() => nudgeSelected(0, -nudgeCm * 10)} className={`flex h-8 items-center justify-center rounded-lg border cursor-pointer ${chipIdle}`} title="Move back">
-                                <ArrowUp className="h-3.5 w-3.5" />
-                              </button>
-                              <button type="button" onClick={() => nudgeSelected(0, nudgeCm * 10)} className={`flex h-8 items-center justify-center rounded-lg border cursor-pointer ${chipIdle}`} title="Move forward">
-                                <ArrowDown className="h-3.5 w-3.5" />
-                              </button>
-                              <button type="button" onClick={() => nudgeSelected(nudgeCm * 10, 0)} className={`flex h-8 items-center justify-center rounded-lg border cursor-pointer ${chipIdle}`} title="Move right">
-                                <ArrowRight className="h-3.5 w-3.5" />
-                              </button>
-                              <button type="button" onClick={rotateSelected} className={`flex h-8 items-center justify-center rounded-lg border cursor-pointer ${chipIdle}`} title="Rotate 90°">
-                                <RotateCw className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <button type="button" onClick={snapSelectedToBackWall} className={`rounded-lg border py-1.5 text-[11px] font-medium cursor-pointer ${chipIdle}`}>
-                                {isAr ? "محاذاة للجدار" : "Snap to Wall"}
-                              </button>
-                              <button type="button" onClick={alignSelectedNextToPrev} disabled={cabinets.length < 2} className={`rounded-lg border py-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-40 ${chipIdle}`}>
-                                {isAr ? "بجانب السابقة" : "Align Next"}
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <button type="button" onClick={resetSelectedTransform} className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[10.5px] font-medium cursor-pointer ${chipIdle}`}>
-                                <RotateCcw className="h-3 w-3" /> {isAr ? "إرجاع المكان" : "Reset Position"}
-                              </button>
-                              <button type="button" onClick={resetSelectedDefaults} className={`inline-flex items-center justify-center gap-1 rounded-lg border py-1.5 text-[10.5px] font-medium cursor-pointer ${chipIdle}`}>
-                                {isAr ? "المقاس الافتراضي" : "Reset Default"}
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Doors, Shelves & Toe-kick */}
-                          <div className={`space-y-2.5 border-t pt-3 ${dividerClass}`}>
-                            <span className="text-[11px] font-semibold">Layout & Inside</span>
-                            <div className="grid grid-cols-3 gap-1">
-                              {(
-                                [
-                                  { c: 0, l: "Open" },
-                                  { c: 1, l: "1 Door" },
-                                  { c: 2, l: "2 Doors" },
-                                ] as const
-                              ).map((opt) => (
-                                <button
-                                  key={opt.c}
-                                  type="button"
-                                  onClick={() => setSelectedDoorCount(opt.c)}
-                                  className={`rounded-lg border py-1.5 text-[11px] font-semibold cursor-pointer ${
-                                    currentDoorCount === opt.c ? chipActive : chipIdle
-                                  }`}
-                                >
-                                  {opt.l}
-                                </button>
-                              ))}
-                            </div>
-                            <div className="flex items-center justify-between">
-                              <span className={`text-[11px] ${subtleText}`}>Shelves</span>
-                              <div className="flex items-center gap-2">
-                                <button type="button" onClick={() => bumpSelectedShelves(-1)} className={`h-7 w-7 rounded-lg border text-xs font-bold cursor-pointer ${chipIdle}`}>
-                                  −
-                                </button>
-                                <span className="w-5 text-center text-xs font-semibold tabular-nums">{firstCol?.shelves ?? 0}</span>
-                                <button type="button" onClick={() => bumpSelectedShelves(1)} className={`h-7 w-7 rounded-lg border text-xs font-bold cursor-pointer ${chipIdle}`}>
-                                  +
-                                </button>
-                              </div>
-                            </div>
-                            <label className="flex items-center justify-between text-[11px] cursor-pointer">
-                              <span className={subtleText}>Bottom toe-kick plinth</span>
-                              <input
-                                type="checkbox"
-                                checked={selectedCab.hasToeKick}
-                                onChange={(e) => updateSelectedCabinet((c) => ({ ...c, hasToeKick: e.target.checked }))}
-                                className="h-4 w-4 accent-emerald-500 cursor-pointer"
-                              />
-                            </label>
-                            <label className="flex items-center justify-between text-[11px] cursor-pointer">
-                              <span className={subtleText}>Kitchen drawer Y-offset rule</span>
-                              <input
-                                type="checkbox"
-                                checked={selectedCab.isKitchen}
-                                onChange={(e) => updateSelectedCabinet((c) => ({ ...c, isKitchen: e.target.checked }))}
-                                className="h-4 w-4 accent-emerald-500 cursor-pointer"
-                              />
-                            </label>
-                          </div>
-
-                          {/* Drawers + Explicit Kitchen Last-Drawer Click Button */}
-                          <div className={`space-y-2 border-t pt-3 ${dividerClass}`}>
-                            <div className="flex items-center justify-between">
-                              <span className="text-[11px] font-semibold">Drawers ({activeDrawers.length})</span>
-                              <button
-                                type="button"
-                                onClick={addDrawerToSelected}
-                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold cursor-pointer ${chipIdle}`}
-                              >
-                                <Plus className="h-3 w-3" />
-                                Add
-                              </button>
-                            </div>
-                            {activeDrawers.length > 0 && (
-                              <div className="space-y-1.5">
-                                {activeDrawers.map((dr, di) => {
-                                  const isLast = resolveDrawerIsLast(activeDrawers, di);
-                                  const resolvedY = Math.round(
-                                    effectiveDrawerHoleY(dr, activeDrawers, selectedCab.isKitchen, di, settings, selectedCab),
-                                  );
-                                  return (
-                                    <div key={dr.id} className={`flex flex-col gap-1.5 rounded-lg border p-2 ${dividerClass}`}>
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span className="text-[11px] font-semibold">Drawer {di + 1}</span>
-                                        <div className="flex items-center gap-1.5">
-                                          <input
-                                            type="number"
-                                            min={80}
-                                            max={600}
-                                            step={10}
-                                            value={Math.round(dr.frontHeight)}
-                                            onChange={(e) =>
-                                              patchDrawersOnSelected((list) =>
-                                                list.map((d) =>
-                                                  d.id === dr.id ? { ...d, frontHeight: Math.max(80, Number(e.target.value) || 120) } : d,
-                                                ),
-                                              )
-                                            }
-                                            className={`w-16 rounded border bg-transparent px-1.5 py-0.5 text-right text-[11px] tabular-nums ${dividerClass}`}
-                                          />
-                                          <span className={`text-[10px] ${subtleText}`}>mm</span>
-                                          <button
-                                            type="button"
-                                            onClick={() => removeDrawerFromSelected(dr.id)}
-                                            className="text-rose-500 hover:opacity-80 cursor-pointer"
-                                            title="Remove drawer"
-                                          >
-                                            <X className="h-3.5 w-3.5" />
-                                          </button>
-                                        </div>
-                                      </div>
-                                      {selectedCab.isKitchen && (
-                                        <button
-                                          type="button"
-                                          onClick={() => patchDrawersOnSelected((list) => toggleDrawerLastFlag(list, dr.id))}
-                                          className={`flex items-center justify-between rounded-md border px-2 py-1 text-[10px] font-semibold transition cursor-pointer ${
-                                            isLast
-                                              ? "border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300"
-                                              : chipIdle
-                                          }`}
-                                          title="Click to toggle whether this drawer follows the kitchen last-drawer Y offset rule"
-                                        >
-                                          <span>{isLast ? "Last Drawer Rule" : "Standard Drawer Rule"}</span>
-                                          <span className="tabular-nums">Y{resolvedY}</span>
-                                        </button>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* 1-Click Layout Swap */}
-                          <div className={`space-y-2 border-t pt-3 ${dividerClass}`}>
-                            <span className="text-[11px] font-semibold">Swap Unit Layout</span>
-                            <div className="grid grid-cols-2 gap-1.5">
-                              {EASY_CABINET_CHOICES.slice(0, 6).map((ch) => (
-                                <button
-                                  key={ch.presetId}
-                                  type="button"
-                                  onClick={() => handleSwapStyle(ch.presetId)}
-                                  className={`rounded-lg border px-2 py-1.5 text-left text-[10px] font-medium truncate cursor-pointer ${chipIdle}`}
-                                >
-                                  {ch.label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        </div>
-                      </>
-                    )}
-                  </>
-                )}
-
-                {/* === BUILD: ROOM WALLS & OPENINGS === */}
-                {dockTab === "build" && buildSection === "room" && (
-                  <div className="space-y-4">
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-semibold">Room Size</h3>
-                        <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={room.showWallsIn3D !== false}
-                            onChange={(e) => patchRoom({ showWallsIn3D: e.target.checked })}
-                            className="h-3.5 w-3.5 accent-emerald-500 cursor-pointer"
-                          />
-                          <span>Show Walls</span>
-                        </label>
-                      </div>
-                      {(
-                        [
-                          { key: "width", label: "Room Width", min: 1800, max: 7000, val: roomDims.width },
-                          { key: "depth", label: "Room Depth", min: 1600, max: 6000, val: roomDims.depth },
-                          { key: "height", label: "Ceiling Height", min: 2200, max: 3600, val: roomDims.height },
-                        ] as const
-                      ).map((d) => (
-                        <label key={d.key} className="block space-y-1">
-                          <div className="flex justify-between text-[11px]">
-                            <span className={subtleText}>{d.label}</span>
-                            <span className="font-semibold tabular-nums">{fmtDim(d.val, unit)}</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={d.min}
-                            max={d.max}
-                            step={50}
-                            value={d.val}
-                            onChange={(e) => resizeRoom(d.key, Number(e.target.value))}
-                            className="w-full accent-emerald-500 cursor-pointer"
-                          />
-                        </label>
-                      ))}
-                    </div>
-
-                    <div className={`space-y-2 border-t pt-3 ${dividerClass}`}>
-                      <h3 className="text-xs font-semibold">Doors & Windows</h3>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => addOpening("door")}
-                          className={`inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-semibold cursor-pointer ${chipIdle}`}
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          Add Door
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => addOpening("window")}
-                          className={`inline-flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-semibold cursor-pointer ${chipIdle}`}
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          Add Window
-                        </button>
-                      </div>
-                      {(room.openings ?? []).length > 0 && (
-                        <div className="space-y-1.5 pt-1">
-                          {(room.openings ?? []).map((op) => (
-                            <div key={op.id} className={`flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-xs ${dividerClass}`}>
-                              <div>
-                                <span className="font-semibold capitalize">{op.kind}</span>
-                                <span className={`ml-2 text-[11px] tabular-nums ${subtleText}`}>
-                                  {fmtDim(op.widthMm, unit)} × {fmtDim(op.heightMm, unit)}
-                                </span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => removeOpening(op.id)}
-                                className="text-rose-500 hover:opacity-80 cursor-pointer"
-                                title="Remove opening"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* === BUILD: GROUPS === */}
-                {dockTab === "build" && buildSection === "groups" && (
-                  <div className="space-y-3">
-                    <div className="flex gap-1.5">
-                      <input
-                        type="text"
-                        value={newGroupName}
-                        onChange={(e) => setNewGroupName(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            createGroup();
-                          }
-                        }}
-                        placeholder="Group name (e.g. Master Closet)"
-                        className={`min-w-0 flex-1 rounded-lg border bg-transparent px-2.5 py-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-emerald-500 ${dividerClass}`}
-                      />
-                      <button
-                        type="button"
-                        onClick={createGroup}
-                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold cursor-pointer ${chipActive}`}
-                      >
-                        <FolderPlus className="h-3.5 w-3.5" />
-                        Add
-                      </button>
-                    </div>
-
-                    {groups.length === 0 ? (
-                      <p className={`py-6 text-center text-xs ${subtleText}`}>
-                        Create groups to organize kitchens, islands, or wardrobes and hide/show them anytime.
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {groups.map((grp) => {
-                          const members = cabinets.filter((c) => c.groupId === grp.id);
-                          const isHidden = grp.visible === false;
-                          const isCollapsed = !!collapsedGroups[grp.id];
-                          return (
-                            <div key={grp.id} className={`rounded-xl border ${dividerClass}`}>
-                              <div className="flex items-center gap-1.5 px-2.5 py-2">
-                                <button
-                                  type="button"
-                                  onClick={() => setCollapsedGroups((p) => ({ ...p, [grp.id]: !p[grp.id] }))}
-                                  className="cursor-pointer opacity-70 hover:opacity-100"
-                                >
-                                  {isCollapsed ? <ChevronRight className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                                </button>
-                                <span className={`min-w-0 flex-1 truncate text-xs font-semibold ${isHidden ? "opacity-45 line-through" : ""}`}>
-                                  {grp.name}
-                                </span>
-                                <span className={`text-[10px] tabular-nums ${subtleText}`}>{members.length}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => toggleGroupVisibility(grp.id)}
-                                  className={`p-1 rounded hover:bg-slate-500/15 cursor-pointer ${isHidden ? "text-amber-500" : ""}`}
-                                  title={isHidden ? "Show group in 3D" : "Hide group from 3D"}
-                                >
-                                  {isHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => deleteGroup(grp.id)}
-                                  className="p-1 rounded text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                                  title="Delete group"
-                                >
-                                  <Trash2 className="h-3 w-3" />
-                                </button>
-                              </div>
-                              {!isCollapsed && (
-                                <div className={`border-t px-2.5 py-1.5 space-y-1 ${dividerClass}`}>
-                                  {members.map((m) => (
-                                    <button
-                                      key={m.id}
-                                      type="button"
-                                      onClick={() => {
-                                        onSelectCabinet(m.id);
-                                        setBuildSection("cabinet");
-                                      }}
-                                      className={`flex w-full items-center justify-between rounded px-1.5 py-1 text-[11px] hover:bg-slate-500/10 cursor-pointer ${
-                                        selectedCab?.id === m.id ? "font-semibold text-emerald-500" : ""
-                                      }`}
-                                    >
-                                      <span className="truncate">{m.name}</span>
-                                      <span className={`tabular-nums text-[10px] ${subtleText}`}>{fmtDim(m.width, unit)}</span>
-                                    </button>
-                                  ))}
-                                  {selectedCab && selectedCab.groupId !== grp.id && (
-                                    <button
-                                      type="button"
-                                      onClick={() => updateSelectedCabinet((c) => ({ ...c, groupId: grp.id }))}
-                                      className={`w-full rounded border py-1 text-[10px] font-semibold cursor-pointer ${chipIdle}`}
-                                    >
-                                      + Move "{selectedCab.name}" here
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* === STYLE TAB === */}
-                {dockTab === "style" && (
-                  <div className="space-y-4">
-                    {/* Scope toggle */}
-                    <div className="grid grid-cols-2 gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setFinishScope("all")}
-                        className={`rounded-lg border py-1.5 text-[11px] font-semibold cursor-pointer ${finishScope === "all" ? chipActive : chipIdle}`}
-                      >
-                        Apply to All Units
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setFinishScope("selected")}
-                        disabled={!selectedCab}
-                        className={`rounded-lg border py-1.5 text-[11px] font-semibold cursor-pointer disabled:opacity-40 ${
-                          finishScope === "selected" ? chipActive : chipIdle
-                        }`}
-                      >
-                        Selected Only
-                      </button>
-                    </div>
-
-                    {/* One-click Room Style Themes */}
-                    <div className="space-y-2">
-                      <h3 className="text-xs font-semibold">One-Click Room Themes</h3>
-                      <div className="space-y-1.5">
-                        {KITCHEN_STUDIO_THEMES.map((theme) => (
-                          <button
-                            key={theme.id}
-                            type="button"
-                            onClick={() => applyTheme(theme.id)}
-                            className={`flex w-full items-center gap-2.5 rounded-xl border p-2 text-left transition cursor-pointer ${chipIdle}`}
-                          >
-                            <div className="flex -space-x-1.5 shrink-0">
-                              <span className="h-6 w-6 rounded-full border border-black/15" style={{ backgroundColor: theme.frontColor }} />
-                              <span className="h-6 w-6 rounded-full border border-black/15" style={{ backgroundColor: theme.carcassColor }} />
-                              <span className="h-6 w-6 rounded-full border border-black/15" style={{ backgroundColor: theme.countertopColor }} />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-[11px] font-semibold truncate">{theme.name}</div>
-                              <div className={`text-[10px] truncate ${subtleText}`}>{theme.subtitle}</div>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Wood vs Alumetal Material Track Switch */}
-                    <div className={`grid grid-cols-2 gap-1 rounded-xl border p-1 ${dividerClass}`} role="tablist" aria-label={isAr ? "نوع الخامة" : "Material system"}>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={materialTrack === "wood"}
-                        onClick={() => setMaterialTrack("wood")}
-                        className={`rounded-lg py-1.5 text-[11px] font-semibold cursor-pointer ${materialTrack === "wood" ? chipActive : isDramatic ? "text-slate-300" : "text-slate-600"}`}
-                      >
-                        {isAr ? "خشب" : "Wood"}
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={materialTrack === "alumetal"}
-                        onClick={() => setMaterialTrack("alumetal")}
-                        className={`rounded-lg py-1.5 text-[11px] font-semibold cursor-pointer ${materialTrack === "alumetal" ? chipActive : isDramatic ? "text-slate-300" : "text-slate-600"}`}
-                      >
-                        {isAr ? "ألوميتال" : "Alumetal"}
-                      </button>
-                    </div>
-
-                    {/* Door & Front Finishes */}
-                    {materialTrack === "wood" ? (
-                      <div className={`space-y-2 border-t pt-3 ${dividerClass}`}>
-                        <h3 className="text-xs font-semibold">{isAr ? "ألوان وخامات الخشب" : "Cabinet Door Finish"}</h3>
-                        <div className="grid grid-cols-4 gap-2">
-                          {EASY_FINISH_SWATCHES.map((sw) => {
-                            const active = (selectedCab?.roomFinishColor ?? "").toLowerCase() === sw.color.toLowerCase();
-                            return (
-                              <button
-                                key={sw.id}
-                                type="button"
-                                onClick={() => applyFinish(sw.color, finishScope)}
-                                className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition cursor-pointer ${
-                                  active ? "border-emerald-500 ring-1 ring-emerald-500/40" : dividerClass
-                                }`}
-                              >
-                                <span className="h-7 w-full rounded-md border border-black/10" style={{ backgroundColor: sw.color }} />
-                                <span className="text-[9px] font-medium truncate w-full text-center">{sw.name.split(" ")[0]}</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className={`space-y-2 border-t pt-3 ${dividerClass}`}>
-                        <h3 className="text-xs font-semibold">{isAr ? "تشطيبات فريم الألوميتال والزجاج" : "Alumetal Frame & Glass Finishes"}</h3>
-                        <div className="grid grid-cols-2 gap-2">
-                          {EASY_ALUMETAL_PRESETS.map((ap) => {
-                            const active = (settings.frameColor ?? "").toLowerCase() === ap.frameColor.toLowerCase();
-                            return (
-                              <button
-                                key={ap.id}
-                                type="button"
-                                onClick={() => applyAlumetalPreset(ap.id)}
-                                className={`flex items-center gap-2 rounded-xl border p-2 text-start transition cursor-pointer ${
-                                  active ? "border-emerald-500 ring-1 ring-emerald-500/40" : chipIdle
-                                }`}
-                              >
-                                <span
-                                  className="h-8 w-8 shrink-0 rounded-md border-4"
-                                  style={{ borderColor: ap.frameColor, backgroundColor: ap.glassColor }}
-                                />
-                                <span className="text-[11px] font-semibold leading-tight">
-                                  {isAr ? ap.nameAr : ap.nameEn}
-                                </span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Countertop Studio */}
-                    <div className={`space-y-2.5 border-t pt-3 ${dividerClass}`}>
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-semibold">Countertop</h3>
-                        <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={room.countertop.enabled}
-                            onChange={(e) => patchRoom({ countertop: { ...room.countertop, enabled: e.target.checked } })}
-                            className="h-3.5 w-3.5 accent-emerald-500 cursor-pointer"
-                          />
-                          <span>Enabled</span>
-                        </label>
-                      </div>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {COUNTERTOP_FINISH_PRESETS.map((ct) => {
-                          const active = room.countertop.color.toLowerCase() === ct.color.toLowerCase();
-                          return (
-                            <button
-                              key={ct.id}
-                              type="button"
-                              onClick={() =>
-                                patchRoom({
-                                  countertop: {
-                                    ...room.countertop,
-                                    enabled: true,
-                                    materialName: ct.name,
-                                    color: ct.color,
-                                  },
-                                })
-                              }
-                              className={`flex flex-col items-center gap-1 rounded-lg border p-1 cursor-pointer ${
-                                active ? "border-emerald-500 ring-1 ring-emerald-500/40" : dividerClass
-                              }`}
-                            >
-                              <span className="h-6 w-full rounded border border-black/10" style={{ backgroundColor: ct.color }} />
-                              <span className="text-[9px] truncate w-full text-center">{ct.name.split(" ")[0]}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {room.countertop.enabled && (
-                        <>
-                          <label className="block space-y-1">
-                            <div className="flex justify-between text-[11px]">
-                              <span className={subtleText}>Thickness</span>
-                              <span className="font-semibold tabular-nums">{room.countertop.thickness} mm</span>
-                            </div>
-                            <input
-                              type="range"
-                              min={18}
-                              max={60}
-                              step={2}
-                              value={room.countertop.thickness}
-                              onChange={(e) =>
-                                patchRoom({ countertop: { ...room.countertop, thickness: Number(e.target.value) } })
-                              }
-                              className="w-full accent-emerald-500 cursor-pointer"
-                            />
-                          </label>
-                          <div className="grid grid-cols-4 gap-1">
-                            {(["eased", "beveled", "bullnose", "waterfall"] as CountertopEdgeProfile[]).map((edge) => (
-                              <button
-                                key={edge}
-                                type="button"
-                                onClick={() => patchRoom({ countertop: { ...room.countertop, edgeProfile: edge } })}
-                                className={`rounded border py-1 text-[10px] font-medium capitalize cursor-pointer ${
-                                  (room.countertop.edgeProfile ?? "eased") === edge ? chipActive : chipIdle
-                                }`}
-                              >
-                                {edge}
-                              </button>
-                            ))}
-                          </div>
-                        </>
-                      )}
-                    </div>
-
-                    {/* Handle Studio */}
-                    <div className={`space-y-2.5 border-t pt-3 ${dividerClass}`}>
-                      <h3 className="text-xs font-semibold">Handles</h3>
-                      <div className="grid grid-cols-4 gap-1">
-                        {HANDLE_STYLE_OPTIONS.map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => applyHandle({ handleStyle: opt.id }, finishScope)}
-                            className={`rounded-lg border py-1.5 text-[10px] font-semibold cursor-pointer ${
-                              (selectedCab?.handleStyle ?? "bar") === opt.id ? chipActive : chipIdle
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {HANDLE_FINISH_OPTIONS.map((fin) => (
-                          <button
-                            key={fin.id}
-                            type="button"
-                            onClick={() => applyHandle({ handleFinish: fin.id }, finishScope)}
-                            className={`flex flex-col items-center gap-1 rounded-lg border p-1 cursor-pointer ${
-                              selectedCab?.handleFinish === fin.id ? "border-emerald-500 ring-1 ring-emerald-500/40" : dividerClass
-                            }`}
-                          >
-                            <span className="h-5 w-5 rounded-full border border-black/15" style={{ backgroundColor: fin.swatch }} />
-                            <span className="text-[9px] truncate w-full text-center">{fin.label.split(" ")[0]}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* === RENDER TAB === */}
-                {dockTab === "render" && (
-                  <div className="space-y-4">
-                    <div className="space-y-2 rounded-2xl border-2 border-emerald-500/60 p-3">
-                      <h3 className="text-sm font-bold">Real Render</h3>
-                      <p className={`text-[11px] leading-snug ${subtleText}`}>
-                        High-quality 2560px image: soft shadows, warm ceiling + window light,
-                        oak grain, glass reflection, clean background. Not a screenshot.
-                      </p>
-                      <div className="flex gap-1.5">
-                        {([["iso", "Room ISO"], ["current", "Current view"]] as const).map(([v, label]) => (
-                          <button key={v} type="button" onClick={() => setRenderView(v)}
-                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${renderView === v ? chipActive : chipIdle}`}>
-                            {label}
-                          </button>
-                        ))}
-                        <button type="button" onClick={() => setRenderClosed((v) => !v)}
-                          className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${renderClosed ? chipActive : chipIdle}`}>
-                          {renderClosed ? "Closed assembled" : "As shown"}
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={renderBusy}
-                        onClick={() => void handleRealRender()}
-                        className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white cursor-pointer disabled:opacity-60"
-                      >
-                        {renderBusy ? `Rendering… ${renderProgress}%` : "RENDER REAL IMAGE"}
-                      </button>
-                      {renderBusy && (
-                        <div>
-                          <div className="h-2 overflow-hidden rounded-full bg-black/10">
-                            <div className="h-full bg-emerald-500 transition-all" style={{ width: `${renderProgress}%` }} />
-                          </div>
-                          <div className={`mt-1 text-[11px] ${subtleText}`}>{renderLabel}</div>
-                        </div>
-                      )}
-                    </div>
-                    {/* Lighting Moods */}
-                    <div className="space-y-2">
-                      <h3 className="text-xs font-semibold">Studio Lighting Mood</h3>
-                      <div className="grid grid-cols-2 gap-2">
-                        {SHOWROOM_LIGHTING_MOODS.map((m) => (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() => patchRoom({ showroomLighting: m.id })}
-                            className={`flex items-center gap-2 rounded-xl border p-2 text-left transition cursor-pointer ${
-                              lightingMood === m.id ? chipActive : chipIdle
-                            }`}
-                          >
-                            <span className="h-7 w-7 shrink-0 rounded-lg border border-black/15" style={{ backgroundColor: m.swatch }} />
-                            <div className="min-w-0">
-                              <div className="text-[11px] font-semibold truncate">{m.label}</div>
-                              <div className="text-[9px] opacity-75 truncate">{m.description}</div>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Showroom Floor */}
-                    <div className={`space-y-2 border-t pt-3 ${dividerClass}`}>
-                      <h3 className="text-xs font-semibold">Showroom Floor</h3>
-                      <div className="grid grid-cols-2 gap-2">
-                        {SHOWROOM_FLOOR_OPTIONS.map((fl) => (
-                          <button
-                            key={fl.id}
-                            type="button"
-                            onClick={() => patchRoom({ showroomFloor: fl.id })}
-                            className={`flex items-center gap-2 rounded-xl border p-2 text-left transition cursor-pointer ${
-                              floorMaterial === fl.id ? chipActive : chipIdle
-                            }`}
-                          >
-                            <span className="h-6 w-6 rounded-md border border-black/15" style={{ backgroundColor: fl.swatch }} />
-                            <span className="text-[11px] font-semibold">{fl.label}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Smooth Exploded View */}
-                    <div className={`space-y-2 border-t pt-3 ${dividerClass}`}>
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-semibold">Exploded View</h3>
-                        <span className="text-[11px] font-semibold tabular-nums">{Math.round(explodeAmount * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1}
-                        step={0.02}
-                        value={explodeAmount}
-                        onChange={(e) => setExplodeAmount(Number(e.target.value))}
-                        className="w-full accent-emerald-500 cursor-pointer"
-                      />
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {(
-                          [
-                            { label: "Closed", value: 0 },
-                            { label: "Half", value: 0.5 },
-                            { label: "Full Explode", value: 1 },
-                          ] as const
-                        ).map((preset) => (
-                          <button
-                            key={preset.label}
-                            type="button"
-                            onClick={() => setExplodeAmount(preset.value)}
-                            className={`rounded-lg border py-1.5 text-[11px] font-bold cursor-pointer ${
-                              Math.abs(explodeAmount - preset.value) < 0.03 ? chipActive : chipIdle
-                            }`}
-                          >
-                            {preset.label}
-                          </button>
-                        ))}
-                      </div>
-                      <label className="flex items-center justify-between text-xs cursor-pointer">
-                        <span className={subtleText}>Part labels</span>
-                        <input
-                          type="checkbox"
-                          checked={explodeLabels}
-                          onChange={(e) => setExplodeLabels(e.target.checked)}
-                          className="h-4 w-4 accent-emerald-500 cursor-pointer"
-                        />
-                      </label>
-                    </div>
-
-                    {/* Scene Switches */}
-                    <div className={`space-y-2 border-t pt-3 ${dividerClass}`}>
-                      <h3 className="text-xs font-semibold">Scene Options</h3>
-                      {[
-                        { label: "Open Doors", checked: doorsOpen, toggle: () => setDoorsOpen((v) => !v) },
-                        { label: "Open Drawers", checked: drawersOpen, toggle: () => setDrawersOpen((v) => !v) },
-                        { label: "Show Walls", checked: room.showWallsIn3D !== false, toggle: () => patchRoom({ showWallsIn3D: room.showWallsIn3D === false }) },
-                        { label: "Show Floor Grid", checked: showGrid, toggle: () => patchRoom({ showroomGrid: !showGrid }) },
-                        { label: "Show Dimensions", checked: showDims, toggle: () => setShowDims((v) => !v) },
-                      ].map((row) => (
-                        <label key={row.label} className="flex items-center justify-between text-xs cursor-pointer">
-                          <span className={subtleText}>{row.label}</span>
-                          <input type="checkbox" checked={row.checked} onChange={row.toggle} className="h-4 w-4 accent-emerald-500 cursor-pointer" />
-                        </label>
-                      ))}
-                    </div>
-
-                    {/* Presentation & Photo Export */}
-                    <div className={`space-y-2 border-t pt-3 ${dividerClass}`}>
-                      <button
-                        type="button"
-                        onClick={() => setPresenting360(true)}
-                        className={`flex w-full items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-semibold cursor-pointer ${chipActive}`}
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        Launch 360° Presentation
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleSaveHighResPng}
-                        className={`flex w-full items-center justify-center gap-2 rounded-xl border py-2 text-xs font-semibold cursor-pointer ${chipIdle}`}
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Download High-Res PNG
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {/* === SHARE TAB === */}
-                {dockTab === "share" && (
-                  <div className="space-y-4">
-                    <label className="block space-y-1">
-                      <span className={`text-[11px] font-medium ${subtleText}`}>Project Name</span>
-                      <input
-                        type="text"
-                        value={project.name}
-                        onChange={(e) => onSetProject({ ...project, name: e.target.value })}
-                        className={`w-full rounded-lg border bg-transparent px-2.5 py-2 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-emerald-500 ${dividerClass}`}
-                      />
-                    </label>
-
-                    <div className={`rounded-xl border p-3 space-y-1.5 ${dividerClass}`}>
-                      <div className="flex justify-between text-[11px]">
-                        <span className={subtleText}>Boards & panels</span>
-                        <span className="tabular-nums font-medium">{price.currency} {price.carcassBoards.toLocaleString()}</span>
-                      </div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className={subtleText}>Doors & drawer fronts</span>
-                        <span className="tabular-nums font-medium">{price.currency} {price.doorsAndFronts.toLocaleString()}</span>
-                      </div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className={subtleText}>Hinges, slides & handles</span>
-                        <span className="tabular-nums font-medium">{price.currency} {price.hardwareAndFittings.toLocaleString()}</span>
-                      </div>
-                      <div className="flex justify-between text-[11px]">
-                        <span className={subtleText}>Edge finish & assembly</span>
-                        <span className="tabular-nums font-medium">{price.currency} {price.edgeAndAssembly.toLocaleString()}</span>
-                      </div>
-                      <div className={`flex justify-between border-t pt-2 text-sm font-bold ${dividerClass}`}>
-                        <span>Estimated Total</span>
-                        <span className="tabular-nums text-emerald-500">{price.currency} {price.total.toLocaleString()}</span>
-                      </div>
-                    </div>
-
-                    <div className="space-y-2">
-                      <button
-                        type="button"
-                        onClick={handleOpenProposal}
-                        className={`flex w-full items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-semibold cursor-pointer ${chipActive}`}
-                      >
-                        <FileText className="h-3.5 w-3.5" />
-                        Client PDF Proposal
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleCopyShareLink}
-                        className={`flex w-full items-center justify-center gap-2 rounded-xl border py-2 text-xs font-semibold cursor-pointer ${chipIdle}`}
-                      >
-                        {shareCopied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Link2 className="h-3.5 w-3.5" />}
-                        {shareCopied ? "Share Link Copied" : "Copy Share Link"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handlePrintSimpleSummary}
-                        className={`flex w-full items-center justify-center gap-2 rounded-xl border py-2 text-xs font-semibold cursor-pointer ${chipIdle}`}
-                      >
-                        <Printer className="h-3.5 w-3.5" />
-                        Print Simple Parts Summary
-                      </button>
-                    </div>
-
-                    <div className={`border-t pt-3 ${dividerClass}`}>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <h3 className="text-xs font-semibold">Parts Preview</h3>
-                        <span className={`text-[10px] tabular-nums ${subtleText}`}>{simpleRows.length} rows</span>
-                      </div>
-                      <div className="max-h-48 overflow-y-auto space-y-1">
-                        {simpleRows.slice(0, 24).map((r, idx) => (
-                          <div key={idx} className={`flex items-center justify-between text-[11px] py-1 border-b ${dividerClass}`}>
-                            <div className="min-w-0 pr-2">
-                              <div className="font-medium truncate">{r.partName}</div>
-                              <div className={`text-[10px] truncate ${subtleText}`}>{r.cabinetName}</div>
-                            </div>
-                            <div className="shrink-0 text-right tabular-nums">
-                              <div className="font-semibold">×{r.quantity}</div>
-                              <div className={`text-[10px] ${subtleText}`}>{unit === "cm" ? r.sizeCm : r.sizeMm}</div>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-                </>
-              )}
-            </aside>
-          )}
-
-          {/* OVERLAYS PANEL & LIVE WARNINGS */}
-          {stageView === "design" && (
-            <>
-              <EasyOverlayControlsCard
-                open={overlaysOpen}
-                onClose={() => setOverlaysOpen(false)}
-                lang={lang}
-                isDramatic={isDramatic}
-                refPhoto={refPhoto}
-                spacePlan={spacePlan}
-                onUploadRef={handleUploadRefPhoto}
-                onPatchRef={(p) => setRefPhoto((prev) => (prev ? { ...prev, ...p } : null))}
-                onRemoveRef={() => {
-                  if (refPhoto?.url) URL.revokeObjectURL(refPhoto.url);
-                  setRefPhoto(null);
-                }}
-                onUploadSpace={handleUploadSpacePlan}
-                onPatchSpace={(p) => setSpacePlan((prev) => (prev ? { ...prev, ...p } : null))}
-                onRemoveSpace={() => {
-                  if (spacePlan?.url) URL.revokeObjectURL(spacePlan.url);
-                  setSpacePlan(null);
-                }}
-              />
-              <EasyWarningsStrip
-                warnings={easyWarnings}
-                lang={lang}
-                side={wizardOn ? "start" : "end"}
-                onSelectCabinet={(id) => {
-                  onSelectCabinet(id);
-                  if (wizardOn) setWizardStep("units");
-                  else {
-                    setDockTab("build");
-                    setBuildSection("cabinet");
-                  }
-                  setDrawerOpen(true);
-                }}
-              />
-            </>
-          )}
-
-
-          {/* 3D GRID LAYERS PANEL */}
-          {stageView === "design" && gridOn && layerResult && (
-            <div
-              className={`fixed bottom-[76px] left-1/2 z-30 w-[min(860px,calc(100vw-24px))] -translate-x-1/2 rounded-2xl border px-3.5 py-3 backdrop-blur-xl ${glassPanel}`}
-              aria-label="3D grid layers"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 text-sm font-bold tracking-tight">
-                  <Layers className="h-4 w-4 text-orange-500" /> 3D GRID LAYERS
-                </span>
-                <span className={`text-[11px] ${subtleText}`}>
-                  {drawingRoom ? "Full room from drawing · " : ""}
-                  {layerResult.assignments.length} cabinets · {layerResult.emptyExtensionCells.length} empty
-                  extension (NOTHING above bottom cabinet)
-                </span>
-                <button
-                  type="button"
-                  onClick={toggleGrid}
-                  className={`ms-auto inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${chipIdle}`}
-                >
-                  <X className="h-3.5 w-3.5" /> Close
-                </button>
-              </div>
-
-              <div className="mt-2.5 flex flex-wrap gap-1.5" role="tablist" aria-label="Choose layer">
-                <button
-                  type="button"
-                  onClick={() => setGridLayer(0)}
-                  className={`rounded-xl border-2 px-3.5 py-2.5 text-[13px] font-bold cursor-pointer transition ${
-                    gridLayer === 0 ? "bg-slate-900 text-white border-slate-900" : chipIdle
-                  }`}
-                >
-                  ALL layers
-                </button>
-                {EASY_LAYER_META.map((meta) => {
-                  const info = layerResult.layerInfo[meta.id - 1];
-                  const active = gridLayer === meta.id;
-                  return (
-                    <button
-                      key={meta.id}
-                      type="button"
-                      onClick={() => {
-                        setGridLayer(active ? 0 : meta.id);
-                        window.setTimeout(() => viewerRef.current?.fitToView(1.12), 80);
-                      }}
-                      title={`${meta.help} · ${info.rangeLabel}`}
-                      className="rounded-xl border-2 px-3.5 py-2 text-start cursor-pointer transition"
-                      style={{
-                        borderColor: meta.color,
-                        backgroundColor: active ? meta.color : "transparent",
-                        color: active ? "#ffffff" : undefined,
-                      }}
-                    >
-                      <span className="block text-[13px] font-bold leading-tight">
-                        {meta.label} · {info.count}
+      {/* grouped steps */}
+      <nav className="z-20 border-b border-slate-200 bg-white px-3 py-2">
+        <div className="flex items-stretch gap-1.5">
+          {stepGroups.map((g, gi) => {
+            const Icon = g.icon;
+            const on = step === g.id;
+            return (
+              <div key={g.id} className="flex min-w-0 flex-1 items-stretch gap-1.5">
+                <button type="button" onClick={() => setStep(g.id)}
+                  className={`flex min-w-0 flex-1 flex-col items-center gap-0.5 rounded-xl border px-1 py-1.5 transition ${on ? "border-amber-500 bg-amber-400 text-slate-950" : "border-slate-200 bg-slate-50 text-slate-600 hover:border-amber-300"}`}>
+                  <span className="flex items-center gap-1.5 text-[13px] font-extrabold">
+                    <Icon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{gi + 1}. {T(g.key)}</span>
+                    {g.id === "manufacturing" && blockedCabs.length > 0 && (
+                      <span className="rounded-full bg-red-600 px-1.5 text-[10px] font-extrabold text-white" dir="ltr">
+                        {blockedCabs.length}
                       </span>
-                      <span className={`block text-[10px] leading-tight ${active ? "text-white/85" : subtleText}`}>
-                        {info.rangeLabel}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-2">
-                <label className="flex min-w-[220px] flex-1 items-center gap-2 text-[12px] font-semibold">
-                  Separate layers
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.01}
-                    value={gridSeparate}
-                    onChange={(e) => setGridSeparate(Number(e.target.value))}
-                    className="flex-1 accent-orange-500"
-                    aria-label="Separate layers up and down"
-                  />
-                  <span className="tabular-nums">{Math.round(gridSeparate * 100)}%</span>
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGridSeparate(gridSeparate > 0.05 ? 0 : 0.85);
-                    window.setTimeout(() => viewerRef.current?.fitToView(1.12), 80);
-                  }}
-                  className={`rounded-lg border px-3 py-2 text-[12px] font-bold cursor-pointer ${chipIdle}`}
-                >
-                  {gridSeparate > 0.05 ? "Put together" : "Separate"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFrontsHidden((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-[12px] font-bold cursor-pointer ${
-                    frontsHidden ? "bg-emerald-500 text-white border-emerald-400" : chipIdle
-                  }`}
-                >
-                  {frontsHidden ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-                  {frontsHidden ? "Show Fronts" : "Hide Fronts"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGridIsolateMode(gridIsolateMode === "hide" ? "ghost" : "hide")}
-                  className={`rounded-lg border px-3 py-2 text-[12px] font-bold cursor-pointer ${chipIdle}`}
-                  title="Choosing a layer: hide other layers completely, or ghost them"
-                >
-                  {gridIsolateMode === "hide" ? "Other layers: HIDDEN" : "Other layers: GHOST"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGridXray((v) => !v)}
-                  className={`rounded-lg border px-3 py-2 text-[12px] font-bold cursor-pointer ${
-                    gridXray ? chipActive : chipIdle
-                  }`}
-                >
-                  X-ray {gridXray ? "ON" : "OFF"}
-                </button>
-              </div>
-
-              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] font-semibold">
-                <span className="inline-block h-3 w-3 rounded-[3px] border border-teal-900" style={{ backgroundColor: "#2f9e9b" }} />
-                <span>Teal striped = Back panel 5mm</span>
-                <span className="inline-block h-3 w-3 rounded-[3px] border border-black/30" style={{ backgroundColor: "#a9743f" }} />
-                <span>Oak (E) = MID layer + arch</span>
-                <span className="inline-block h-3 w-3 rounded-[3px] border border-black/30" style={{ backgroundColor: "#f4f1ea" }} />
-                <span>FENIX white (D) = TOP + BOTTOM</span>
-                <span className={subtleText}>Cabinets keep real material colours — layer colour is only the shelf plane + label.</span>
-              </div>
-
-              {/* Easy material change */}
-              <div className="mt-3 rounded-xl border border-black/10 p-2.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[12px] font-bold">Material:</span>
-                  {([
-                    ["selected", "Selected cabinet"],
-                    ["layer", gridLayer === 0 ? "Apply to MID layer" : `Apply to ${easyLayerMeta(gridLayer).label} layer`],
-                    ["all", "All fronts"],
-                  ] as const).map(([scope, label]) => (
-                    <button
-                      key={scope}
-                      type="button"
-                      onClick={() => setMaterialScope(scope)}
-                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer ${materialScope === scope ? chipActive : chipIdle}`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                  {selectedCab && (
-                    <span className={`text-[11px] ${subtleText}`}>
-                      {selectedCab.name}: {effectiveFrontMaterial(selectedCab)?.name ?? "no material set"}
-                    </span>
-                  )}
-                </div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {FRONT_MATERIALS.map((mat) => (
-                    <button
-                      key={mat.code}
-                      type="button"
-                      onClick={() => applyMaterialEasy(mat)}
-                      className="inline-flex items-center gap-2 rounded-xl border-2 border-black/15 px-3 py-2 text-[12px] font-bold cursor-pointer hover:border-emerald-500"
-                      title={`Apply ${mat.name}`}
-                    >
-                      <span className="h-5 w-5 rounded-md border border-black/25" style={{ backgroundColor: mat.color }} />
-                      {mat.code === "oak" ? "Oak" : mat.code === "fenix" ? "FENIX White" : mat.name}
-                    </button>
-                  ))}
-                  <label className="inline-flex items-center gap-2 rounded-xl border-2 border-black/15 px-3 py-2 text-[12px] font-bold cursor-pointer">
-                    <input
-                      type="color"
-                      value={customMaterialColor}
-                      onChange={(e) => setCustomMaterialColor(e.target.value)}
-                      className="h-6 w-8 cursor-pointer"
-                      aria-label="Custom colour"
-                    />
-                    <button type="button" onClick={() => applyMaterialEasy(frontMaterialByCode("custom", customMaterialColor))} className="cursor-pointer">
-                      Custom colour
-                    </button>
-                  </label>
-                </div>
-                <div className={`mt-1 text-[11px] ${subtleText}`}>
-                  Changes front colour everywhere + cut-list material name. Undo works. Glass/stone/tile are front finish names — check board type before cutting.
-                </div>
-              </div>
-              <div className={`mt-2 text-[12px] leading-snug ${subtleText}`}>
-                {gridLayer === 0
-                  ? "All 4 layers together. Click a layer button to see only that layer. Orange dashed box = NOTHING / EMPTY above a bottom cabinet."
-                  : `${easyLayerMeta(gridLayer).help}. Other layers are ${gridIsolateMode === "hide" ? "HIDDEN" : "ghost (light grey)"}. Click ALL to see everything again.`}
-              </div>
-              {selectedCab && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12.5px] font-semibold">
-                  <span className="truncate">{selectedCab.name}</span>
-                  {selectedAssignment && (
-                    <span
-                      className="rounded-md px-2 py-0.5 text-[11px] font-bold text-white"
-                      style={{ backgroundColor: easyLayerMeta(selectedAssignment.layer).color }}
-                    >
-                      {easyLayerMeta(selectedAssignment.layer).label}
-                      {selectedAssignment.isTallSpan ? " (tall: bottom → extension)" : ""}
-                    </span>
-                  )}
-                  <span>{easyInsideText(selectedCab)}</span>
-                  <span className={`font-normal ${subtleText}`}>
-                    {selectedCab.width} × {selectedCab.height} × {selectedCab.depth} mm
+                    )}
                   </span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* END-SIDE FLOATING CAMERA & PRESENTATION HUD */}
-          {stageView === "design" && (
-          <div className={`fixed ${wizardOn ? "start-3" : "end-3"} top-1/2 z-20 -translate-y-1/2 hidden sm:flex flex-col gap-1 rounded-2xl border p-1.5 backdrop-blur-xl ${glassPanel}`}>
-            {(
-              [
-                { preset: "iso", label: "Iso" },
-                { preset: "front", label: "Front" },
-                { preset: "back", label: "Back" },
-                { preset: "left", label: "Left" },
-                { preset: "side", label: "Right" },
-                { preset: "top", label: "Top" },
-                { preset: "bottom", label: "Bottom" },
-                { preset: "reset", label: "Fit" },
-              ] as const
-            ).map((cam) => (
-              <button
-                key={cam.preset}
-                type="button"
-                onClick={() => setEasyView(cam.preset)}
-                className={`rounded-lg px-2 py-1.5 text-[10px] font-semibold transition cursor-pointer ${chipIdle}`}
-              >
-                {cam.label}
-              </button>
-            ))}
-            <div className={`my-0.5 border-t ${dividerClass}`} />
-            <button
-              type="button"
-              onClick={() => setDoorsOpen((v) => !v)}
-              className={`rounded-lg px-2 py-1.5 text-[10px] font-semibold transition cursor-pointer ${doorsOpen ? chipActive : chipIdle}`}
-            >
-              Doors
-            </button>
-            <button
-              type="button"
-              onClick={() => setDrawersOpen((v) => !v)}
-              className={`rounded-lg px-2 py-1.5 text-[10px] font-semibold transition cursor-pointer ${drawersOpen ? chipActive : chipIdle}`}
-            >
-              Drawers
-            </button>
-            <div className={`my-0.5 border-t ${dividerClass}`} />
-            <button
-              type="button"
-              onClick={toggleGrid}
-              className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[10px] font-bold transition cursor-pointer ${gridOn ? "bg-orange-500 text-white border border-orange-400" : chipIdle}`}
-              title="3D grid layers: 1 Bottom, 2 Extension, 3 Mid, 4 Top"
-            >
-              <Layers className="h-3.5 w-3.5" />
-              3D GRID
-            </button>
-            <button
-              type="button"
-              onClick={() => setBuilderOn(true)}
-              className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2 py-2.5 text-[11px] font-black text-white transition cursor-pointer"
-              title="Build cabinets from top view, layer by layer, then generate 3D grid"
-            >
-              <Layers className="h-4 w-4" />
-              BUILD LAYERS
-            </button>
-            <button
-              type="button"
-              onClick={() => setFrontsHidden((v) => !v)}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 text-[11px] font-black transition cursor-pointer ${frontsHidden ? "bg-emerald-500 text-white border-2 border-emerald-400" : "border-2 border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"}`}
-              title="Hide all door/drawer fronts to see inside the cabinets"
-            >
-              {frontsHidden ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
-              {frontsHidden ? "Show Fronts" : "Hide Fronts"}
-            </button>
-            <div className={`my-0.5 border-t ${dividerClass}`} />
-            <div className="px-1 text-center text-[10px] font-black uppercase tracking-wide">Explode</div>
-            {(
-              [
-                { label: "Closed", value: 0 },
-                { label: "Half", value: 0.5 },
-                { label: "Full", value: 1 },
-              ] as const
-            ).map((preset) => (
-              <button
-                key={preset.label}
-                type="button"
-                onClick={() => setExplodeAmount(preset.value)}
-                className={`rounded-lg px-2 py-1.5 text-[10px] font-bold transition cursor-pointer ${
-                  Math.abs(explodeAmount - preset.value) < 0.03 ? chipActive : chipIdle
-                }`}
-              >
-                {preset.label}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setPresenting360(true)}
-              className={`inline-flex items-center justify-center rounded-lg px-2 py-1.5 text-[10px] font-semibold transition cursor-pointer ${chipIdle}`}
-              title="360° Presentation Mode"
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleSaveHighResPng}
-              className={`inline-flex items-center justify-center rounded-lg px-2 py-1.5 text-[10px] font-semibold transition cursor-pointer ${chipIdle}`}
-              title="Save high-res PNG render"
-            >
-              <Camera className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          )}
-
-          {/* Floating black contextual toolbar for the selected unit */}
-          {wizardOn && stageView === "design" && selectedCab && (
-            <div className="pointer-events-none fixed inset-x-0 bottom-[76px] z-30 flex flex-col items-center gap-1.5 px-3">
-              {swapSourceId && (
-                <div className="pointer-events-auto rounded-full bg-slate-950 px-4 py-1.5 text-xs font-bold text-amber-300 shadow-xl" role="status">
-                  {isAr
-                    ? "اضغط وحدة أخرى في الشريط أو في العرض ثلاثي الأبعاد — Esc للإلغاء"
-                    : "Click another unit in the strip or the 3D view — Esc to cancel"}
-                </div>
-              )}
-              <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-slate-950/95 p-1.5 text-white shadow-2xl backdrop-blur-xl" role="toolbar" aria-label={isAr ? "أدوات الوحدة المحددة" : "Selected unit tools"}>
-                <span className="max-w-[180px] truncate px-2 text-[11px] font-bold text-slate-300">{selectedCab.name}</span>
-                <button type="button" onClick={startSwap}
-                  className={`rounded-full px-3 py-2 text-xs font-black cursor-pointer ${swapSourceId === selectedCab.id ? "bg-amber-400 text-slate-950" : "hover:bg-white/15"}`}>
-                  ⇄ {isAr ? "تبديل" : "Swap"}
-                </button>
-                <button type="button" onClick={handleDuplicateSelected}
-                  className="rounded-full px-3 py-2 text-xs font-black cursor-pointer hover:bg-white/15">
-                  {isAr ? "نسخ" : "Duplicate"}
-                </button>
-                <button type="button" onClick={handleDeleteSelected}
-                  className="rounded-full px-3 py-2 text-xs font-black text-rose-300 cursor-pointer hover:bg-rose-500/25">
-                  {isAr ? "حذف" : "Delete"}
-                </button>
-                <button type="button" onClick={() => { setWizardStep("units"); setDrawerOpen(true); }}
-                  className="rounded-full bg-amber-400 px-3 py-2 text-xs font-black text-slate-950 cursor-pointer hover:bg-amber-300">
-                  {isAr ? "تعديل" : "Edit"}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* BOTTOM FLOATING SINGLE NAVIGATION BAR */}
-          <footer className="pointer-events-none fixed inset-x-0 bottom-3 z-30 flex justify-center px-3">
-            <div
-              className={`pointer-events-auto flex w-full max-w-4xl items-center justify-between gap-2.5 rounded-2xl border px-3 py-2 backdrop-blur-xl ${glassPanel}`}
-            >
-              {wizardOn ? (
-                <nav className="flex min-w-0 items-center gap-1.5 overflow-x-auto" aria-label={isAr ? "الخزائن" : "Cabinets"}>
-                  {cabinets.length === 0 ? (
-                    <span className={`whitespace-nowrap px-1 text-xs font-semibold ${subtleText}`}>
-                      {isAr ? "لا خزائن بعد — اختر تخطيطًا في الخطوة 2" : "No cabinets yet — pick a layout in step 2"}
+                  {g.subs.length > 0 && (
+                    <span className="flex max-w-full flex-wrap justify-center gap-1" onClick={(e) => e.stopPropagation()}>
+                      {g.subs.map((s) => (
+                        <span key={s.id} role="button" tabIndex={0}
+                          onClick={() => { setStep(g.id); s.go(); }}
+                          onKeyDown={(e) => { if (e.key === "Enter") { setStep(g.id); s.go(); } }}
+                          className={`rounded-full px-2 py-0.5 text-[10.5px] font-bold ${on && s.on ? "bg-slate-950 text-amber-300" : on ? "bg-white/60 text-slate-800" : "bg-white text-slate-500 border border-slate-200"}`}>
+                          {T(s.key)}
+                        </span>
+                      ))}
                     </span>
-                  ) : (
-                    cabinets.map((cab) => (
-                      <button
-                        key={cab.id}
-                        type="button"
-                        onClick={() => {
-                          if (pickSwapTarget(cab.id)) return;
-                          onSelectCabinet(cab.id);
-                          setDrawerOpen(true);
-                        }}
-                        title={`${cab.name} · ${easyInsideText(cab)}`}
-                        className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
-                          swapSourceId === cab.id
-                            ? "bg-slate-900 text-white border-slate-900 ring-2 ring-amber-400"
-                            : selectedCab?.id === cab.id ? chipActive : chipIdle
-                        }`}
-                      >
-                        {cab.name}
-                      </button>
-                    ))
                   )}
-                </nav>
-              ) : (
-                <nav className="flex min-w-0 items-center gap-1 overflow-x-auto" aria-label={isAr ? "مراحل المشروع" : "Project steps"}>
-                  {(
-                    [
-                      { id: "space", label: isAr ? "1. المساحة" : "1. Space", active: stageView === "design" && dockTab === "build" && (buildSection === "rooms" || buildSection === "room"), go: () => { setStageView("design"); setDockTab("build"); setBuildSection("rooms"); setDrawerOpen(true); } },
-                      { id: "design", label: isAr ? "2. التصميم" : "2. Design", active: stageView === "design" && dockTab === "build" && (buildSection === "cabinet" || buildSection === "groups"), go: () => { setStageView("design"); setDockTab("build"); setBuildSection("cabinet"); setDrawerOpen(true); } },
-                      { id: "style", label: isAr ? "3. التشطيب" : "3. Style", active: stageView === "design" && dockTab === "style", go: () => { setStageView("design"); setDockTab("style"); setDrawerOpen(true); } },
-                      { id: "render", label: isAr ? "العرض" : "Render", active: stageView === "design" && dockTab === "render", go: () => { setStageView("design"); setDockTab("render"); setDrawerOpen(true); } },
-                      { id: "share", label: isAr ? "مشاركة" : "Share", active: stageView === "design" && dockTab === "share", go: () => { setStageView("design"); setDockTab("share"); setDrawerOpen(true); } },
-                      { id: "parts", label: isAr ? "4. القطع" : "4. Parts", active: stageView === "parts", go: () => setStageView("parts") },
-                      { id: "price", label: isAr ? "5. التسعير" : "5. Quote", active: stageView === "price", go: () => setStageView("price") },
-                    ] as const
-                  ).map((step) => (
-                    <button
-                      key={step.id}
-                      type="button"
-                      onClick={step.go}
-                      className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition cursor-pointer whitespace-nowrap ${
-                        step.active ? chipActive : chipIdle
-                      }`}
-                    >
-                      {step.label}
-                    </button>
-                  ))}
-                </nav>
-              )}
-              <div className="hidden md:flex items-center gap-2 shrink-0 text-xs tabular-nums">
-                <span className={subtleText}>{totalUnits} {isAr ? "وحدة" : "u"} · ~{price.sheetEstimate} {isAr ? "لوح" : "sh"}</span>
-                <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                  {price.currency} {price.total.toLocaleString()}
-                </span>
+                </button>
+                {gi < stepGroups.length - 1 && (
+                  <span className="hidden items-center text-slate-300 sm:flex" aria-hidden>
+                    {L === "ar" ? "◀" : "▶"}
+                  </span>
+                )}
               </div>
-            </div>
-          </footer>
-        </>
-      )}
+            );
+          })}
+        </div>
+        <p className="mt-1 truncate text-center text-[11.5px] font-semibold text-slate-500">{T(helpKey)}</p>
+      </nav>
 
-      {/* BUILD LAYERS top-view wizard */}
-      {builderOn && (
-        <LayerBuilderWizard
-          loadCabinets={drawingRoom ? drawingRoom.cabinets : visibleCabinets}
-          projectCabinets={cabinets}
-          roomWidthMm={drawingRoom ? drawingRoom.roomWidthMm : roomDims.width}
-          roomDepthMm={drawingRoom ? drawingRoom.roomDepthMm : roomDims.depth}
-          onGenerate={handleGenerateLayers}
-          onSavePositions={handleSaveLayerPositions}
-          onClose={() => setBuilderOn(false)}
-          onToast={onToast}
-        />
-      )}
+      {/* centre 3D + side panel (panel first: right in Arabic RTL, mirrored in English) */}
+      <div className="flex min-h-0 flex-1">
+        <aside className="w-[340px] shrink-0 overflow-y-auto border-e border-slate-200 bg-slate-50 p-3 max-lg:w-[300px] max-md:hidden">
+          {sidePanel}
+        </aside>
 
-      {/* IN-APP CLIENT PDF PROPOSAL PREVIEW MODAL */}
-      {renderUrl && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-          <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between px-4 py-3">
-              <div className="text-sm font-bold text-slate-900">Real Render — 2560px</div>
-              <div className="flex items-center gap-2">
-                <button type="button" className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white cursor-pointer"
-                  onClick={() => {
-                    const slug = (project.name || "kitchen").toLowerCase().replace(/[^a-z0-9]+/g, "-");
-                    downloadDataUrl(renderUrl, `${slug}-real-render.png`);
-                  }}>
-                  Save PNG
-                </button>
-                <button type="button" className="rounded-lg border px-3 py-2 text-xs font-bold cursor-pointer"
-                  onClick={async () => {
-                    try {
-                      const blob = await (await fetch(renderUrl)).blob();
-                      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-                      onToast("Render copied", "ok");
-                    } catch { onToast("Copy not allowed here — use Save PNG", "warn"); }
-                  }}>
-                  Copy
-                </button>
-                <button type="button" className="rounded-lg border px-3 py-2 text-xs font-bold cursor-pointer" onClick={() => setRenderUrl(null)}>
-                  Close
-                </button>
-              </div>
+        <main className="relative min-w-0 flex-1 bg-[#e8ecf1]">
+          <ThreeCanvas
+            cabinets={cabinets}
+            settings={settings}
+            room={room}
+            spacing={0}
+            followLayout
+            showDims={false}
+            doorsOpen={doorsOpen}
+            drawersOpen={drawersOpen}
+            explodeAmount={explode}
+            constructionColorMode={layerFilter === 0 && layerSeparate === 0}
+            easyGridLayers={easyGridState}
+            frontsHidden={frontsHidden}
+            selectedCabinetId={selected?.id ?? null}
+            lightingMood={room.showroomLighting ?? "daylight"}
+            floorMaterial={room.showroomFloor ?? "oak"}
+            showGrid={room.showroomGrid ?? false}
+            autoOrbit={videoOrbit}
+            onReady={(v) => {
+              viewerRef.current = v;
+              window.requestAnimationFrame(() => v.setView("iso"));
+            }}
+            onCabinetClick={(cab) => { if (cab) pickCabinet(cab.id.split("#")[0]); }}
+            className="absolute inset-0 h-full w-full"
+          />
+
+          {/* view chips */}
+          <div className="absolute start-3 top-3 z-10 flex flex-wrap gap-1.5">
+            {([
+              ["iso", "view.iso"], ["front", "view.front"], ["top", "view.top"], ["bottom", "view.bottom"],
+            ] as Array<[CameraView, EasyKey]>).map(([v, key]) => (
+              <button key={v} type="button" onClick={() => setView(v)}
+                className={`rounded-full border px-3 py-1.5 text-[12px] font-bold shadow-sm transition ${cameraView === v ? "border-amber-500 bg-amber-400 text-slate-950" : "border-slate-200 bg-white/92 text-slate-700 hover:bg-white"}`}>
+                {T(key)}
+              </button>
+            ))}
+            <button type="button" onClick={() => setFrontsHidden((v) => !v)}
+              className={`flex items-center gap-1 rounded-full border px-3 py-1.5 text-[12px] font-bold shadow-sm transition ${frontsHidden ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-white/92 text-slate-700 hover:bg-white"}`}>
+              {frontsHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              {T(frontsHidden ? "view.showFronts" : "view.hideFronts")}
+            </button>
+          </div>
+
+          {/* floating black toolbar for the selected unit */}
+          {selected && step === "units" && (
+            <div className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-full bg-slate-950/95 p-1.5 text-white shadow-2xl">
+              <span className="max-w-36 truncate px-2 text-[11.5px] font-bold text-amber-300">{selected.name}</span>
+              <button type="button" onClick={startSwap}
+                className={`flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-bold transition ${swapSourceId ? "bg-amber-400 text-slate-950" : "hover:bg-white/15"}`}>
+                <ArrowLeftRight className="h-3.5 w-3.5" />{T("action.swap")}
+              </button>
+              <button type="button" onClick={duplicateSelected}
+                className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-bold transition hover:bg-white/15">
+                <Copy className="h-3.5 w-3.5" />{T("action.duplicate")}
+              </button>
+              <button type="button" onClick={() => setEditOpen(true)}
+                className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-bold transition hover:bg-white/15">
+                <Pencil className="h-3.5 w-3.5" />{T("action.edit")}
+              </button>
+              <button type="button" onClick={deleteSelected}
+                className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] font-bold text-red-300 transition hover:bg-red-500/25">
+                <Trash2 className="h-3.5 w-3.5" />{T("action.delete")}
+              </button>
             </div>
-            <div className="overflow-auto bg-slate-100 p-3">
-              <img src={renderUrl} alt="Real render of the kitchen" className="mx-auto w-full rounded-lg shadow" />
+          )}
+
+          {hint && (
+            <div className="absolute bottom-16 left-1/2 z-10 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-[12.5px] font-bold text-white shadow-xl">
+              {hint}
             </div>
+          )}
+          {cabinets.length === 0 && (
+            <div className="pointer-events-none absolute inset-x-0 top-16 z-[5] flex justify-center px-4">
+              <p className="rounded-2xl bg-white/90 px-4 py-2.5 text-center text-[13px] font-bold text-slate-700 shadow">
+                {T("hint.layoutFirst")}
+              </p>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* mobile panel (below 3D) */}
+      <div className="max-h-[38dvh] overflow-y-auto border-t border-slate-200 bg-slate-50 p-3 md:hidden">
+        {sidePanel}
+      </div>
+
+      {/* bottom unit strip + dimension chain */}
+      <footer className="z-20 border-t border-slate-200 bg-white px-3 py-2">
+        <div className="flex items-center gap-2">
+          <span className="shrink-0 text-[11px] font-extrabold text-slate-500">
+            {T("validation.unitsCount", { count: cabinets.length })}
+          </span>
+          <div className="flex min-w-0 flex-1 gap-1.5 overflow-x-auto pb-0.5">
+            {cabinets.map((c) => (
+              <button key={c.id} type="button" onClick={() => pickCabinet(c.id)}
+                className={`shrink-0 rounded-lg border px-2 py-1 text-[11px] font-bold transition ${selected?.id === c.id ? "border-amber-500 bg-amber-400 text-slate-950" : swapSourceId === c.id ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-slate-50 text-slate-600 hover:border-amber-300"}`}>
+                <span className="block max-w-28 truncate">{c.name}</span>
+                <span className="block text-[10px] opacity-70" dir="ltr">{cm(c.width)}×{cm(c.height)} cm</span>
+              </button>
+            ))}
+          </div>
+          <button type="button" onClick={goBack} disabled={step === "room"}
+            className={`shrink-0 rounded-lg border px-3 py-2 text-[12.5px] font-bold disabled:opacity-35 ${GHOST}`}>
+            {T("nav.back")}
+          </button>
+          <button type="button" onClick={goNext} disabled={isLast}
+            className={`shrink-0 rounded-lg border px-5 py-2 text-[13px] font-extrabold disabled:opacity-40 ${YELLOW}`}>
+            {isLast ? T("nav.finish") : `${T("nav.next")} ${L === "ar" ? "◀" : "▶"}`}
+          </button>
+        </div>
+        {chain.segments.length > 0 && (
+          <div className="mt-1.5 flex items-center gap-0 overflow-x-auto" dir="ltr" aria-label={T("measure.title")}>
+            {chain.segments.map((s, i) => (
+              <span key={i}
+                className={`shrink-0 border-y border-s px-1 py-0.5 text-center text-[10px] font-bold ${s.kind === "gap" ? "border-dashed border-slate-300 bg-slate-50 text-slate-400" : "border-slate-300 bg-amber-50 text-slate-700"} ${i === chain.segments.length - 1 ? "border-e" : ""}`}
+                style={{ minWidth: Math.max(34, Math.min(150, s.lengthMm / 12)) }}>
+                {cm(s.lengthMm)}
+              </span>
+            ))}
+            <span className="shrink-0 px-2 text-[10.5px] font-extrabold text-slate-500">
+              = {cm(chain.totalMm)} cm
+            </span>
+          </div>
+        )}
+      </footer>
+
+      {drawOpen && (
+        <DrawUnitDialog lang={L} onClose={() => setDrawOpen(false)} onAdd={addDrawn} />
+      )}
+      {editOpen && selected && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 p-4" data-undo-scope="local">
+          <div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-2xl">
+            <div className="mb-3 flex items-center gap-2">
+              <Pencil className="h-5 w-5 text-amber-600" />
+              <h2 className="min-w-0 flex-1 truncate text-[15px] font-extrabold">{T("action.edit")} · {selected.name}</h2>
+              <button type="button" aria-label={T("app.close")} onClick={() => setEditOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"><X className="h-5 w-5" /></button>
+            </div>
+            <label className="mb-2.5 block">
+              <span className="mb-1 block text-[11px] font-semibold text-slate-500">{T("inspector.unitName")}</span>
+              <input value={selected.name}
+                onChange={(e) => updateSelected((c) => ({ ...c, name: e.target.value }))}
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-[13px] font-semibold outline-none focus:border-amber-500 focus:bg-white" />
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              <CmInput label={T("inspector.width")} mm={selected.width} minMm={200} maxMm={3000}
+                onApply={(mm) => updateSelected((c) => ({ ...c, width: mm }))} />
+              <CmInput label={T("inspector.height")} mm={selected.height} minMm={200} maxMm={3000}
+                onApply={(mm) => updateSelected((c) => ({ ...c, height: mm }))} />
+              <CmInput label={T("inspector.carcassDepth")} mm={selected.depth} minMm={150} maxMm={1000}
+                onApply={(mm) => updateSelected((c) => ({ ...c, depth: mm }))} />
+            </div>
+            <p className="mt-2.5 rounded-lg bg-teal-50 px-2.5 py-1.5 text-[12px] font-bold text-teal-900">
+              {easyInsideText(selected)}
+            </p>
+            <button type="button" onClick={() => setEditOpen(false)}
+              className={`mt-3 w-full rounded-lg border px-3 py-2.5 text-[13px] font-extrabold ${YELLOW}`}>
+              {T("app.done")}
+            </button>
           </div>
         </div>
       )}
+    </div>
+  );
+}
 
-      {proposalHtml && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="flex h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
-              <div className="font-display text-sm font-semibold text-slate-900">Client Proposal Preview</div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => printHtmlSilently(proposalHtml)}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
-                >
-                  <Printer className="h-3.5 w-3.5" />
-                  Print / Save PDF
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    downloadHtmlFile(proposalHtml, `${(project.name || "proposal").toLowerCase().replace(/\s+/g, "-")}.html`)
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Download
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setProposalHtml(null)}
-                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-            <iframe title="Client Proposal" srcDoc={proposalHtml} className="h-full w-full flex-1 border-0 bg-white" />
-          </div>
+/* ================= Draw Unit modal: Body → Divisions → Doors/handles ================= */
+function DrawUnitDialog({ lang, onClose, onAdd }: {
+  lang: EasyLang; onClose: () => void; onAdd: (spec: DrawUnitSpec) => void;
+}) {
+  const T = (key: EasyKey, vars?: Record<string, string | number>) => et(lang, key, vars);
+  const [spec, setSpec] = useState<DrawUnitSpec>(() => defaultDrawUnitSpec("base"));
+  const [page, setPage] = useState<0 | 1 | 2>(0);
+  const s = clampDrawUnitSpec(spec);
+  const warnings = drawUnitWarnings(s);
+  const patch = (p: Partial<DrawUnitSpec>) => setSpec((prev) => ({ ...prev, ...p }));
+  const pages: EasyKey[] = ["inspector.body", "inspector.divisions", "inspector.doors"];
+  const colW = s.widthMm / s.columns;
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 p-4" data-undo-scope="local" dir={easyDir(lang)}>
+      <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl">
+        <div className="mb-3 flex items-center gap-2">
+          <Pencil className="h-5 w-5 text-amber-600" />
+          <h2 className="flex-1 text-[16px] font-extrabold">{T("library.drawUnit")}</h2>
+          <button type="button" aria-label={T("app.close")} onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"><X className="h-5 w-5" /></button>
         </div>
-      )}
+        <div className="mb-3 flex gap-1.5">
+          {pages.map((key, i) => (
+            <button key={key} type="button" onClick={() => setPage(i as 0 | 1 | 2)}
+              className={`flex-1 rounded-lg border px-2 py-2 text-[12.5px] font-extrabold transition ${page === i ? "border-amber-500 bg-amber-400 text-slate-950" : "border-slate-200 bg-slate-50 text-slate-600"}`}>
+              {i + 1}. {T(key)}
+            </button>
+          ))}
+        </div>
+
+        {/* Front / Top / Side preview */}
+        <div className="mb-3 grid grid-cols-3 gap-2" dir="ltr">
+          {([
+            [T("view.front"), s.widthMm, s.heightMm],
+            [T("view.top"), s.widthMm, s.depthMm],
+            [T("view.left"), s.depthMm, s.heightMm],
+          ] as Array<[string, number, number]>).map(([label, w, h]) => (
+            <figure key={label} className="rounded-xl border border-slate-200 bg-[#f6f1e7] p-2 text-center">
+              <svg viewBox="0 0 120 90" className="mx-auto h-20">
+                {s.shape === "half-circle" && label === T("view.front") ? (
+                  <path d={`M ${60 - Math.min(52, w / 22)} 84 L ${60 - Math.min(52, w / 22)} 44 A ${Math.min(52, w / 22)} ${Math.min(40, s.radiusMm / 22)} 0 0 1 ${60 + Math.min(52, w / 22)} 44 L ${60 + Math.min(52, w / 22)} 84 Z`}
+                    fill="#c9a876" stroke="#92400e" strokeWidth={1.6} />
+                ) : (
+                  <rect x={60 - Math.min(52, w / 22)} y={84 - Math.min(76, h / 24)}
+                    width={Math.min(104, w / 11)} height={Math.min(76, h / 24)}
+                    rx={s.shape === "rounded" ? 14 : 2} fill="#c9a876" stroke="#92400e" strokeWidth={1.6} />
+                )}
+                {label === T("view.front") && Array.from({ length: s.columns - 1 }, (_, i) => {
+                  const bw = Math.min(104, s.widthMm / 11);
+                  const x = 60 - bw / 2 + (bw / s.columns) * (i + 1);
+                  return <line key={i} x1={x} y1={84 - Math.min(76, s.heightMm / 24)} x2={x} y2={84} stroke="#92400e" strokeWidth={1.2} />;
+                })}
+              </svg>
+              <figcaption className="text-[11px] font-bold text-slate-600">
+                {label} · {cm(w)}×{cm(h)} cm
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+
+        {page === 0 && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap gap-1.5">
+              {DRAW_UNIT_TYPES.map((t) => (
+                <Chip key={t.id} on={s.typeId === t.id}
+                  onClick={() => setSpec(defaultDrawUnitSpec(t.id))}>
+                  {T(DRAW_TYPE_KEY[t.id])}
+                </Chip>
+              ))}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <CmInput label={T("inspector.width")} mm={s.widthMm} minMm={250} maxMm={3000}
+                onApply={(mm) => patch({ widthMm: mm })} />
+              <CmInput label={T("inspector.height")} mm={s.heightMm} minMm={250} maxMm={2800}
+                onApply={(mm) => patch({ heightMm: mm })} />
+              <CmInput label={T("inspector.carcassDepth")} mm={s.depthMm} minMm={180} maxMm={900}
+                onApply={(mm) => patch({ depthMm: mm })} />
+            </div>
+            <p className="mb-1 text-[11px] font-semibold text-slate-500">{T("inspector.shape")} · {T("inspector.curve")}</p>
+            <div className="flex flex-wrap gap-1.5">
+              <Chip on={s.shape === "straight"} onClick={() => patch({ shape: "straight" })}>{T("inspector.rectangle")}</Chip>
+              <Chip on={s.shape === "rounded"} onClick={() => patch({ shape: "rounded" })}>{T("inspector.rounded")}</Chip>
+              <Chip on={s.shape === "half-circle"} onClick={() => patch({ shape: "half-circle", radiusMm: Math.floor(s.widthMm / 2) })}>{T("inspector.halfCircle")}</Chip>
+            </div>
+            {s.shape !== "straight" && (
+              <div className="max-w-44">
+                <CmInput label={T("inspector.radius")} mm={s.radiusMm} minMm={80} maxMm={1500}
+                  onApply={(mm) => patch({ radiusMm: mm })} />
+              </div>
+            )}
+          </div>
+        )}
+        {page === 1 && (
+          <div className="grid grid-cols-3 gap-2">
+            <NumInput label={T("inspector.columns")} value={s.columns}
+              onApply={(v) => patch({ columns: Math.max(1, Math.min(3, Math.round(v))) })} />
+            <NumInput label={T("inspector.shelvesCount")} value={s.shelves}
+              onApply={(v) => patch({ shelves: Math.max(0, Math.min(6, Math.round(v))) })} />
+            <NumInput label={T("inspector.drawersCount")} value={s.drawers}
+              onApply={(v) => patch({ drawers: Math.max(0, Math.min(5, Math.round(v))) })} />
+            <p className="col-span-3 text-[12px] font-semibold text-slate-500">
+              {T("inspector.division")}: <b dir="ltr">{cm(colW)} cm</b>
+            </p>
+          </div>
+        )}
+        {page === 2 && (
+          <div className="space-y-3">
+            <p className="mb-1 text-[11px] font-semibold text-slate-500">{T("inspector.doorsPerColumn")}</p>
+            <div className="flex flex-wrap gap-1.5">
+              <Chip on={s.doorsPerColumn === 0} onClick={() => patch({ doorsPerColumn: 0 })}>{T("app.none")}</Chip>
+              <Chip on={s.doorsPerColumn === 1} onClick={() => patch({ doorsPerColumn: 1 })}>{T("inside.singleDoor")}</Chip>
+              <Chip on={s.doorsPerColumn === 2} onClick={() => patch({ doorsPerColumn: 2 })}>{T("inside.doubleDoor")}</Chip>
+            </div>
+            <p className="mb-1 text-[11px] font-semibold text-slate-500">{T("inspector.handles")}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {HANDLE_STYLES.map((h) => (
+                <Chip key={h.id} on={s.handleStyle === h.id}
+                  onClick={() => patch({ handleStyle: h.id as DrawUnitSpec["handleStyle"] })}>
+                  {T(h.key)}
+                </Chip>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {warnings.map((w) => (
+          <p key={w} className="mt-3 flex gap-1.5 rounded-lg bg-amber-50 px-2.5 py-2 text-[12px] font-semibold text-amber-800">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />{w}
+          </p>
+        ))}
+        <div className="mt-4 flex gap-2">
+          <button type="button" onClick={onClose}
+            className={`rounded-lg border px-4 py-2.5 text-[13px] font-bold ${GHOST}`}>{T("app.cancel")}</button>
+          {page < 2 ? (
+            <button type="button" onClick={() => setPage((page + 1) as 1 | 2)}
+              className={`flex-1 rounded-lg border px-4 py-2.5 text-[13px] font-extrabold ${YELLOW}`}>{T("nav.next")}</button>
+          ) : (
+            <button type="button" onClick={() => onAdd(s)}
+              className={`flex-1 rounded-lg border px-4 py-2.5 text-[13px] font-extrabold ${YELLOW}`}>
+              {T("action.addToRoom")}
+            </button>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

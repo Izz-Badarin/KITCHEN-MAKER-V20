@@ -70,10 +70,12 @@
     "test:explode": "esbuild tests/explodeView.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/explodeView.cjs --log-level=warning && node .tmp/explodeView.cjs",
     "test:easyLayers": "esbuild tests/easyLayers.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyLayers.cjs --log-level=warning && node .tmp/easyLayers.cjs",
     "test:easyWizard": "esbuild tests/easyWizard.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyWizard.cjs --log-level=warning && node .tmp/easyWizard.cjs",
+    "test:easyI18n": "esbuild tests/easyI18n.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyI18n.cjs --log-level=warning && node .tmp/easyI18n.cjs",
     "test:layerBuilder": "esbuild tests/layerBuilder.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/layerBuilder.cjs --log-level=warning && node .tmp/layerBuilder.cjs",
     "test:projectHistory": "esbuild tests/projectHistory.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/projectHistory.cjs --log-level=warning && node .tmp/projectHistory.cjs",
     "test:backPanel": "esbuild tests/backPanelColor.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/backPanel.cjs --log-level=warning && node .tmp/backPanel.cjs",
-    "test:archMaterialZoom": "esbuild tests/archMaterialZoom.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/archMaterialZoom.cjs --log-level=warning && node .tmp/archMaterialZoom.cjs"
+    "test:archMaterialZoom": "esbuild tests/archMaterialZoom.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/archMaterialZoom.cjs --log-level=warning && node .tmp/archMaterialZoom.cjs",
+    "test:easyPlaylist": "esbuild tests/easyPlaylist.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyPlaylist.cjs --log-level=warning && node .tmp/easyPlaylist.cjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
