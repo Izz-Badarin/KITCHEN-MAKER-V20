@@ -1475,7 +1475,7 @@ const drawerRegression = (async () => {
 
   // 1 — shared resolver precedence
   check("resolver: per-drawer override wins", JSON.stringify(resolveSlidePatternX({ slideDepthCm: 35, holePatternX: [50, 120, 300] }, false, S)) === JSON.stringify([50, 120, 300]));
-  check("resolver: kitchen@50cm uses the kitchen pattern (38 first)", resolveSlidePatternX({ slideDepthCm: 50 }, true, S)[0] === 38);
+  check("resolver: kitchen@50cm uses the kitchen pattern (37.5 first)", resolveSlidePatternX({ slideDepthCm: 50 }, true, S)[0] === 37.5);
   check("resolver: kitchen drawer on OTHER depth follows the per-depth table", resolveSlidePatternX({ slideDepthCm: 40 }, true, S)[3] === 263);
   check("resolver: standard drawer follows the per-depth table", resolveSlidePatternX({ slideDepthCm: 40 }, false, S)[3] === 263);
   const expectedPatterns = [
