@@ -21,6 +21,8 @@ interface UnplacedPartsModalProps {
   onSetUnlimitedAndRenest?: () => void;
   onInsertUnplaced?: (groupKey?: string) => void;
   onInsertSingleUnplaced?: (groupKey: string, indexInGroup: number) => void;
+  onMoveUnplacedToCut?: (groupKey?: string) => void;
+  onMoveSingleUnplacedToCut?: (groupKey: string, indexInGroup: number) => void;
 }
 
 function unplacedMatLabel(row: UnplacedRow, settings: Settings): string {
@@ -43,6 +45,8 @@ export function UnplacedPartsModal({
   onSetUnlimitedAndRenest,
   onInsertUnplaced,
   onInsertSingleUnplaced,
+  onMoveUnplacedToCut,
+  onMoveSingleUnplacedToCut,
 }: UnplacedPartsModalProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterMat, setFilterMat] = useState("all");
@@ -130,8 +134,8 @@ export function UnplacedPartsModal({
             </div>
             <p className="text-[11.5px] text-ink-400">
               {insertableCount > 0
-                ? "Add returned parts back into open space on existing sheets (or a new sheet at the end) without re-nesting your other sheets."
-                : "These parts could not fit onto any sheet. Review the reason for each part (oversized, grain-locked, or sheet cap)."}
+                ? "Add returned parts back into open space on existing sheets, or move them to Cut List (Cut) to skip NC export for now and unblock your other sheets."
+                : "These parts could not fit onto any sheet. Review the reason, or move them to Cut List (Cut) to skip NC export for now. You can restore them anytime."}
             </p>
           </div>
           <button
@@ -202,7 +206,7 @@ export function UnplacedPartsModal({
                   <th className="px-3 py-2">Material</th>
                   <th className="px-3 py-2 text-right">Size (mm)</th>
                   <th className="px-4 py-2">Reason</th>
-                  {onInsertSingleUnplaced && <th className="px-3 py-2 text-right">Action</th>}
+                  {(onInsertSingleUnplaced || onMoveSingleUnplacedToCut) && <th className="px-3 py-2 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/75 dark:divide-white/[0.06]">
@@ -215,20 +219,33 @@ export function UnplacedPartsModal({
                       {Math.round(r.w * 10) / 10} × {Math.round(r.h * 10) / 10}
                     </td>
                     <td className="px-4 py-2 text-[11.5px] text-rose-700 dark:text-rose-300">{r.reason}</td>
-                    {onInsertSingleUnplaced && (
+                    {(onInsertSingleUnplaced || onMoveSingleUnplacedToCut) && (
                       <td className="px-3 py-2 text-right whitespace-nowrap">
-                        {r.part ? (
-                          <Btn
-                            size="sm"
-                            variant="default"
-                            onClick={() => onInsertSingleUnplaced(r.groupKey, r.indexInGroup)}
-                            title="Add this part into existing open space (or append a new sheet) without moving other parts"
-                          >
-                            Add to Nest
-                          </Btn>
-                        ) : (
-                          <span className="text-[10.5px] text-ink-500">—</span>
-                        )}
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {onInsertSingleUnplaced && r.part && (
+                            <Btn
+                              size="sm"
+                              variant="default"
+                              onClick={() => onInsertSingleUnplaced(r.groupKey, r.indexInGroup)}
+                              title="Add this part into existing open space (or append a new sheet) without moving other parts"
+                            >
+                              Add to Nest
+                            </Btn>
+                          )}
+                          {onMoveSingleUnplacedToCut && (
+                            <Btn
+                              size="sm"
+                              variant="ok"
+                              onClick={() => onMoveSingleUnplacedToCut(r.groupKey, r.indexInGroup)}
+                              title="Move this part to Cut List → Cut and exclude it from nesting & NC export (restore anytime)"
+                            >
+                              Move to Cut
+                            </Btn>
+                          )}
+                          {!onMoveSingleUnplacedToCut && (!onInsertSingleUnplaced || !r.part) && (
+                            <span className="text-[10.5px] text-ink-500">—</span>
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -251,6 +268,16 @@ export function UnplacedPartsModal({
                 title="Insert returned parts into existing open pockets first, adding new sheet(s) at the end only for leftovers"
               >
                 Add {filterMat === "all" ? "All" : "Filtered"} to Nest ({insertableCount})
+              </Btn>
+            )}
+            {(filterMat === "all" ? rows.length : filtered.length) > 0 && onMoveUnplacedToCut && (
+              <Btn
+                size="sm"
+                variant="ok"
+                onClick={() => onMoveUnplacedToCut(filterMat === "all" ? undefined : filterMat)}
+                title="Move these unplaced parts to Cut List → Cut and exclude them from nesting & NC export so remaining sheets export cleanly. Restore anytime."
+              >
+                Move {filterMat === "all" ? "All" : "Filtered"} to Cut ({filterMat === "all" ? rows.length : filtered.length})
               </Btn>
             )}
             {hasSheetLimitRow && onSetUnlimitedAndRenest && (

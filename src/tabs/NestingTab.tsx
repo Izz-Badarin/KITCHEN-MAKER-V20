@@ -19,7 +19,7 @@ import { buildMergeSpareToeKicksUpdate, buildMovePartToSheetUpdate, buildSwapPla
 import { NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, NEST_SHIFT_HEADROOM_MM, QARNAWI_SPARE_METHOD_ID, applyManualPlacementsToGroups, applyManualSheetCutBit, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, compareNestGroups, computeSafeWholeSheetShift, computeSheetShiftSlack, deleteSheetToUnplacedInGroup, effectiveMaxSheets, effectiveRotDeg, evaluateSheetPlacements, filterNestGroupsByMaterial, formatSheetBitReason, insertUnplacedPartsIntoGroup, isCncPlacementLocked, isNonRectPolygonPart, isSpareToeKickFillEnabled, isSpareToeKickPart, offsetPolygonOutward, planLargestPartBottomLeft, renestSingleSheetInGroup, resolveQarnawiGroupNestMode, resolveSheetCutParams, resolveSheetTargetSpacing, resolveSpareToeKickWidthMm, roundMm2, runNesting, nestingPartKey, nestingPartsSig, nestingSettingsSig, nestingMaterialGroupKey, nestingMaterialSortRank, partColor, placedDisplayOutline, placedFeaturePoint, grainAxisOnSheet, primeNestCache, solveManualMoveWithPush, verifyNestConservation, weightedGroupsAvgUtil, type NestGroup, type NestRunProgress, type PlacedPart, type PushedNeighborMove, type QarnawiGroupNestMode, type RotDeg, type Sheet } from "../lib/nesting";
 import { partCanonicalKey } from "../lib/camEngine";
 import { clearSavedNesting, getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, type SavedNestingSnapshot } from "../lib/savedNesting";
-import { buildCabinetCutStatusSummaries, buildRenestPlan, computeCutSheetDiff, emptyCutSheetState, filterGroupsForExport, filterManualPlacementsForFrozenSheets, hasPendingCutStageChanges, isFrozenPlacedPartKey, isReplacementPart, isSheetFrozen, isSheetKeyCut, isSheetKeyFrozen, mergeFrozenWithUncutGroups, normalizeCutSheetState, sheetKeyOf, skipNestSignature, toggleStagedCutSheet } from "../lib/cutSheets";
+import { buildCabinetCutStatusSummaries, buildRenestPlan, computeCutSheetDiff, deferUnplacedPartsFromGroups, emptyCutSheetState, filterGroupsForExport, filterManualPlacementsForFrozenSheets, hasPendingCutStageChanges, isFrozenPlacedPartKey, isReplacementPart, isSheetFrozen, isSheetKeyCut, isSheetKeyFrozen, mergeFrozenWithUncutGroups, normalizeCutSheetState, sheetKeyOf, skipNestSignature, toggleStagedCutSheet } from "../lib/cutSheets";
 import NestWorker from "../lib/nesting.worker?worker&inline";
 import { buildDxf, buildDxfFromSheets, dxfFileDefs, plyGroupMatch } from "../lib/dxf";
 import { download, downloadRaw, nestingCsv, openPrintWindow } from "../lib/export";
@@ -2385,6 +2385,54 @@ export function NestingTab({
     emitToast(`${summary}${suffix}`, totalAdded > 0 ? "ok" : "warn");
   };
 
+  const handleMoveUnplacedToCut = (targetGroupKey?: string, singleIndex?: number) => {
+    if (!setSkipNest) {
+      emitToast("Unable to update Cut status here — open Cut List to mark parts Cut.", "warn");
+      return;
+    }
+    const baseGroups = groups.map((liveG) => {
+      const rawG = prog.groups.find((g) => g.key === liveG.key);
+      return rawG ? { ...rawG, unplacedParts: liveG.unplacedParts, unplaced: liveG.unplacedParts.length } : liveG;
+    });
+    const res = deferUnplacedPartsFromGroups({
+      groups: baseGroups,
+      targetGroupKey,
+      singleIndex,
+      skipNest,
+      manualSheetPlacements: safeManualPlacements,
+      fallbackParts: nestableParts,
+    });
+    if (res.movedRows === 0) {
+      emitToast("Could not match those unplaced part(s) to Cut List rows — open Cut List to mark them Cut.", "warn");
+      return;
+    }
+    pushUndoSnapshot();
+    const nextGroups = res.nextGroups.map((g) => ({
+      ...g,
+      unplacedParts: g.unplacedParts,
+      unplaced: g.unplacedParts.length,
+    }));
+    const nextNestableParts = nestableParts.map((p) =>
+      res.movedToggleIds.has(partToggleId(p)) ? { ...p, skipNest: true } : p,
+    );
+    const nextPartsSig = nestingPartsSig(nextNestableParts);
+    setSkipNest(() => res.nextSkipNest);
+    if (setManualSheetPlacements && res.manualChanged) {
+      setManualSheetPlacements(() => res.nextManualPlacements);
+    }
+    const detailBits: string[] = [];
+    if (res.removedPlacedCopies > 0) detailBits.push(`${res.removedPlacedCopies} matching sheet copy removed`);
+    if (res.unmatchedRows > 0) detailBits.push(`${res.unmatchedRows} unmatched`);
+    const summary = `Moved ${res.movedRows} unplaced part${res.movedRows === 1 ? "" : "s"} to Cut List (Cut) & excluded from NC export${detailBits.length ? ` · ${detailBits.join(" · ")}` : ""}.`;
+    setProg((p) => ({
+      ...p,
+      groups: nextGroups,
+      phase: summary,
+    }));
+    persistSnapshot(nextGroups, nextPartsSig, nestSettingsSig, matSelEff, res.nextSkipSig);
+    emitToast(summary, "ok", { actionLabel: "Undo", undoGlobal: true });
+  };
+
   const handleResetAllSheets = () => {
     if (!setManualSheetPlacements || movedManualCount === 0) return;
     pushUndoSnapshot();
@@ -4626,16 +4674,28 @@ export function NestingTab({
                   <TriangleAlert size={14} className="text-red-600 dark:text-red-300 shrink-0" />
                   <span className="text-[12px] font-semibold text-red-800 dark:text-red-200">Unplaced Parts ({unplaced})</span>
                 </div>
-                {hasInsertable && (
-                  <Btn
-                    size="sm"
-                    variant="primary"
-                    onClick={() => handleInsertUnplacedIntoNest()}
-                    title="Fit returned parts into open pockets on existing sheets (or a new sheet at the end) without re-nesting from scratch"
-                  >
-                    Add to Nest
-                  </Btn>
-                )}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {hasInsertable && (
+                    <Btn
+                      size="sm"
+                      variant="primary"
+                      onClick={() => handleInsertUnplacedIntoNest()}
+                      title="Fit returned parts into open pockets on existing sheets (or a new sheet at the end) without re-nesting from scratch"
+                    >
+                      Add to Nest
+                    </Btn>
+                  )}
+                  {setSkipNest && (
+                    <Btn
+                      size="sm"
+                      variant="ok"
+                      onClick={() => handleMoveUnplacedToCut()}
+                      title="Move unplaced parts to Cut List → Cut and exclude them from nesting & NC export so remaining sheets export cleanly (restore anytime)"
+                    >
+                      Move All to Cut
+                    </Btn>
+                  )}
+                </div>
               </div>
               <div className="overflow-x-auto rounded-[4px] border border-red-200 dark:border-white/[0.08]">
                 <table className="tbl w-full">
@@ -4644,7 +4704,7 @@ export function NestingTab({
                       <th>Part</th>
                       <th className="!text-right">Size</th>
                       <th>Reason</th>
-                      {hasInsertable && <th className="!text-right">Action</th>}
+                      {(hasInsertable || setSkipNest) && <th className="!text-right">Action</th>}
                     </tr>
                   </thead>
                   <tbody>
@@ -4653,20 +4713,33 @@ export function NestingTab({
                         <td className="!text-[11px]">{u.cabName} · {u.name}</td>
                         <td className="!text-right font-mono !text-[11px]">{u.w}×{u.h}</td>
                         <td className="!text-[10.5px] text-red-700 dark:text-red-200/90">{u.reason}</td>
-                        {hasInsertable && (
+                        {(hasInsertable || setSkipNest) && (
                           <td className="!text-right whitespace-nowrap">
-                            {u.part ? (
-                              <button
-                                type="button"
-                                onClick={() => handleInsertUnplacedIntoNest(u.groupKey, u.indexInGroup)}
-                                className="rounded-[3px] border border-sky-500/40 bg-sky-50 dark:bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-500/25 cursor-pointer"
-                                title="Insert this part into existing open space or append a new sheet"
-                              >
-                                Add
-                              </button>
-                            ) : (
-                              <span className="text-[10px] text-ink-500">—</span>
-                            )}
+                            <div className="inline-flex items-center justify-end gap-1">
+                              {u.part && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleInsertUnplacedIntoNest(u.groupKey, u.indexInGroup)}
+                                  className="rounded-[3px] border border-sky-500/40 bg-sky-50 dark:bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-500/25 cursor-pointer"
+                                  title="Insert this part into existing open space or append a new sheet"
+                                >
+                                  Add
+                                </button>
+                              )}
+                              {setSkipNest && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleMoveUnplacedToCut(u.groupKey, u.indexInGroup)}
+                                  className="rounded-[3px] border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 cursor-pointer"
+                                  title="Move this part to Cut List → Cut and skip NC export (restore anytime)"
+                                >
+                                  Cut
+                                </button>
+                              )}
+                              {!setSkipNest && !u.part && (
+                                <span className="text-[10px] text-ink-500">—</span>
+                              )}
+                            </div>
                           </td>
                         )}
                       </tr>
@@ -4923,6 +4996,8 @@ export function NestingTab({
         onOpenCutList={onOpenCutList}
         onInsertUnplaced={(gk) => handleInsertUnplacedIntoNest(gk)}
         onInsertSingleUnplaced={(gk, idx) => handleInsertUnplacedIntoNest(gk, idx)}
+        onMoveUnplacedToCut={setSkipNest ? (gk) => handleMoveUnplacedToCut(gk) : undefined}
+        onMoveSingleUnplacedToCut={setSkipNest ? (gk, idx) => handleMoveUnplacedToCut(gk, idx) : undefined}
         onSetUnlimitedAndRenest={() => {
           const nextSettings = settings.maxSheets === 0 ? settings : { ...settings, maxSheets: 0 };
           if (setSettings && settings.maxSheets !== 0) setSettings(nextSettings);

@@ -3393,6 +3393,7 @@ const toUnplaced = (items: Item[] = [], S: Settings): UnplacedPart[] => {
       material: it.part.material,
       thickness: it.part.thickness,
       reason,
+      part: it.part,
     };
   });
 };
@@ -9931,6 +9932,8 @@ export function applyManualPlacementsToGroups(
             material: pp.part.material,
             thickness: pp.part.thickness,
             reason: "Removed manually to Unplaced tray",
+            part: pp.part,
+            instanceKey: key,
           });
           return;
         }

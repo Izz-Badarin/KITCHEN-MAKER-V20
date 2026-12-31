@@ -113,6 +113,8 @@ export function CncRightInspector({
   onPullInside,
   onUndoPlacement,
   canUndoPlacement = false,
+  unplacedCount = 0,
+  onMoveUnplacedToCut,
   isSheetFrozen = false,
   onMirrorSheet,
   onResetSheetMirror,
@@ -256,6 +258,8 @@ export function CncRightInspector({
   onPullInside?: () => void;
   onUndoPlacement?: () => void;
   canUndoPlacement?: boolean;
+  unplacedCount?: number;
+  onMoveUnplacedToCut?: () => void;
   isSheetFrozen?: boolean;
   onMirrorSheet?: (axis: "x" | "y") => void;
   onResetSheetMirror?: () => void;
@@ -514,6 +518,8 @@ export function CncRightInspector({
             onPullInside={onPullInside}
             onUndoPlacement={onUndoPlacement}
             canUndoPlacement={canUndoPlacement}
+            unplacedCount={unplacedCount}
+            onMoveUnplacedToCut={onMoveUnplacedToCut}
           />
         ) : effectiveTab === "inspect" ? (
           <div className="p-3 space-y-3">

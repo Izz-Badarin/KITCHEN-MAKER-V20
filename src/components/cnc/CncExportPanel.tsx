@@ -54,6 +54,8 @@ export function CncExportPanel({
   onPullInside,
   onUndoPlacement,
   canUndoPlacement = false,
+  unplacedCount = 0,
+  onMoveUnplacedToCut,
 }: {
   mode: CncWorkflowMode;
   profile: MachineToolProfile | undefined;
@@ -96,6 +98,8 @@ export function CncExportPanel({
   onPullInside?: () => void;
   onUndoPlacement?: () => void;
   canUndoPlacement?: boolean;
+  unplacedCount?: number;
+  onMoveUnplacedToCut?: () => void;
 }) {
   const resolvedSheetLabel = sheetLabel ?? (sheet ? formatCncSheetLabel(settings, sheet, sheet.index) : "Sheet 1");
   const [copyMsg, setCopyMsg] = useState("");
@@ -229,6 +233,21 @@ export function CncExportPanel({
             <Btn size="sm" variant="primary" onClick={onUseReadySyntecPreset}>
               <Cpu size={12} /> Switch to Ready Syntec E60 Preset
             </Btn>
+          )}
+          {unplacedCount > 0 && onMoveUnplacedToCut && (
+            <div className="pt-0.5 space-y-1">
+              <Btn
+                size="sm"
+                variant="ok"
+                onClick={onMoveUnplacedToCut}
+                title="Move these unplaced parts to Cut List → Cut and exclude them from nesting & NC export so you can export your nested sheets now. Restore anytime from Cut List."
+              >
+                Move {unplacedCount} Unplaced to Cut (Skip NC)
+              </Btn>
+              <p className="text-[10px] leading-snug text-red-700/90 dark:text-red-200/80">
+                Moves only the unplaced boards to <strong>Cut List → Cut</strong> and skips NC code for them so remaining nested sheets stay intact and export now.
+              </p>
+            </div>
           )}
           {(onJumpToRed || onPullInside || onUndoPlacement) && (materialZipBlockedReason || projectZipBlockedReason || validationReport.errors.some((e) => e.code === "PLACEMENT_CONFLICT" || e.message.startsWith("Placement conflict:"))) && (
             <div className="flex flex-wrap gap-1.5 pt-1">

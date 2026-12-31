@@ -5057,6 +5057,7 @@ export default function App() {
               panels={panels}
               rotation={rotation}
               skipNest={skipNest}
+              setSkipNest={setSkipNestState}
               sizeOverride={sizeOverride}
               cutListOverrides={cutListOverrides}
               manualSheetPlacements={manualSheetPlacements}

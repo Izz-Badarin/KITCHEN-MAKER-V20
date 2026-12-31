@@ -57,6 +57,7 @@ import type {
 } from "../types";
 import {
   allProjectPartsMerged,
+  partToggleId,
   type CutListOverrides,
   type GrainOverrides,
   type RotationOverrides,
@@ -74,6 +75,7 @@ import {
   buildCabinetMeasurementSignature,
   buildRenestPlan,
   computeCutSheetDiff,
+  deferUnplacedPartsFromGroups,
   filterManualPlacementsForFrozenSheets,
   hasPendingCutStageChanges,
   isFrozenPlacedPartKey,
@@ -215,6 +217,7 @@ export function CncTab({
   panels = [],
   rotation = {},
   skipNest = {},
+  setSkipNest,
   sizeOverride = {},
   cutListOverrides = {},
   manualSheetPlacements = {},
@@ -231,6 +234,7 @@ export function CncTab({
   panels?: PanelItem[];
   rotation?: RotationOverrides;
   skipNest?: SkipNestOverrides;
+  setSkipNest?: (fn: (s: SkipNestOverrides) => SkipNestOverrides) => void;
   sizeOverride?: SizeOverrides;
   cutListOverrides?: CutListOverrides;
   manualSheetPlacements?: ManualSheetPlacementMap;
@@ -1413,6 +1417,70 @@ export function CncTab({
     },
     [activeLayoutKey, commitPartPlacementToManual],
   );
+
+  const handleMoveUnplacedToCut = useCallback(() => {
+    if (!setSkipNest || !activeGroup || activeGroup.unplaced <= 0) return;
+    const baseGroups = groups.map((liveG) => {
+      const rawG = nestProgress.groups.find((g) => g.key === liveG.key);
+      return rawG ? { ...rawG, unplacedParts: liveG.unplacedParts, unplaced: liveG.unplacedParts.length } : liveG;
+    });
+    const res = deferUnplacedPartsFromGroups({
+      groups: baseGroups,
+      targetGroupKey: activeGroup.key,
+      skipNest,
+      manualSheetPlacements: safeManualPlacements,
+      fallbackParts: allCanonicalParts,
+    });
+    if (res.movedRows === 0) {
+      emitToast("Could not match those unplaced part(s) to Cut List rows — open Cut List to mark them Cut.", "warn");
+      return;
+    }
+    pushUndo();
+    const nextPartsForNesting = partsForNesting.filter((p) => !res.movedToggleIds.has(partToggleId(p)));
+    const nextPartsSig = nestingPartsSig(nextPartsForNesting);
+    const nextAutoSig = `${savedNestingScope}::${nextPartsSig}::${cncNestSettingsSig}::${res.nextSkipSig}`;
+    lastAutoSigRef.current = nextAutoSig;
+
+    setSkipNest(() => res.nextSkipNest);
+    if (setManualSheetPlacements && res.manualChanged) {
+      setManualSheetPlacements(() => res.nextManualPlacements);
+    }
+    const snap: SavedNestingSnapshot = {
+      groups: res.nextGroups,
+      partsSig: nextPartsSig,
+      settingsSig: cncNestSettingsSig,
+      matKey: savedSnap?.matKey ?? "all",
+      savedAt: Date.now(),
+      skipNestSig: res.nextSkipSig,
+    };
+    saveNestingSnapshot(savedNestingScope, snap);
+    setSavedSnap(snap);
+    setNestProgress((prev) => ({
+      ...prev,
+      groups: res.nextGroups,
+      phase: `Moved ${res.movedRows} unplaced part${res.movedRows === 1 ? "" : "s"} to Cut List (Cut) — skipped from NC export.`,
+    }));
+    const extra = res.removedPlacedCopies > 0 ? ` (${res.removedPlacedCopies} matching sheet copy removed)` : "";
+    emitToast(
+      `Moved ${res.movedRows} unplaced part${res.movedRows === 1 ? "" : "s"} to Cut List (Cut) & excluded from NC export${extra}.`,
+      "ok",
+      { actionLabel: "Undo", undoGlobal: true },
+    );
+  }, [
+    setSkipNest,
+    activeGroup,
+    groups,
+    nestProgress.groups,
+    skipNest,
+    safeManualPlacements,
+    allCanonicalParts,
+    pushUndo,
+    partsForNesting,
+    savedNestingScope,
+    cncNestSettingsSig,
+    setManualSheetPlacements,
+    savedSnap?.matKey,
+  ]);
 
   const handleJumpToRed = useCallback(() => {
     const entries: { grpKey: string; sheetIdx: number; partIdx: number }[] = [];
@@ -5145,6 +5213,8 @@ export function CncTab({
                 onPullInside={handlePullInside}
                 onUndoPlacement={handleUndo}
                 canUndoPlacement={undoRedo ? undoRedo.canUndo : undoStack.length > 0}
+                unplacedCount={activeGroup?.unplaced ?? 0}
+                onMoveUnplacedToCut={setSkipNest && (activeGroup?.unplaced ?? 0) > 0 ? handleMoveUnplacedToCut : undefined}
                 isSheetFrozen={activeSheetIsFrozen}
                 onMirrorSheet={setManualSheetPlacements ? handleMirrorSheet : undefined}
                 onResetSheetMirror={setManualSheetPlacements ? handleResetSheetMirror : undefined}

@@ -9,7 +9,8 @@ import type {
   Part,
   Settings,
 } from "../types";
-import { canonicalNestableParts, isSpareToeKickPart, type NestGroup, type PlacedPart, type Sheet, usableSheetSize } from "./nesting";
+import { partToggleId, type SkipNestOverrides } from "./model";
+import { canonicalNestableParts, isSpareToeKickPart, type NestGroup, type PlacedPart, type Sheet, type UnplacedPart, usableSheetSize } from "./nesting";
 
 export function sheetKeyOf(groupKey: string, sheetIndex: number): string {
   return `${groupKey}#${sheetIndex}`;
@@ -942,3 +943,172 @@ export function filterGroupsForExport(
     })
     .filter((g) => g.sheets.length > 0);
 }
+
+/**
+ * Resolve the source Part for an UnplacedPart row.
+ * Uses the preserved `part` reference when available, falling back to exact
+ * metadata + size matching for older saved nesting snapshots.
+ */
+export function resolveUnplacedSourcePart(u: UnplacedPart, fallbackParts: Part[]): Part | null {
+  if (u.part) return u.part;
+  const targetCab = (u.cabName ?? "").trim();
+  const targetName = u.name.trim();
+  const matches = fallbackParts.filter(
+    (p) =>
+      !p.reference &&
+      p.name.trim() === targetName &&
+      (p.cabName ?? "").trim() === targetCab &&
+      p.material === u.material &&
+      Math.abs(p.thickness - u.thickness) < 0.05 &&
+      Math.abs(p.w - u.w) < 0.25 &&
+      Math.abs(p.h - u.h) < 0.25,
+  );
+  if (matches.length === 0) return null;
+  return matches.find((p) => !p.skipNest) ?? matches[0];
+}
+
+export interface DeferUnplacedResult {
+  nextGroups: NestGroup[];
+  nextSkipNest: SkipNestOverrides;
+  nextSkipSig: string;
+  nextManualPlacements: ManualSheetPlacementMap;
+  manualChanged: boolean;
+  movedRows: number;
+  unmatchedRows: number;
+  movedToggleIds: Set<string>;
+  removedPlacedCopies: number;
+}
+
+/**
+ * Move unplaced part(s) into Cut List -> Cut (via `skipNest`) so they are excluded
+ * from nesting, DXF, and NC export without blocking remaining nested sheets or
+ * triggering a full re-nest that scrambles already-arranged boards.
+ */
+export function deferUnplacedPartsFromGroups(params: {
+  groups: NestGroup[];
+  targetGroupKey?: string;
+  singleIndex?: number;
+  skipNest: SkipNestOverrides;
+  manualSheetPlacements: ManualSheetPlacementMap;
+  fallbackParts: Part[];
+}): DeferUnplacedResult {
+  const {
+    groups,
+    targetGroupKey,
+    singleIndex,
+    skipNest,
+    manualSheetPlacements,
+    fallbackParts,
+  } = params;
+
+  const nextSkipNest: SkipNestOverrides = { ...skipNest };
+  const movedToggleIds = new Set<string>();
+  const clearedInstanceKeys = new Set<string>();
+  const removedIndexByGroup = new Map<string, Set<number>>();
+  let movedRows = 0;
+  let unmatchedRows = 0;
+
+  for (const g of groups) {
+    if (targetGroupKey && g.key !== targetGroupKey) continue;
+    const unplaced = g.unplacedParts ?? [];
+    for (let idx = 0; idx < unplaced.length; idx++) {
+      if (singleIndex !== undefined && idx !== singleIndex) continue;
+      const u = unplaced[idx];
+      const src = resolveUnplacedSourcePart(u, fallbackParts);
+      if (!src) {
+        unmatchedRows++;
+        continue;
+      }
+      const id = partToggleId(src);
+      nextSkipNest[id] = true;
+      movedToggleIds.add(id);
+      if (u.instanceKey) clearedInstanceKeys.add(u.instanceKey);
+      let set = removedIndexByGroup.get(g.key);
+      if (!set) {
+        set = new Set<number>();
+        removedIndexByGroup.set(g.key, set);
+      }
+      set.add(idx);
+      movedRows++;
+    }
+  }
+
+  let manualChanged = false;
+  const nextManualPlacements: ManualSheetPlacementMap = {};
+  for (const [k, v] of Object.entries(manualSheetPlacements ?? {})) {
+    if (clearedInstanceKeys.has(k) && (v.unplaced || v.removed)) {
+      manualChanged = true;
+      continue;
+    }
+    nextManualPlacements[k] = v;
+  }
+
+  let removedPlacedCopies = 0;
+  const nextGroups = groups.map((g) => {
+    const removedSet = removedIndexByGroup.get(g.key);
+    const hasMatchingPlaced =
+      movedToggleIds.size > 0 &&
+      g.sheets.some((s) => s.placed.some((pp) => movedToggleIds.has(partToggleId(pp.part))));
+    if (!removedSet && !hasMatchingPlaced) return g;
+
+    const nextUnplacedParts = (g.unplacedParts ?? []).filter((u, idx) => {
+      if (removedSet?.has(idx)) return false;
+      const src = resolveUnplacedSourcePart(u, fallbackParts);
+      if (src && movedToggleIds.has(partToggleId(src))) return false;
+      return true;
+    });
+
+    const nextSheets = hasMatchingPlaced
+      ? g.sheets.map((s) => {
+          const placed = s.placed.filter((pp) => {
+            if (movedToggleIds.has(partToggleId(pp.part))) {
+              removedPlacedCopies++;
+              if (pp.instanceKey && nextManualPlacements[pp.instanceKey]) {
+                delete nextManualPlacements[pp.instanceKey];
+                manualChanged = true;
+              }
+              return false;
+            }
+            return true;
+          });
+          if (placed.length === s.placed.length) return s;
+          const usedArea = placed.reduce((sum, p) => sum + p.w * p.h, 0);
+          return {
+            ...s,
+            placed,
+            usedArea,
+            util: usedArea / Math.max(1, s.sheetW * s.sheetH),
+          };
+        })
+      : g.sheets;
+
+    const totalArea = nextSheets.reduce((sum, s) => sum + s.usedArea, 0);
+    const partCount = nextSheets.reduce((sum, s) => sum + s.placed.length, 0);
+    const avgUtil = nextSheets.length
+      ? nextSheets.reduce((sum, s) => sum + s.util, 0) / nextSheets.length
+      : 0;
+
+    return {
+      ...g,
+      sheets: nextSheets,
+      partCount,
+      totalArea,
+      avgUtil,
+      unplacedParts: nextUnplacedParts,
+      unplaced: nextUnplacedParts.length,
+    };
+  });
+
+  return {
+    nextGroups,
+    nextSkipNest,
+    nextSkipSig: skipNestSignature(nextSkipNest),
+    nextManualPlacements,
+    manualChanged,
+    movedRows,
+    unmatchedRows,
+    movedToggleIds,
+    removedPlacedCopies,
+  };
+}
+
