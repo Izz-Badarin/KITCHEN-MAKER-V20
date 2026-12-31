@@ -1798,7 +1798,7 @@ const overrideRoundTrip = (async () => {
   check("CNC defaults: safeZ is 70mm", S.cncSimulation.safeZ === 70, `${S.cncSimulation.safeZ}`);
   const rack12All = createIzzat12ToolPreset().tools.filter((t) => t.enabled && t.diameter > 0);
   const rack20All = createQarnawi20ToolPreset().tools.filter((t) => t.enabled && t.diameter > 0);
-  check("CNC defaults: all ATC tools meet default feed (>=6000 Ø3/Ø4/Ø4.9mm / >=9000 others) & >=9000 plunge",
+  check("CNC defaults: all ATC tools meet default feed (>=6000 Ø3/Ø4/Ø4.9mm / >=9000 others) & safe MDF/plywood plunge (1500–3600)",
     [...rack12All, ...rack20All].every((t) => {
       const minFeed =
         Math.abs(t.diameter - 3) <= 0.15 ||
@@ -1806,7 +1806,7 @@ const overrideRoundTrip = (async () => {
         Math.abs(t.diameter - 4.9) <= 0.15
           ? 6000
           : 9000;
-      return t.feedRate >= minFeed && t.plungeRate >= 9000;
+      return t.feedRate >= minFeed && t.plungeRate >= 1500 && t.plungeRate <= 3600 && t.plungeRate < t.feedRate;
     }),
     [...rack12All, ...rack20All].map((t) => `T${t.toolNumber}:${t.feedRate}/${t.plungeRate}`).join(","));
 

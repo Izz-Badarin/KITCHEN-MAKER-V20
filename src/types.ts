@@ -1494,6 +1494,8 @@ export interface MachineToolProfile {
   minFeed9000Plunge5000MigratedV1?: boolean;
   /** Tracks one-time migration setting all 6mm bits to 12000 feed and all active bits to 9000 plunge. */
   feed6mm12000PlungeAll9000MigratedV1?: boolean;
+  /** Tracks one-time migration replacing legacy forced 9000 mm/min plunge rates with per-bit MDF & plywood (polyboard) plunge rates for both users. */
+  plungeByBitMdfPlyMigratedV1?: boolean;
   hingeT15MigratedV1?: boolean;
   /** Tracks one-time migration updating Izzat's placeholder T1 Ø6mm slot to Ø3mm tight-back cutter (F6000 / F9000). */
   izzatT1Back3mmMigratedV1?: boolean;

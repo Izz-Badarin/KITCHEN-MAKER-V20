@@ -1152,7 +1152,7 @@ export function CncTab({
         ? {
             extensionDrillUnit: {
               ...applied.extensionDrillUnit,
-              plungeRate: Math.max(MIN_CNC_PLUNGE_RATE, applied.extensionDrillUnit.plungeRate || 0),
+              plungeRate: Math.max(MIN_CNC_PLUNGE_RATE, applied.extensionDrillUnit.plungeRate || 2500),
             },
           }
         : {}),
@@ -3958,7 +3958,7 @@ export function CncTab({
                 ? {
                     extensionDrillUnit: {
                       ...sBaseProfile.extensionDrillUnit,
-                      plungeRate: Math.max(MIN_CNC_PLUNGE_RATE, sBaseProfile.extensionDrillUnit.plungeRate || 0),
+                      plungeRate: Math.max(MIN_CNC_PLUNGE_RATE, sBaseProfile.extensionDrillUnit.plungeRate || 2500),
                     },
                   }
                 : {}),

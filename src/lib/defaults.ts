@@ -26,9 +26,10 @@ import {
   createSyntecE60AtcPreset,
   createSyntecE60VerifiedPreset,
   minFeedRateForTool,
+  recommendedPlungeRateForTool,
   safeMarginForCutBit,
 } from "./atcTools";
-export { DEFAULT_4MM_FEED_RATE, MIN_CNC_FEED_RATE, MIN_CNC_PLUNGE_RATE, minFeedRateForTool, safeMarginForCutBit };
+export { DEFAULT_4MM_FEED_RATE, MIN_CNC_FEED_RATE, MIN_CNC_PLUNGE_RATE, minFeedRateForTool, recommendedPlungeRateForTool, safeMarginForCutBit };
 import { ARTCAM_TDB_TOOL_LIBRARY_ID } from "./artcamTdb";
 import {
   DEFAULT_KITCHEN_SLIDE_PATTERN,
@@ -199,12 +200,15 @@ export const BLUM_PROFILE_ID = "blum-tandem";
 export const DOMICILE_PROFILE_ID = "domicile-standard";
 export const DEFAULT_DRAWER_PROFILE_ID = UNIVERSAL_PROFILE_ID;
 export const DEFAULT_MACHINE_PROFILE_ID = "generic-router-estimate";
-export function defaultMachineTools(toolDiameter = 4, maxStepDown = 3, feedRate = MIN_CNC_FEED_RATE, plungeRate = MIN_CNC_PLUNGE_RATE): MachineToolSlot[] {
+export function defaultMachineTools(toolDiameter = 4, maxStepDown = 3, feedRate = MIN_CNC_FEED_RATE, plungeRate?: number): MachineToolSlot[] {
+  const t1Plunge = plungeRate && plungeRate > 0 ? plungeRate : recommendedPlungeRateForTool({ kind: "router", toolShape: "end-mill", diameter: toolDiameter });
+  const t2Plunge = recommendedPlungeRateForTool({ kind: "drill", toolShape: "drill", diameter: 4.9 });
+  const blankPlunge = recommendedPlungeRateForTool({ kind: "router", toolShape: "end-mill", diameter: 4 });
   return Array.from({ length: 12 }, (_, index) => {
     const toolNumber = index + 1;
-    if (toolNumber === 1) return { toolNumber, name: "End mill", kind: "router", enabled: true, diameter: toolDiameter, maxStepDown, stepOverPercent: 40, spindleSpeed: 0, feedRate: Math.max(MIN_CNC_FEED_RATE, feedRate), plungeRate: Math.max(MIN_CNC_PLUNGE_RATE, plungeRate) };
-    if (toolNumber === 2) return { toolNumber, name: "Drill bit", kind: "drill", enabled: true, diameter: 4.9, maxStepDown: 3, stepOverPercent: 40, spindleSpeed: 0, feedRate: MIN_CNC_FEED_RATE, plungeRate: MIN_CNC_PLUNGE_RATE };
-    return { toolNumber, name: "", kind: "router", enabled: false, diameter: 4, maxStepDown: 3, stepOverPercent: 40, spindleSpeed: 0, feedRate: MIN_CNC_FEED_RATE, plungeRate: MIN_CNC_PLUNGE_RATE, passDepth: 3 };
+    if (toolNumber === 1) return { toolNumber, name: "End mill", kind: "router", enabled: true, diameter: toolDiameter, maxStepDown, stepOverPercent: 40, spindleSpeed: 0, feedRate: Math.max(MIN_CNC_FEED_RATE, feedRate), plungeRate: Math.max(MIN_CNC_PLUNGE_RATE, t1Plunge) };
+    if (toolNumber === 2) return { toolNumber, name: "Drill bit", kind: "drill", enabled: true, diameter: 4.9, maxStepDown: 3, stepOverPercent: 40, spindleSpeed: 0, feedRate: MIN_CNC_FEED_RATE, plungeRate: t2Plunge };
+    return { toolNumber, name: "", kind: "router", enabled: false, diameter: 4, maxStepDown: 3, stepOverPercent: 40, spindleSpeed: 0, feedRate: MIN_CNC_FEED_RATE, plungeRate: blankPlunge, passDepth: 3 };
   });
 }
 export const defaultMachineProfiles = (): MachineToolProfile[] => [
@@ -428,7 +432,7 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
             stepOverPercent: 40,
             spindleSpeed: 0,
             feedRate: MIN_CNC_FEED_RATE,
-            plungeRate: MIN_CNC_PLUNGE_RATE,
+            plungeRate: recommendedPlungeRateForTool({ kind: "router", toolShape: "end-mill", diameter: 4 }),
             passDepth: 3,
           };
           const merged = { ...fb, ...(savedTool ?? {}), toolNumber };
@@ -440,7 +444,7 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
           ) {
             return createFlat6mmT6Slot();
           }
-          // Safe migration: restore active Izzat T5 Ø4.9mm drill (F6000 / plunge F9000) for shelf & drawer slide holes.
+          // Safe migration: restore active Izzat T5 Ø4.9mm drill (F6000 / plunge F2500) for shelf & drawer slide holes.
           // Preserve custom user-edited T5 tools.
           if (
             profile.id === IZZAT_MACHINE_PROFILE_ID &&
@@ -833,14 +837,14 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
           ? {
               ...tool,
               feedRate: Math.max(minFeedRateForTool(tool), tool.feedRate || 0),
-              plungeRate: Math.max(MIN_CNC_PLUNGE_RATE, tool.plungeRate || 0),
+              plungeRate: tool.plungeRate > 0 ? Math.max(MIN_CNC_PLUNGE_RATE, tool.plungeRate) : recommendedPlungeRateForTool(tool),
             }
           : tool,
       );
       if (profile.extensionDrillUnit) {
         profile.extensionDrillUnit = {
           ...profile.extensionDrillUnit,
-          plungeRate: Math.max(MIN_CNC_PLUNGE_RATE, profile.extensionDrillUnit.plungeRate || 0),
+          plungeRate: profile.extensionDrillUnit.plungeRate > 0 ? Math.max(MIN_CNC_PLUNGE_RATE, profile.extensionDrillUnit.plungeRate) : 2500,
         };
       }
       profile.minFeed9000Plunge5000MigratedV1 = true;
@@ -861,16 +865,47 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
         return {
           ...tool,
           feedRate: targetFeed,
-          plungeRate: MIN_CNC_PLUNGE_RATE,
+          plungeRate: recommendedPlungeRateForTool(tool),
         };
       });
       if (profile.extensionDrillUnit) {
         profile.extensionDrillUnit = {
           ...profile.extensionDrillUnit,
-          plungeRate: MIN_CNC_PLUNGE_RATE,
+          plungeRate: 2500,
         };
       }
       profile.feed6mm12000PlungeAll9000MigratedV1 = true;
+    }
+
+    // One-time safe migration: replace legacy forced 9000 mm/min plunge rates with per-bit
+    // MDF & plywood (polyboard) plunge rates across both users (Izzat & Qarnawi) and saved profiles.
+    // Respects preserveExactRates and custom moderate user edits (e.g. T6 at 3000 mm/min).
+    if (!profile.plungeByBitMdfPlyMigratedV1) {
+      const isLinkedUser =
+        profile.id === IZZAT_MACHINE_PROFILE_ID || profile.id === QARNAWI_MACHINE_PROFILE_ID;
+      profile.tools = profile.tools.map((tool) => {
+        if (tool.diameter <= 0 || tool.preserveExactRates) return tool;
+        const recPlunge = recommendedPlungeRateForTool(tool);
+        const shouldFixPlunge =
+          !Number.isFinite(tool.plungeRate) ||
+          tool.plungeRate <= 0 ||
+          tool.plungeRate === 9000 ||
+          (isLinkedUser && tool.plungeRate >= 6000) ||
+          (tool.feedRate > 0 && tool.plungeRate > tool.feedRate) ||
+          tool.plungeRate > Math.max(tool.feedRate || 0, 5000);
+        if (!shouldFixPlunge) return tool;
+        return { ...tool, plungeRate: recPlunge };
+      });
+      if (profile.extensionDrillUnit) {
+        const curUnitPlunge = profile.extensionDrillUnit.plungeRate;
+        if (!Number.isFinite(curUnitPlunge) || curUnitPlunge <= 0 || curUnitPlunge === 9000 || curUnitPlunge > 5000) {
+          profile.extensionDrillUnit = {
+            ...profile.extensionDrillUnit,
+            plungeRate: 2500,
+          };
+        }
+      }
+      profile.plungeByBitMdfPlyMigratedV1 = true;
     }
 
     if (profile.id === QARNAWI_MACHINE_PROFILE_ID && !profile.qarnawiRack2026MigratedV1) {
@@ -970,13 +1005,13 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
     });
 
     // Migrate unmodified default Ø3mm, Ø4mm, Ø4.9mm, and Ø6mm slots to the workshop feed/plunge standard
-    // (Ø3mm F6000 / P9000, Ø4mm F6000 / P9000, Ø4.9mm drill F6000 / P9000, Ø6mm F12000 / P9000).
+    // (Ø3mm F6000 / P1800, Ø4mm F6000 / P2400, Ø4.9mm drill F6000 / P2500, Ø6mm F12000 / P3600).
     // Respects preserveExactRates and custom user-edited tool IDs/rates.
     profile.tools = profile.tools.map((tool) => {
       if (tool.diameter <= 0 || tool.preserveExactRates) return tool;
       if (tool.toolId === "TL-01-BACK3" && Math.abs(tool.diameter - 3) <= 0.15) {
-        if (tool.feedRate === 6000 && tool.plungeRate === 6000) {
-          return { ...tool, plungeRate: MIN_CNC_PLUNGE_RATE };
+        if (tool.feedRate === 6000 && (tool.plungeRate === 6000 || tool.plungeRate === 9000)) {
+          return { ...tool, plungeRate: recommendedPlungeRateForTool(tool) };
         }
         return tool;
       }
@@ -984,14 +1019,14 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
         (tool.toolId === "TL-04-SLOT4" || tool.toolId === "TL-02-SLOT4" || tool.toolId === "SYN-T4-SLOT4") &&
         Math.abs(tool.diameter - 4) <= 0.1
       ) {
-        if (tool.feedRate === MIN_CNC_FEED_RATE || tool.feedRate === 3600 || tool.plungeRate === 2400 || tool.plungeRate === 4500) {
-          return { ...tool, feedRate: DEFAULT_4MM_FEED_RATE, plungeRate: MIN_CNC_PLUNGE_RATE };
+        if (tool.feedRate === MIN_CNC_FEED_RATE || tool.feedRate === 3600 || tool.plungeRate === 4500 || tool.plungeRate === 9000) {
+          return { ...tool, feedRate: DEFAULT_4MM_FEED_RATE, plungeRate: recommendedPlungeRateForTool(tool) };
         }
         return tool;
       }
       if (tool.toolId === "TL-05-DRILL49" && Math.abs(tool.diameter - 4.9) <= 0.15) {
-        if (tool.feedRate === DEFAULT_6MM_FEED_RATE || tool.plungeRate !== MIN_CNC_PLUNGE_RATE) {
-          return { ...tool, feedRate: DEFAULT_4MM_FEED_RATE, plungeRate: MIN_CNC_PLUNGE_RATE };
+        if (tool.feedRate === DEFAULT_6MM_FEED_RATE || tool.plungeRate === 9000 || tool.plungeRate === 6000) {
+          return { ...tool, feedRate: DEFAULT_4MM_FEED_RATE, plungeRate: recommendedPlungeRateForTool(tool) };
         }
         return tool;
       }
@@ -999,8 +1034,8 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
         (tool.toolId === "TL-06-FLAT6" || tool.toolId === "SYN-T6-GROOVE6") &&
         Math.abs(tool.diameter - 6) <= 0.1
       ) {
-        if (tool.feedRate === 10000) {
-          return { ...tool, feedRate: DEFAULT_6MM_FEED_RATE, plungeRate: MIN_CNC_PLUNGE_RATE };
+        if (tool.feedRate === 10000 || tool.plungeRate === 9000) {
+          return { ...tool, feedRate: DEFAULT_6MM_FEED_RATE, plungeRate: recommendedPlungeRateForTool(tool) };
         }
         return tool;
       }

@@ -19,7 +19,7 @@ export interface CncSpeedFeedPreset {
 
 export const CNC_PRESETS_STORAGE_KEY = "cnc-speed-feed-presets:v1";
 
-export const DEFAULT_ROUTER_PLUNGE_MM_MIN = 9000;
+export const DEFAULT_ROUTER_PLUNGE_MM_MIN = 3600;
 
 export const BUILT_IN_CNC_PRESETS: CncSpeedFeedPreset[] = [
   {
@@ -65,7 +65,7 @@ export const BUILT_IN_CNC_PRESETS: CncSpeedFeedPreset[] = [
     operation: "cutout",
     spindleRpm: 18000,
     feedRate: 15000,
-    plungeRate: DEFAULT_ROUTER_PLUNGE_MM_MIN,
+    plungeRate: 3000,
     stepDownMm: 6.5,
     notes: "Full-depth pass for thin HDF/plywood backs.",
     builtIn: true,
@@ -77,7 +77,7 @@ export const BUILT_IN_CNC_PRESETS: CncSpeedFeedPreset[] = [
     operation: "cutout",
     spindleRpm: 14000,
     feedRate: 9000,
-    plungeRate: DEFAULT_ROUTER_PLUNGE_MM_MIN,
+    plungeRate: 1800,
     stepDownMm: 3.0,
     notes: "Lower RPM prevents melting; single-flute O-flute recommended.",
     builtIn: true,
@@ -112,7 +112,7 @@ export function validateCncSpeedFeedPreset(
   const maxRpm = limits?.maxRpm ?? 24000;
   const maxFeed = limits?.maxFeed ?? 30000;
   const minFeed = preset.preserveExactRates ? 500 : 9000;
-  const minPlunge = preset.preserveExactRates ? 200 : 9000;
+  const minPlunge = preset.preserveExactRates ? 200 : 500;
   if (!Number.isFinite(preset.spindleRpm) || preset.spindleRpm < 3000 || preset.spindleRpm > maxRpm) {
     issues.push({ field: "spindleRpm", message: `Spindle RPM must be between 3000 and ${maxRpm}.` });
   }

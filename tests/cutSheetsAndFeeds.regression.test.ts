@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import {
   ATC_TOOL_LIBRARY,
   DEFAULT_6MM_FEED_RATE,
+  IZZAT_MACHINE_PROFILE_ID,
   MIN_CNC_PLUNGE_RATE,
+  QARNAWI_MACHINE_PROFILE_ID,
   createFlat6mmT6Slot,
+  createIzzat12ToolPreset,
+  createQarnawi20ToolPreset,
   createSyntecE60VerifiedPreset,
+  recommendedPlungeRateForTool,
 } from "../src/lib/atcTools";
 import { BUILT_IN_CNC_PRESETS, DEFAULT_ROUTER_PLUNGE_MM_MIN } from "../src/lib/cncPresets";
 import { DEFAULT_SETTINGS, migrateSettings } from "../src/lib/defaults";
@@ -27,13 +32,18 @@ import { makeCabinet } from "../src/lib/defaults";
 import type { NestGroup, Sheet } from "../src/lib/nesting";
 import type { Part } from "../src/types";
 
-// 1. CNC speed & feed defaults
+// 1. CNC speed & feed defaults (per-bit MDF & plywood/polyboard plunge rates)
 assert.equal(DEFAULT_6MM_FEED_RATE, 12000);
-assert.equal(MIN_CNC_PLUNGE_RATE, 9000);
-assert.equal(DEFAULT_ROUTER_PLUNGE_MM_MIN, 9000);
+assert.equal(MIN_CNC_PLUNGE_RATE, 500);
+assert.equal(DEFAULT_ROUTER_PLUNGE_MM_MIN, 3600);
 
 for (const tool of ATC_TOOL_LIBRARY) {
-  assert.equal(tool.sourcePlungeRateMmPerSec, 150, `ATC tool T${tool.toolNumber} source plunge must be 150 mm/s (9000 mm/min)`);
+  const expectedPlungeMmMin = recommendedPlungeRateForTool({ kind: "router", toolShape: tool.toolShape, diameter: tool.diameter });
+  assert.equal(
+    tool.sourcePlungeRateMmPerSec! * 60,
+    expectedPlungeMmMin,
+    `ATC tool T${tool.toolNumber} source plunge must match ${expectedPlungeMmMin} mm/min (got ${tool.sourcePlungeRateMmPerSec! * 60})`,
+  );
   if (Math.abs(tool.diameter - 6) < 0.05) {
     assert.equal(tool.sourceFeedRateMmPerSec, 200, `6mm ATC tool T${tool.toolNumber} feed must be 200 mm/s (12000 mm/min)`);
   }
@@ -41,12 +51,13 @@ for (const tool of ATC_TOOL_LIBRARY) {
 
 const t6 = createFlat6mmT6Slot();
 assert.equal(t6.feedRate, 12000, "T6 6mm flat slot default feed must be 12000");
-assert.equal(t6.plungeRate, 9000, "T6 6mm flat slot default plunge must be 9000");
+assert.equal(t6.plungeRate, 3600, "T6 6mm flat slot default MDF/plywood plunge must be 3600");
 
 const e60 = createSyntecE60VerifiedPreset();
 for (const tool of e60.tools) {
   if (!tool.enabled && tool.diameter <= 0) continue;
-  assert.ok(tool.plungeRate >= 9000, `Syntec E60 tool T${tool.toolNumber} plunge must be >= 9000 (got ${tool.plungeRate})`);
+  const expected = recommendedPlungeRateForTool(tool);
+  assert.equal(tool.plungeRate, expected, `Syntec E60 tool T${tool.toolNumber} plunge must be ${expected} (got ${tool.plungeRate})`);
   if (Math.abs(tool.diameter - 6) < 0.05) {
     assert.equal(tool.feedRate, 12000, `Syntec E60 6mm tool T${tool.toolNumber} feed must be 12000`);
   }
@@ -55,54 +66,74 @@ for (const tool of e60.tools) {
 const mdfGroove6 = BUILT_IN_CNC_PRESETS.find((p) => p.id === "builtin-mdf-groove-6");
 assert.ok(mdfGroove6, "builtin-mdf-groove-6 preset must exist");
 assert.equal(mdfGroove6.feedRate, 12000, "6mm MDF groove preset feed must be 12000");
-assert.equal(mdfGroove6.plungeRate, 9000, "6mm MDF groove preset plunge must be 9000");
+assert.equal(mdfGroove6.plungeRate, 3600, "6mm MDF groove preset plunge must be 3600");
 
-// Auto-migration for existing saved profiles
+// Auto-migration for existing saved profiles stuck at legacy forced 9000 plunge (both users: Izzat & Qarnawi)
+const izzatLegacy = createIzzat12ToolPreset();
+const qarnawiLegacy = createQarnawi20ToolPreset();
 const oldSaved = migrateSettings({
   ...DEFAULT_SETTINGS,
   machineProfiles: [
+    {
+      ...izzatLegacy,
+      id: IZZAT_MACHINE_PROFILE_ID,
+      plungeByBitMdfPlyMigratedV1: false,
+      feed6mm12000PlungeAll9000MigratedV1: true,
+      tools: izzatLegacy.tools.map((t) => (t.diameter > 0 ? { ...t, plungeRate: 9000 } : t)),
+    },
+    {
+      ...qarnawiLegacy,
+      id: QARNAWI_MACHINE_PROFILE_ID,
+      plungeByBitMdfPlyMigratedV1: false,
+      feed6mm12000PlungeAll9000MigratedV1: true,
+      tools: qarnawiLegacy.tools.map((t) => (t.diameter > 0 ? { ...t, plungeRate: 9000 } : t)),
+    },
     {
       ...e60,
       id: "saved-custom",
       name: "Saved Custom",
       customConfigured: true,
       feed6mm12000PlungeAll9000MigratedV1: false,
+      plungeByBitMdfPlyMigratedV1: false,
       feedRate: 6000,
       plungeRate: 4500,
       tools: e60.tools.map((t) =>
         Math.abs(t.diameter - 6) < 0.05
-          ? { ...t, feedRate: 7000, plungeRate: 4000 }
-          : { ...t, feedRate: 8000, plungeRate: 3000 },
+          ? { ...t, feedRate: 7000, plungeRate: 9000 }
+          : { ...t, feedRate: 8000, plungeRate: 9000 },
       ),
     },
   ],
 });
-const migratedProfile = oldSaved.machineProfiles[0];
-assert.equal(migratedProfile.feed6mm12000PlungeAll9000MigratedV1, true, "migration flag must be set");
-assert.equal(migratedProfile.plungeRate, 9000, "profile fallback plunge rate migrates to 9000");
-for (const tool of migratedProfile.tools) {
-  if (!tool.enabled && tool.diameter <= 0) continue;
-  assert.equal(tool.plungeRate, 9000, `migrated tool T${tool.toolNumber} plunge must be 9000`);
-  if (Math.abs(tool.diameter - 6) < 0.05) {
-    assert.equal(tool.feedRate, 12000, `migrated 6mm tool T${tool.toolNumber} feed must be 12000`);
+for (const mp of oldSaved.machineProfiles) {
+  assert.equal(mp.plungeByBitMdfPlyMigratedV1, true, `${mp.id} migration flag must be set`);
+  for (const tool of mp.tools) {
+    if (tool.diameter <= 0) continue;
+    const expected = recommendedPlungeRateForTool(tool);
+    assert.equal(tool.plungeRate, expected, `${mp.id} migrated tool T${tool.toolNumber} plunge must be ${expected} (got ${tool.plungeRate})`);
+    if (Math.abs(tool.diameter - 6) < 0.05) {
+      assert.equal(tool.feedRate, 12000, `${mp.id} migrated 6mm tool T${tool.toolNumber} feed must be 12000`);
+    }
   }
 }
 
 // Re-running migration after user customizes plunge/feed respects user override
 const afterCustomEdit = migrateSettings({
   ...oldSaved,
-  machineProfiles: [
-    {
-      ...migratedProfile,
-      tools: migratedProfile.tools.map((t) =>
-        t.toolNumber === 6 ? { ...t, feedRate: 10500, plungeRate: 7500 } : t,
-      ),
-    },
-  ],
+  machineProfiles: oldSaved.machineProfiles.map((mp) =>
+    mp.id === "saved-custom"
+      ? {
+          ...mp,
+          tools: mp.tools.map((t) =>
+            t.toolNumber === 6 ? { ...t, feedRate: 10500, plungeRate: 4200 } : t,
+          ),
+        }
+      : mp,
+  ),
 });
-const customT6 = afterCustomEdit.machineProfiles[0].tools.find((t) => t.toolNumber === 6)!;
+const customT6 = afterCustomEdit.machineProfiles.find((m) => m.id === "saved-custom")!.tools.find((t) => t.toolNumber === 6)!;
 assert.equal(customT6.feedRate, 10500, "post-migration user feed edit must be preserved");
-assert.equal(customT6.plungeRate, 7500, "post-migration user plunge edit must be preserved");
+assert.equal(customT6.plungeRate, 4200, "post-migration user plunge edit must be preserved");
 
 // 2. Cut-sheet tracking engine
 function makePart(overrides: Partial<Part> & { cabId: string; cabName: string; name: string; w: number; h: number }): Part {
@@ -278,4 +309,4 @@ assert.ok(!sigBase.includes("NaN"), "measurement signature must never contain Na
 assert.notEqual(sigBase, sigResized, "resizing cabinet must invalidate Pre-CNC measurement confirmation");
 assert.notEqual(sigBase, sigUnmarked, "changing cut-sheet state must invalidate Pre-CNC measurement confirmation");
 
-console.log("PASS cutSheetsAndFeeds: 6mm feed 12000, all plunge 9000, auto-migration, staging w/o auto-renest, frozen locks, per-cabinet summaries, export filtering, measurement sig");
+console.log("PASS cutSheetsAndFeeds: 6mm feed 12000, per-bit MDF/plywood plunge, auto-migration, staging w/o auto-renest, frozen locks, per-cabinet summaries, export filtering, measurement sig");

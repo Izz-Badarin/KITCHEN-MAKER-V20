@@ -368,9 +368,9 @@ function placedRect(name: string, x: number, y: number, w: number, h: number, in
   assert.equal(izzatT5.kind, "drill", "Izzat T5 must be a drill");
   assert.equal(izzatT5.diameter, 4.9, "Izzat T5 diameter must be 4.9mm");
   assert.equal(izzatT5.feedRate, 6000, "Izzat T5 feedRate must be 6000");
-  assert.equal(izzatT5.plungeRate, 9000, "Izzat T5 plungeRate must be 9000");
+  assert.equal(izzatT5.plungeRate, 2500, "Izzat T5 plungeRate must be 2500");
   assert.equal(izzatT6.feedRate, 12000, "Izzat T6 feedRate must be 12000");
-  assert.equal(izzatT6.plungeRate, 9000, "Izzat T6 plungeRate must be 9000");
+  assert.equal(izzatT6.plungeRate, 3600, "Izzat T6 plungeRate must be 3600");
 
   // Qarnawi profile must remain untouched
   const qarnawi = createQarnawi20ToolPreset();
@@ -397,7 +397,7 @@ function placedRect(name: string, x: number, y: number, w: number, h: number, in
   assert.equal(migratedEmptyT5.toolId, "TL-05-DRILL49");
   assert.equal(migratedEmptyT5.diameter, 4.9);
   assert.equal(migratedEmptyT5.feedRate, 6000);
-  assert.equal(migratedEmptyT5.plungeRate, 9000);
+  assert.equal(migratedEmptyT5.plungeRate, 2500);
   assert.equal(legacyEmptySettings.cncSimulation.shelfDrawerHoleToolChoice, "t5", "Default choice must be t5");
 
   // Legacy unmodified TL-05-UP5 migrates cleanly to enabled T5 Ø4.9mm drill
@@ -418,7 +418,7 @@ function placedRect(name: string, x: number, y: number, w: number, h: number, in
   assert.equal(migratedT5.enabled, true, "Legacy unmodified Izzat T5 must migrate to active Ø4.9mm drill");
   assert.equal(migratedT5.toolId, "TL-05-DRILL49");
   assert.equal(migratedT5.feedRate, 6000);
-  assert.equal(migratedT5.plungeRate, 9000);
+  assert.equal(migratedT5.plungeRate, 2500);
 
   // Legacy TL-05-DRILL49 with old F18000 plunge migrates to F6000/F9000
   const legacyDrill49Settings = migrateSettings({
@@ -437,7 +437,7 @@ function placedRect(name: string, x: number, y: number, w: number, h: number, in
   const migratedDrill49 = legacyDrill49Settings.machineProfiles[0].tools.find((t) => t.toolNumber === 5)!;
   assert.equal(migratedDrill49.enabled, true);
   assert.equal(migratedDrill49.feedRate, 6000);
-  assert.equal(migratedDrill49.plungeRate, 9000);
+  assert.equal(migratedDrill49.plungeRate, 2500);
 
   // Custom user-edited T5 on Izzat profile must be preserved
   const customSettings = migrateSettings({
@@ -446,6 +446,7 @@ function placedRect(name: string, x: number, y: number, w: number, h: number, in
       {
         ...izzat,
         feed6mm12000PlungeAll9000MigratedV1: true,
+        plungeByBitMdfPlyMigratedV1: true,
         tools: izzat.tools.map((t) =>
           t.toolNumber === 5
             ? { ...t, toolId: "CUSTOM-T5", name: "My Custom T5", kind: "router" as const, toolShape: "downcut" as const, diameter: 5.5, plungeRate: 11000 }
@@ -539,7 +540,7 @@ function placedRect(name: string, x: number, y: number, w: number, h: number, in
   );
   assert.match(gcodeIzzat.program, /\bT5\b/, "Generated G-code must call T5 for shelf/slide holes on Izzat");
   assert.match(gcodeIzzat.program, /\bT6\b/, "Generated G-code must call T6 for Ø6mm holes on Izzat");
-  assert.match(gcodeIzzat.program, /G0 Z16\.5000\r?\nG1 Z4\.5000 F9000/, "Straight drill must rapid to stock top (Z16.5000) then plunge single pass to Z4.5000 at F9000");
+  assert.match(gcodeIzzat.program, /G0 Z16\.5000\r?\nG1 Z4\.5000 F3600/, "Straight drill must rapid to stock top (Z16.5000) then plunge single pass to Z4.5000 at F3600");
   assert.ok(IZZAT_MACHINE_PROFILE_ID !== QARNAWI_MACHINE_PROFILE_ID);
 }
 

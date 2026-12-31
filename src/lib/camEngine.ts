@@ -218,7 +218,7 @@ export function recognizePartOperations(
     const stepDown = (tool?.maxStepDown && tool.maxStepDown > 0) ? tool.maxStepDown : Math.max(3, profile.maxStepDown || 5);
     const feed = resolveEffectiveToolFeed(tool, profile.feedRate);
     const plunge = drillSpindle
-      ? Math.max(MIN_CNC_PLUNGE_RATE, profile.extensionDrillUnit?.plungeRate ?? MIN_CNC_PLUNGE_RATE)
+      ? Math.max(MIN_CNC_PLUNGE_RATE, profile.extensionDrillUnit?.plungeRate ?? 2500)
       : resolveEffectiveToolPlunge(tool, profile.plungeRate);
     const rpm = drillSpindle
       ? profile.extensionDrillUnit?.rpm ?? 4500

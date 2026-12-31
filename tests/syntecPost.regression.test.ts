@@ -1216,13 +1216,13 @@ for (const preset of [createIzzat12ToolPreset(), createQarnawi20ToolPreset(), cr
   for (const t of preset.tools.filter((x) => x.enabled && x.diameter > 0)) {
     const minFeed = minFeedRateForTool(t);
     assert.ok(t.feedRate >= minFeed, `${preset.name} T${t.toolNumber} feed ${t.feedRate} < ${minFeed}`);
-    assert.ok(t.plungeRate >= MIN_CNC_PLUNGE_RATE, `${preset.name} T${t.toolNumber} plunge ${t.plungeRate} < ${MIN_CNC_PLUNGE_RATE}`);
+    assert.ok(t.plungeRate >= MIN_CNC_PLUNGE_RATE && t.plungeRate <= 3600 && t.plungeRate < t.feedRate, `${preset.name} T${t.toolNumber} plunge ${t.plungeRate} out of safe MDF/plywood range`);
   }
 }
 assert.equal(createIzzat12ToolPreset().tools.find((t) => t.toolNumber === 4)?.feedRate, DEFAULT_4MM_FEED_RATE);
 assert.equal(createQarnawi20ToolPreset().tools.find((t) => t.toolNumber === 4)?.feedRate, DEFAULT_4MM_FEED_RATE);
 
-// Verify migrateSettings upgrades legacy slow tool rates on non-TDB profiles to >= minFeedRateForTool / >= 9000 plunge
+// Verify migrateSettings upgrades legacy slow tool rates on non-TDB profiles to >= minFeedRateForTool / >= MIN_CNC_PLUNGE_RATE
 const slowSavedSettings = {
   ...DEFAULT_SETTINGS,
   machineProfiles: [
@@ -1241,15 +1241,15 @@ assert.ok(
   upgradedSlow.tools
     .filter((t) => t.enabled && t.diameter > 0)
     .every((t) => t.feedRate >= minFeedRateForTool(t) && t.plungeRate >= MIN_CNC_PLUNGE_RATE),
-  "migrateSettings upgrades all enabled bits on saved profiles to >= minFeedRateForTool feed / >= 9000 plunge",
+  "migrateSettings upgrades all enabled bits on saved profiles to >= minFeedRateForTool feed / >= MIN_CNC_PLUNGE_RATE plunge",
 );
 
-// Verify recognizePartOperations clamps feed >= minFeedRateForTool and plunge >= 9000 even for a slow input profile
+// Verify recognizePartOperations clamps feed >= minFeedRateForTool and plunge >= MIN_CNC_PLUNGE_RATE even for a slow input profile
 const slowRuntimeProfile = {
   ...qarnawiFresh,
   feedRate: 2000,
-  plungeRate: 1200,
-  tools: qarnawiFresh.tools.map((t) => (t.enabled && t.diameter > 0 ? { ...t, feedRate: 2000, plungeRate: 1200 } : t)),
+  plungeRate: 200,
+  tools: qarnawiFresh.tools.map((t) => (t.enabled && t.diameter > 0 ? { ...t, feedRate: 2000, plungeRate: 200 } : t)),
 };
 const clampedOps = recognizePartOperations(mixedPart, slowRuntimeProfile, DEFAULT_SETTINGS);
 assert.ok(
@@ -1257,7 +1257,7 @@ assert.ok(
     const tool = qarnawiFresh.tools.find((t) => t.toolNumber === op.toolNumber);
     return op.feedRate >= minFeedRateForTool(tool) && op.plungeRate >= MIN_CNC_PLUNGE_RATE;
   }),
-  "recognizePartOperations enforces >= minFeedRateForTool feed and >= 9000 plunge for every operation type",
+  "recognizePartOperations enforces >= minFeedRateForTool feed and >= MIN_CNC_PLUNGE_RATE plunge for every operation type",
 );
 
 // 12. Unified 4mm / 6mm / T15 (35mm) tooling rules, MDF 8mm hinge bores, phase order, and stuck-override auto-reset
@@ -1478,7 +1478,7 @@ const refNc = generateCncSheetProgram(
 );
 assert.deepEqual(refNc.issues, [], "reference Syntec upgrade sheet produces zero errors");
 // Verify exact ArtCAM straight-drill sequence for Ø6mm hole at (671.51 + 4.1, 200.0 + 4.1) = (675.61, 204.1), Z4.5000 (16.5 - 12.0)
-assert.ok(refNc.program.includes("G0 Z16.5000\nG1 Z4.5000 F9000"), "Ø6mm T6 straight drill rapids to stock top Z16.5000 then plunges single pass to Z4.5000 at F9000");
+assert.ok(refNc.program.includes("G0 Z16.5000\nG1 Z4.5000 F3600"), "Ø6mm T6 straight drill rapids to stock top Z16.5000 then plunges single pass to Z4.5000 at F3600");
 
 // Verify exact G3 quadrant I/J lines remain accurate when operator explicitly forces T4 (4mm) on Ø6mm hole
 const refNcT4Hole = generateCncSheetProgram(
