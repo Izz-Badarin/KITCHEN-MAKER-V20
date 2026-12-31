@@ -36,13 +36,18 @@ import { MATERIAL_LABEL } from "../types";
 import {
   clampPilotDepthForProfile,
   isIzzatProfile,
+  resolveJobTooling,
 } from "../lib/atcTools";
 import { partCanonicalKey } from "../lib/camEngine";
 import {
   isFrozenPlacedPartKey,
   isSheetFrozen,
+  isSheetKeyCut,
   normalizeCutSheetState,
+  sheetKeyOf,
+  toggleStagedCutSheet,
 } from "../lib/cutSheets";
+import { buildDrawerGrooveFixPatch, findMisorientedDrawerGroovesOnSheet } from "../lib/drawerGrooveOrientation";
 import {
   QARNAWI_CLAMP_MIN_CENTER_OFFSET,
   clampPilotDiameterForProfile,
@@ -55,8 +60,13 @@ import {
   type CncSheetScrewHoleSpec,
 } from "../lib/gcode";
 import {
+  NEST_SHIFT_HEADROOM_MM,
   applyManualPlacementsToGroups,
+  applyManualSheetCutBit,
+  autoSpaceSheetPlacements,
   compareNestGroups,
+  computeSafeWholeSheetShift,
+  computeSheetShiftSlack,
   deleteSheetToUnplacedInGroup,
   effectiveRotDeg,
   evaluateSheetPlacements,
@@ -66,6 +76,7 @@ import {
   isSpareToeKickPart,
   minCutBitSpacing,
   nestSheetEdgeMargins,
+  planLargestPartBottomLeft,
   renestSingleSheetInGroup,
   resolveSheetCutParams,
   rotatedDims,
@@ -90,6 +101,7 @@ import {
 import { getSavedNesting, hydrateSavedNesting, saveNestingSnapshot } from "../lib/savedNesting";
 import { useUiTheme } from "../lib/theme";
 import { Btn } from "../components/ui";
+import { CncSheetActionBar } from "../components/cnc/CncSheetActionBar";
 
 type EditorMode = "move" | "clamps";
 type ViewLayout = "sheet" | "grid";
@@ -156,6 +168,7 @@ export function ClampHolesTab({
   settings,
   setSettings,
   project,
+  setProject,
   manualSheetPlacements,
   setManualSheetPlacements,
   savedNestingScope,
@@ -166,6 +179,7 @@ export function ClampHolesTab({
   settings: Settings;
   setSettings?: (s: Settings) => void;
   project?: ProjectInfo | null;
+  setProject?: (p: ProjectInfo) => void;
   manualSheetPlacements: ManualSheetPlacementMap;
   setManualSheetPlacements?: Dispatch<SetStateAction<ManualSheetPlacementMap>>;
   savedNestingScope: string;
@@ -187,6 +201,8 @@ export function ClampHolesTab({
   const [selectedGroupKeys, setSelectedGroupKeys] = useState<Set<string>>(() => new Set());
   const [nudgeStepMode, setNudgeStepMode] = useState<NestStepMode>("gap");
   const [mirrorPreviewAxis, setMirrorPreviewAxis] = useState<"x" | "y" | null>(null);
+  const [sheetExpanded, setSheetExpanded] = useState(false);
+  const [pendingDeleteEntry, setPendingDeleteEntry] = useState<SheetEntry | null>(null);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [trayOpen, setTrayOpen] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -482,6 +498,61 @@ export function ClampHolesTab({
       activeEntry.sheet.placed.some((p) => isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey))
     );
   }, [activeEntry, cutState]);
+
+  const activeSheetCutKey = activeEntry ? sheetKeyOf(activeEntry.group.key, activeEntry.sheet.index) : null;
+  const activeSheetIsCut = activeSheetCutKey ? isSheetKeyCut(cutState, activeSheetCutKey) : false;
+
+  const activeResolvedTooling = useMemo(() => {
+    if (!activeEntry || !activeCutParams) return null;
+    const mode = settings.cncSimulation?.cutBitMode ?? "auto-from-gap";
+    return resolveJobTooling(
+      activeMachineProfile,
+      activeCutParams.gapMm,
+      mode,
+      {
+        holeToolNumber: settings.cncSimulation?.holeToolNumber,
+        drawerGrooveToolNumber: settings.cncSimulation?.drawerGrooveToolNumber,
+        linearGrooveToolNumber: settings.cncSimulation?.linearGrooveToolNumber,
+        cutToolNumber: settings.cncSimulation?.cutToolNumber,
+      },
+      {
+        stockThicknessMm: activeEntry.sheet.thickness,
+        material: activeEntry.sheet.material,
+      },
+    );
+  }, [activeEntry, activeCutParams, activeMachineProfile, settings.cncSimulation]);
+
+  const activeShiftSlack = useMemo(
+    () => (activeEntry ? computeSheetShiftSlack(activeEntry.sheet, settings) : null),
+    [activeEntry, settings],
+  );
+  const activeLargestPlan = useMemo(
+    () => (activeEntry ? planLargestPartBottomLeft(activeEntry.sheet, settings.sheetMargin, settings.nestFrom) : null),
+    [activeEntry, settings.sheetMargin, settings.nestFrom],
+  );
+  const activeMisorientedGrooveCount = useMemo(
+    () => (activeEntry ? findMisorientedDrawerGroovesOnSheet(activeEntry.sheet, settings.nestFrom).length : 0),
+    [activeEntry, settings.nestFrom],
+  );
+  const activeSheetManualCount = useMemo(() => {
+    if (!activeEntry) return 0;
+    let count = 0;
+    for (const p of activeEntry.sheet.placed) {
+      if (p.instanceKey && p.instanceKey in manualSheetPlacements && !manualSheetPlacements[p.instanceKey]?.removed) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [activeEntry, manualSheetPlacements]);
+
+  useEffect(() => {
+    if (!sheetExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSheetExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sheetExpanded]);
 
   const activeSelectionKeys = useMemo(() => {
     if (!activeEntry) return new Set<string>();
@@ -1026,16 +1097,189 @@ export function ClampHolesTab({
         };
       }
     }
-    if (moved === 0) {
-      showNotice(skippedLocked > 0 ? "Skipped CNC-locked parts — already inside safe margins." : "Already inside safe sheet margins.", "ok");
+    const movedKeys = new Set(Object.keys(nextPatch));
+    const workingPlaced = activeEntry.sheet.placed.map((p) => {
+      const patchEntry = p.instanceKey ? nextPatch[p.instanceKey] : undefined;
+      return patchEntry ? { ...p, x: patchEntry.x, y: patchEntry.y } : p;
+    });
+    const lockedIndices = new Set<number>();
+    workingPlaced.forEach((p, idx) => {
+      if (
+        (p.instanceKey && isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey)) ||
+        (p.instanceKey && cncLockedInstanceKeys.has(p.instanceKey))
+      ) {
+        lockedIndices.add(idx);
+      }
+    });
+    const cutBitDia = activeCutParams?.bitMm ?? Number(settings.bitDiameter || 4);
+    const spaced = autoSpaceSheetPlacements(
+      { ...activeEntry.sheet, placed: workingPlaced },
+      {
+        baseMargin: margin,
+        bitDiameter: cutBitDia,
+        clearance: activeGapMm,
+        origin,
+        clampAxis,
+        lockedIndices,
+        enforceSheetBounds: true,
+      },
+    );
+    const spacedPatch: ManualSheetPlacementMap = {};
+    if (spaced.movedCount > 0) {
+      for (const idx of spaced.movedIndices) {
+        const sp = spaced.placed[idx];
+        if (!sp?.instanceKey) continue;
+        const deg = effectiveRotDeg(sp);
+        spacedPatch[sp.instanceKey] = {
+          ...(manualSheetPlacements[sp.instanceKey] ?? {}),
+          sheetIndex: activeEntry.sheet.index,
+          x: sp.x,
+          y: sp.y,
+          rotated: deg === 90 || deg === 270,
+          rotDeg: deg,
+          mirrorX: Boolean(sp.mirrorX),
+          mirrorY: Boolean(sp.mirrorY),
+          unplaced: false,
+        };
+      }
+    }
+    const totalMoved = new Set([...movedKeys, ...Object.keys(spacedPatch)]).size;
+    if (totalMoved === 0) {
+      showNotice(skippedLocked > 0 ? "Skipped CNC-locked parts — already inside safe margins." : "Already inside safe sheet margins & spacing.", "ok");
       return;
     }
-    commitPlacementsWithUndo((prev) => ({ ...prev, ...nextPatch }));
+    commitPlacementsWithUndo((prev) => ({ ...prev, ...nextPatch, ...spacedPatch }));
     showNotice(
-      `Pulled ${moved} part${moved === 1 ? "" : "s"} inside safe margins${skippedLocked ? ` (${skippedLocked} locked skipped)` : ""}.`,
+      `Pulled & spaced ${totalMoved} part${totalMoved === 1 ? "" : "s"} (≥${activeGapMm.toFixed(2)}mm gap)${skippedLocked ? ` · ${skippedLocked} locked skipped` : ""}.`,
       "ok",
     );
-  }, [activeEntry, canEditParts, activeSheetFrozen, activeSelectionKeys, settings.nestDirection, getSheetBounds, cncLockedInstanceKeys, manualSheetPlacements, commitPlacementsWithUndo, showNotice]);
+  }, [activeEntry, canEditParts, activeSheetFrozen, activeSelectionKeys, settings.nestDirection, settings.bitDiameter, getSheetBounds, cncLockedInstanceKeys, cutState.frozenSheets, activeCutParams, activeGapMm, margin, origin, manualSheetPlacements, commitPlacementsWithUndo, showNotice]);
+
+  const handleChangeSheetCutBit = useCallback(
+    (target: "auto" | 3 | 4 | 6) => {
+      if (!activeEntry) return;
+      if (activeSheetFrozen) {
+        showNotice("This board is marked Cut (Frozen) — unmark before changing its cutter.", "warn");
+        return;
+      }
+      const res = applyManualSheetCutBit(activeEntry.sheet, target, settings);
+      if (!res.ok) {
+        showNotice(res.reason ?? "Cannot switch cutter on this sheet.", "err");
+        return;
+      }
+      const nextRawGroups = rawGroups.map((grp) =>
+        grp.key !== activeEntry.group.key
+          ? grp
+          : {
+              ...grp,
+              sheets: grp.sheets.map((s) => (s.index === activeEntry.sheet.index ? res.sheet : s)),
+            },
+      );
+      const movedKeys = new Set<string>();
+      const prevByKey = new Map(activeEntry.sheet.placed.map((p) => [p.instanceKey, p]));
+      for (const np of res.sheet.placed) {
+        if (!np.instanceKey) continue;
+        const pp = prevByKey.get(np.instanceKey);
+        if (pp && (Math.abs(np.x - pp.x) > 0.01 || Math.abs(np.y - pp.y) > 0.01 || np.rotated !== pp.rotated)) {
+          movedKeys.add(np.instanceKey);
+        }
+      }
+      if (movedKeys.size > 0 && canEditParts) {
+        commitPlacementsWithUndo((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const k of movedKeys) {
+            if (k in next) {
+              delete next[k];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+      persistRawGroups(nextRawGroups);
+      const nextBit = res.sheet.recommendedCutBitMm ?? (target === "auto" ? resolveSheetCutParams(res.sheet, settings).bitMm : target);
+      const toolTag = res.sheet.assignedCutToolNumber ? ` (T${res.sheet.assignedCutToolNumber})` : "";
+      const modeTag = target === "auto" ? " (Auto)" : "";
+      const spacingNote = movedKeys.size > 0 ? ` — spacing & margin adjusted for Ø${nextBit}mm` : "";
+      showNotice(`Sheet #${activeEntry.sheet.index + 1} set to Ø${nextBit}mm${toolTag}${modeTag}${spacingNote}.`, "ok");
+    },
+    [activeEntry, activeSheetFrozen, settings, rawGroups, canEditParts, commitPlacementsWithUndo, persistRawGroups, showNotice],
+  );
+
+  const handleShiftSheet = useCallback(() => {
+    if (!activeEntry || !canEditParts) return;
+    if (activeSheetFrozen) {
+      showNotice("This board is marked Cut (Frozen) — unmark to unlock.", "warn");
+      return;
+    }
+    const { dx, dy, slack } = computeSafeWholeSheetShift(
+      activeEntry.sheet,
+      settings,
+      NEST_SHIFT_HEADROOM_MM,
+      NEST_SHIFT_HEADROOM_MM,
+    );
+    if (dx <= 0 && dy <= 0) {
+      showNotice(`Sheet #${activeEntry.sheet.index + 1} is already at the ${slack.minEdge}mm safe edge — 0mm shift room left.`, "warn");
+      return;
+    }
+    const patch: ManualSheetPlacementMap = {};
+    let movedCount = 0;
+    for (const p of activeEntry.sheet.placed) {
+      if (!p.instanceKey || cncLockedInstanceKeys.has(p.instanceKey)) continue;
+      const deg = effectiveRotDeg(p);
+      patch[p.instanceKey] = {
+        ...(manualSheetPlacements[p.instanceKey] ?? {}),
+        sheetIndex: activeEntry.sheet.index,
+        x: Math.floor((p.x + dx) * 100) / 100,
+        y: Math.floor((p.y + dy) * 100) / 100,
+        rotated: deg === 90 || deg === 270,
+        rotDeg: deg,
+        ...(p.mirrorX ? { mirrorX: true } : {}),
+        ...(p.mirrorY ? { mirrorY: true } : {}),
+      };
+      movedCount += 1;
+    }
+    if (movedCount === 0) {
+      showNotice(`No movable parts found on Sheet #${activeEntry.sheet.index + 1}.`, "warn");
+      return;
+    }
+    commitPlacementsWithUndo((prev) => ({ ...prev, ...patch }));
+    const partial = dx + 1e-4 < NEST_SHIFT_HEADROOM_MM || dy + 1e-4 < NEST_SHIFT_HEADROOM_MM;
+    showNotice(
+      `Shifted Sheet #${activeEntry.sheet.index + 1} by +${dx}mm X / +${dy}mm Y (${movedCount} parts).${partial ? " Clamped to safe limit." : ""}`,
+      partial ? "warn" : "ok",
+    );
+  }, [activeEntry, canEditParts, activeSheetFrozen, settings, cncLockedInstanceKeys, manualSheetPlacements, commitPlacementsWithUndo, showNotice]);
+
+  const handleFixDrawerGrooves = useCallback(() => {
+    if (!activeEntry || !canEditParts) return;
+    if (activeSheetFrozen) {
+      showNotice("This board is marked Cut (Frozen) — unmark to fix drawer grooves.", "warn");
+      return;
+    }
+    const { patch, fixedCount } = buildDrawerGrooveFixPatch(activeEntry.sheet, settings.nestFrom);
+    if (fixedCount === 0) {
+      showNotice("All drawer side grooves on this sheet already face visual top or right.", "ok");
+      return;
+    }
+    commitPlacementsWithUndo((prev) => ({ ...prev, ...patch }));
+    showNotice(`Flipped ${fixedCount} drawer side${fixedCount === 1 ? "" : "s"} 180° in place.`, "ok");
+  }, [activeEntry, canEditParts, activeSheetFrozen, settings.nestFrom, commitPlacementsWithUndo, showNotice]);
+
+  const handleToggleSheetCut = useCallback(() => {
+    if (!activeEntry || !project || !setProject) return;
+    const sk = sheetKeyOf(activeEntry.group.key, activeEntry.sheet.index);
+    const nextCutState = toggleStagedCutSheet(cutState, sk);
+    setProject({ ...project, cutSheets: nextCutState });
+    const nowCut = isSheetKeyCut(nextCutState, sk);
+    showNotice(
+      nowCut
+        ? `Marked Sheet #${activeEntry.sheet.index + 1} as Cut.`
+        : `Unmarked Sheet #${activeEntry.sheet.index + 1} as Cut.`,
+      "ok",
+    );
+  }, [activeEntry, project, setProject, cutState, showNotice]);
 
   const handleMovePartToSheet = useCallback(
     (targetSheetIdx: number, createOverflow = false) => {
@@ -1681,7 +1925,13 @@ export function ClampHolesTab({
   }
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-slate-50/70 dark:bg-[#070b12]">
+    <div
+      className={
+        sheetExpanded
+          ? "fixed inset-0 z-40 flex h-screen w-screen flex-col bg-slate-50 dark:bg-[#070b12]"
+          : "flex h-full min-h-0 flex-col bg-slate-50/70 dark:bg-[#070b12]"
+      }
+    >
       {/* PRIMARY HEADER & SHEET NAVIGATION BAR */}
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18] px-3 py-2">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -1822,7 +2072,7 @@ export function ClampHolesTab({
       </div>
 
       {/* CONTEXTUAL SUB-TOOLBAR (Sheet-by-sheet mode) */}
-      {viewLayout === "sheet" && activeEntry && (
+      {viewLayout === "sheet" && activeEntry && !sheetExpanded && (
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#08101c] px-3 py-1.5">
           {editorMode === "clamps" ? (
             <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -2184,7 +2434,7 @@ export function ClampHolesTab({
                 size="sm"
                 variant="danger"
                 disabled={!canEditParts || activeSheetFrozen}
-                onClick={() => handleDeleteSheetToUnplaced(activeEntry)}
+                onClick={() => setPendingDeleteEntry(activeEntry)}
                 title="Delete this sheet and return its parts to the Unplaced tray"
                 className="whitespace-nowrap"
               >
@@ -2254,6 +2504,56 @@ export function ClampHolesTab({
             </Btn>
           </div>
         </div>
+      )}
+
+      {/* UNIFIED NESTING-PARITY SHEET ACTION BAR (Visible in BOTH Clamp Holes & Move & Mirror modes) */}
+      {viewLayout === "sheet" && activeEntry && activeCutParams && activeShiftSlack && (
+        <CncSheetActionBar
+          sheet={activeEntry.sheet}
+          sheetLabel={activeEntry.label}
+          cutParams={activeCutParams}
+          resolvedTooling={activeResolvedTooling}
+          shiftSlack={activeShiftSlack}
+          misorientedGrooveCount={activeMisorientedGrooveCount}
+          hasOutsideParts={(activeAudit?.outOfBoundsIndices.size ?? 0) > 0}
+          hasPlacementWarning={Boolean(activeAudit && (activeAudit.collidingIndices.size > 0 || activeAudit.outOfBoundsIndices.size > 0))}
+          clampEditEnabled={activeEntry.eligible && Boolean(setSettings)}
+          editHolesMode={editorMode === "clamps"}
+          clampAddMode={clampAddMode}
+          hasManualClampHoles={activeEntry.hasManualOverride}
+          largestImproved={Boolean(activeLargestPlan?.improved)}
+          largestTargetName={activeLargestPlan?.targetPart?.part.name}
+          largestFlipAxis={
+            activeLargestPlan?.flipX && activeLargestPlan?.flipY
+              ? "xy"
+              : activeLargestPlan?.flipY
+                ? "y"
+                : "x"
+          }
+          sheetManualCount={activeSheetManualCount}
+          isFrozen={activeSheetFrozen}
+          isCut={activeSheetIsCut}
+          isExpanded={sheetExpanded}
+          canShiftAny={activeShiftSlack.slackRight > 0.01 || activeShiftSlack.slackTop > 0.01}
+          onChangeCutBit={handleChangeSheetCutBit}
+          onFixDrawerGrooves={canEditParts ? handleFixDrawerGrooves : undefined}
+          onPullInside={canEditParts ? handlePullInside : undefined}
+          onToggleEditHolesMode={() => handleSwitchMode(editorMode === "clamps" ? "move" : "clamps")}
+          onToggleClampAddMode={() => {
+            if (editorMode !== "clamps") handleSwitchMode("clamps");
+            setClampAddMode((v) => !v);
+          }}
+          onResetClampHoles={setSettings ? () => commitManualHoles(activeEntry.clampKey, null) : undefined}
+          onMirrorSheet={canEditParts ? (axis) => handleMirrorScope(axis, null) : undefined}
+          onLargestBottomLeft={canEditParts ? handleLargestBottomLeft : undefined}
+          onShiftSheet={canEditParts ? handleShiftSheet : undefined}
+          onResetSheet={canEditParts ? handleResetSheet : undefined}
+          onRenestSheet={canEditParts ? () => handleRenestSingleSheet(activeEntry) : undefined}
+          onRequestDeleteSheet={canEditParts ? () => setPendingDeleteEntry(activeEntry) : undefined}
+          onToggleCut={project && setProject ? handleToggleSheetCut : undefined}
+          onToggleExpand={() => setSheetExpanded((v) => !v)}
+          onHoverMirrorAxis={setMirrorPreviewAxis}
+        />
       )}
 
       {/* MAIN WORKSPACE */}
@@ -2577,7 +2877,7 @@ export function ClampHolesTab({
                         />
 
                         {/* Exact usable centerline preview on Mirror X / Mirror Y hover */}
-                        {editorMode === "move" && mirrorPreviewAxis && (() => {
+                        {mirrorPreviewAxis && (() => {
                           const sb = getSheetBounds(activeEntry.sheet, activeClampAxis);
                           const cPt = mirrorPoint(sb.cx + margin, sb.cy + margin, SW, SH, settings.nestFrom);
                           return mirrorPreviewAxis === "x" ? (
@@ -3126,7 +3426,7 @@ export function ClampHolesTab({
         )}
 
         {/* COLLAPSIBLE UNPLACED PARTS TRAY */}
-        {!trayOpen && editorMode === "move" && (
+        {!trayOpen && !sheetExpanded && editorMode === "move" && (
           <button
             type="button"
             onClick={() => setTrayOpen(true)}
@@ -3145,7 +3445,7 @@ export function ClampHolesTab({
             </span>
           </button>
         )}
-        {trayOpen && (
+        {trayOpen && !sheetExpanded && (
           <aside className="w-72 shrink-0 flex flex-col border-l border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18]">
             <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 px-3 py-2">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -3277,6 +3577,61 @@ export function ClampHolesTab({
           </aside>
         )}
       </div>
+
+      {/* IN-APP DELETE SHEET CONFIRMATION MODAL */}
+      {pendingDeleteEntry && (() => {
+        const spareCount = pendingDeleteEntry.sheet.placed.filter((p) => isSpareToeKickPart(p.part)).length;
+        const realCount = pendingDeleteEntry.sheet.placed.length - spareCount;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[1px] p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sheet-prep-delete-title"
+            onClick={() => setPendingDeleteEntry(null)}
+          >
+            <div
+              className="w-full max-w-md rounded-[8px] border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-[#1e1b18] p-4 shadow-xl space-y-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-rose-500/40 bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300">
+                  <Trash2 size={15} />
+                </span>
+                <div className="min-w-0 space-y-1">
+                  <h2 id="sheet-prep-delete-title" className="text-[13.5px] font-semibold text-ink-100">
+                    Delete {pendingDeleteEntry.label}?
+                  </h2>
+                  <p className="text-[11.5px] leading-relaxed text-ink-300">
+                    <strong className="text-ink-100 tabular-nums">
+                      {realCount} part{realCount === 1 ? "" : "s"}
+                    </strong>{" "}
+                    will be returned to <strong className="text-ink-100">Unplaced Parts</strong>
+                    {spareCount > 0 ? ` (${spareCount} spare toe-kick strip${spareCount === 1 ? "" : "s"} will be cleared)` : ""}
+                    . All other sheets stay untouched.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-200/80 dark:border-white/[0.08]">
+                <Btn size="sm" variant="default" onClick={() => setPendingDeleteEntry(null)}>
+                  Cancel
+                </Btn>
+                <Btn
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    const target = pendingDeleteEntry;
+                    setPendingDeleteEntry(null);
+                    handleDeleteSheetToUnplaced(target);
+                  }}
+                >
+                  <Trash2 size={12} /> Delete &amp; Move to Unplaced
+                </Btn>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

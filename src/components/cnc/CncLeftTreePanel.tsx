@@ -745,7 +745,9 @@ export function CncLeftTreePanel({
                                             ? "border-red-500/50 bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-200"
                                             : cp.bitMm === 6
                                               ? "border-teal-600/45 bg-teal-50/90 text-teal-800 dark:border-teal-400/45 dark:bg-teal-950/75 dark:text-teal-200"
-                                              : "border-amber-600/45 bg-amber-50/90 text-amber-800 dark:border-amber-400/45 dark:bg-amber-950/75 dark:text-amber-200"
+                                              : cp.bitMm === 3
+                                                ? "border-sky-600/45 bg-sky-50/90 text-sky-800 dark:border-sky-400/45 dark:bg-sky-950/75 dark:text-sky-200"
+                                                : "border-amber-600/45 bg-amber-50/90 text-amber-800 dark:border-amber-400/45 dark:bg-amber-950/75 dark:text-amber-200"
                                         }`}
                                         title={`${formatSheetBitReason(s.bitDecisionReason)} · Gap ${cp.gapMm.toFixed(2)}mm · Margin ${cp.marginMm.toFixed(2)}mm`}
                                       >

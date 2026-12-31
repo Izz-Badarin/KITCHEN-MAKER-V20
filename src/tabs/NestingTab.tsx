@@ -1811,7 +1811,7 @@ export function NestingTab({
     );
   };
 
-  const handleChangeSheetCutBit = (sheet: Sheet, targetBitMm: 4 | 6) => {
+  const handleChangeSheetCutBit = (sheet: Sheet, targetBitMm: "auto" | 3 | 4 | 6) => {
     const sourceGroups = savedSnap?.groups?.length ? savedSnap.groups : prog.groups;
     if (!sourceGroups.length) return;
     if (sheet.placed.some((p) => isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey)) || (sheet.key && isSheetFrozen(cutState, sheet.key, sheet.index))) {
@@ -8012,7 +8012,7 @@ const SheetView = memo(function SheetView({
               <div className="font-semibold">
                 {sheet.zeroMarginBackPair
                   ? sheet.recommendedCutBitMm === 3
-                    ? "T1 · Ø3mm · 3mm gap · 0.5mm X/Y margin — full outer contour cut; verify clamps before cutting"
+                    ? `T${sheet.assignedCutToolNumber ?? 1} · Ø3mm · ${Number(sheet.effectiveGapMm ?? 3).toFixed(1)}mm gap · ${Number(sheet.effectiveMarginMm ?? 0.5).toFixed(1)}mm X/Y margin — full outer contour cut; verify clamps before cutting`
                     : "Back/veneer paired with 0mm outer edge margin & 4mm gap (Ø4mm bit) — verify clamps before cutting"
                   : sheet.minSheetMarginFallback && !sheet.tightMarginBack
                     ? "Edge margin relaxed to ≥2.5mm to keep minimum sheet count"

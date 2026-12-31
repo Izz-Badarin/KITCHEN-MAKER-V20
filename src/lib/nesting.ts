@@ -535,15 +535,17 @@ export function resolveSheetCutParams(sheet: Sheet | null | undefined, S: Settin
   const sheetRealMargin = sheet ? measureSheetMinEdgeMarginMm(sheet, baseMargin) : null;
   const sheetHasExemptBack = sheet ? sheetHasExemptBackBelowMin(sheet, baseMargin) : false;
   const sheetBelowMin25 = sheetHasExemptBack || (sheetRealMargin !== null && sheetRealMargin < NEST_MIN_EDGE_MARGIN_MM - 0.001);
-  if (sheet?.zeroMarginBackPair && sheet.recommendedCutBitMm === 3) {
+  if (sheet?.recommendedCutBitMm === 3 && (sheet.zeroMarginBackPair || sheet.cutToolSource === "manual" || sheet.bitDecisionReason === "tight-back-3mm")) {
+    const realGap = sheet.placed.length >= 2 ? measureSheetMinPartGapMm(sheet.placed) : null;
+    const isManual3 = sheet.cutToolSource === "manual";
     return {
       bitMm: 3,
-      gapMm: sheet.effectiveGapMm ?? EXACT_BACK_PAIR_3MM_GAP,
-      marginMm: sheet.effectiveMarginMm ?? TIGHT_BACK_3MM_MARGIN_MM,
+      gapMm: sheet.effectiveGapMm ?? (realGap !== null ? Number(Math.max(EXACT_BACK_PAIR_3MM_GAP, realGap).toFixed(2)) : EXACT_BACK_PAIR_3MM_GAP),
+      marginMm: sheet.effectiveMarginMm ?? (sheetRealMargin !== null ? Number(Math.max(TIGHT_BACK_3MM_MARGIN_MM, sheetRealMargin).toFixed(2)) : TIGHT_BACK_3MM_MARGIN_MM),
       headroomX: Boolean(sheet.headroomX),
       headroomY: Boolean(sheet.headroomY),
-      reason: sheet.bitDecisionReason ?? "tight-back-3mm",
-      isAutoBit: true,
+      reason: isManual3 ? "manual-override" : (sheet.bitDecisionReason ?? "tight-back-3mm"),
+      isAutoBit: !isManual3,
     };
   }
   if (mode === "auto-from-gap" && sheet) {
@@ -600,7 +602,7 @@ export function resolveSheetCutParams(sheet: Sheet | null | undefined, S: Settin
           headroomX: Boolean(sheet.headroomX),
           headroomY: Boolean(sheet.headroomY),
           reason: sheet.bitDecisionReason ?? (sheet.recommendedCutBitMm === 6 ? "sheet-repack-6mm" : "kept-4mm"),
-          isAutoBit: true,
+          isAutoBit: sheet.cutToolSource !== "manual",
         };
       }
       return {
@@ -610,7 +612,7 @@ export function resolveSheetCutParams(sheet: Sheet | null | undefined, S: Settin
         headroomX: Boolean(sheet.headroomX),
         headroomY: Boolean(sheet.headroomY),
         reason: sheet.bitDecisionReason,
-        isAutoBit: true,
+        isAutoBit: sheet.cutToolSource !== "manual",
       };
     }
   }
@@ -664,7 +666,7 @@ export function formatSheetBitReason(reason: SheetBitDecisionReason | undefined)
     case "kept-4mm-tool-invalid":
       return "Kept 4mm (Ø6mm tool missing, disabled, or failed validation)";
     case "tight-back-3mm":
-      return "Tight veneer back sheet — T1 Ø3mm (3mm gap, 0.5mm X/Y margin) to save a sheet";
+      return "Tight sheet (~608mm W / ~1218mm L) — Ø3mm bit (3mm gap, ≥0.5mm margin)";
     case "manual-override":
       return "Manually assigned cutter for this sheet";
     case "manual-measured":
@@ -5054,7 +5056,15 @@ export function nestParts(parts: Part[], S: Settings): NestGroup[] {
           g = seq6;
         } else if (seq4) {
           for (const s of seq4.sheets) {
-            stampSheetBitMeta(s, baseMargin, 4, SMART_BIT_4_GAP, prevMargin, "kept-4mm", S);
+            if (group6ToolValid) {
+              tryUpgradeSingleSheetTo6mm(s, S, s.minSheetMarginFallback ? NEST_MIN_EDGE_MARGIN_MM : prevMargin);
+            } else {
+              stampSheetBitMeta(s, baseMargin, 4, SMART_BIT_4_GAP, prevMargin, "kept-4mm-tool-invalid", S);
+            }
+          }
+          const any6 = seq4.sheets.some((s) => s.recommendedCutBitMm === 6);
+          if (!seq4.strategy.includes("4mm") && !seq4.strategy.includes("6mm")) {
+            seq4.strategy = any6 ? `${seq4.strategy} · 4/6mm` : `${seq4.strategy} · 4mm`;
           }
           g = seq4;
         } else {
@@ -5125,6 +5135,7 @@ export function nestParts(parts: Part[], S: Settings): NestGroup[] {
     alignSheetsAfterNest(g.sheets, S);
     autoFitQarnawiClampSpaceForGroup(g.sheets, S);
     g.sheets.forEach((s) => reverifySheetBitAfterPostPasses(s, S));
+    g.sheets.forEach((s) => applyTight3mmSingleSheetFallback(s, S, baseMargin));
     g.sheets.forEach((s) => ensureSheetBitMeta(s, S));
     out.push(stampGroupInstanceKeys(g));
   });
@@ -7732,32 +7743,133 @@ function tryCompactSingleSheetTo4mm(sheet: Sheet, S: Settings, baseMargin: numbe
 }
 
 /**
- * Manually flips a single sheet between Ø4 mm and Ø6 mm.
+ * True when a sheet or part list contains near-608mm width parts (pair fits across 1220mm stock)
+ * or near-1218mm length parts (single part leaves <2.5mm margin across 1220mm stock).
+ */
+export function isTight608Or1218Part(part: Pick<Part, "w" | "h">): boolean {
+  const shortSide = Math.min(part.w, part.h);
+  const longSide = Math.max(part.w, part.h);
+  const is608 = Math.abs(shortSide - 608) <= 1.5 || Math.abs(longSide - 608) <= 1.5;
+  const is1218 = Math.abs(shortSide - 1218) <= 1.5 || Math.abs(longSide - 1218) <= 1.5;
+  return is608 || is1218;
+}
+
+export function sheetHasTight608Or1218Parts(sheet: Pick<Sheet, "placed">): boolean {
+  return sheet.placed.some((p) => isTight608Or1218Part(p.part));
+}
+
+/**
+ * If a sheet holds ~608mm width or ~1218mm length parts and its outer margin dropped below
+ * the 2.5mm Ø4mm/Ø6mm floor (or gap below 4mm), automatically route it to any enabled Ø3mm cutter.
+ */
+function applyTight3mmSingleSheetFallback(sheet: Sheet, S: Settings, baseMargin: number): void {
+  if (sheet.cutToolSource === "manual" || sheet.recommendedCutBitMm === 3) return;
+  if (!sheet.placed.length || !sheetHasTight608Or1218Parts(sheet)) return;
+  const measuredMargin = measureSheetMinEdgeMarginMm(sheet, baseMargin);
+  const measuredGap = sheet.placed.length >= 2 ? measureSheetMinPartGapMm(sheet.placed) : null;
+  const tooTightFor4 =
+    (measuredMargin !== null && measuredMargin < NEST_MIN_EDGE_MARGIN_MM - 0.05) ||
+    (measuredGap !== null && measuredGap < 4.0 - 0.01);
+  if (!tooTightFor4) return;
+  if (measuredGap !== null && measuredGap < EXACT_BACK_PAIR_3MM_GAP - 0.01) return;
+  const toolCheck3 = resolveActiveProfileCutTool(S, 3, sheet.material, sheet.thickness);
+  if (!toolCheck3.valid) return;
+  sheet.zeroMarginBackPair = true;
+  sheet.tightMarginBack = true;
+  const effGap = measuredGap !== null ? Number(Math.max(EXACT_BACK_PAIR_3MM_GAP, measuredGap).toFixed(2)) : EXACT_BACK_PAIR_3MM_GAP;
+  const effMargin = measuredMargin !== null ? Number(Math.max(TIGHT_BACK_3MM_MARGIN_MM, measuredMargin).toFixed(2)) : TIGHT_BACK_3MM_MARGIN_MM;
+  stampSheetBitMeta(sheet, baseMargin, 3, effGap, effMargin, "tight-back-3mm", S);
+  sheet.assignedCutToolNumber = toolCheck3.toolNumber;
+  sheet.assignedToolDiameterMm = toolCheck3.diameter ?? 3;
+}
+
+/**
+ * Manually switches a single sheet between "auto", Ø3 mm, Ø4 mm, and Ø6 mm.
+ * - "auto": clears manual override and re-evaluates best safe bit (6mm upgrade if eligible, 3mm if tight 608/1218, else 4mm).
+ * - 3: requires an enabled Ø3mm cutter in the active profile; sets 3.0mm gap (or keeps wider existing gap/margin).
  * - 4 -> 6: validates >=6.01mm gap, >=2.5mm outer margin, and exempt-back lock (expands/repacks if needed).
  * - 6 -> 4: physically tightens/repacks parts & outer edge margin to fit the Ø4mm bit (4.01mm gap & edge,
  *   stepping down to >=2.5mm only when needed), opening extra X/Y margin/shift room.
  */
 export function applyManualSheetCutBit(
   sheet: Sheet,
-  targetBitMm: 4 | 6,
+  targetBitMm: "auto" | 3 | 4 | 6,
   S: Settings,
 ): { ok: boolean; sheet: Sheet; reason?: string } {
-  const toolCheck = resolveActiveProfileCutTool(S, targetBitMm, sheet.material, sheet.thickness);
-  if (!toolCheck.valid) {
-    return { ok: false, sheet, reason: toolCheck.reason };
-  }
   const cloned: Sheet = {
     ...sheet,
     placed: sheet.placed.map((p) => ({ ...p })),
     offcuts: (sheet.offcuts ?? []).map((o) => ({ ...o })),
   };
   const baseMargin = Math.max(0, Number(S.sheetMargin ?? NEST_OTHER_EDGE_CLEARANCE));
-  if (targetBitMm === 6) {
+
+  if (targetBitMm === "auto") {
+    cloned.cutToolSource = "auto";
+    cloned.bitDecisionReason = undefined;
+    cloned.recommendedCutBitMm = undefined;
+    cloned.zeroMarginBackPair = undefined;
+    cloned.tightMarginBack = undefined;
+    const measuredMargin = measureSheetMinEdgeMarginMm(cloned, baseMargin);
+    const hasTight608Or1218 = sheetHasTight608Or1218Parts(cloned);
+    if (
+      hasTight608Or1218 &&
+      measuredMargin !== null &&
+      measuredMargin < NEST_MIN_EDGE_MARGIN_MM - 0.05 &&
+      resolveActiveProfileCutTool(S, 3, cloned.material, cloned.thickness).valid
+    ) {
+      applyTight3mmSingleSheetFallback(cloned, S, baseMargin);
+    } else if (
+      resolveActiveProfileCutTool(S, 6, cloned.material, cloned.thickness).valid &&
+      !sheetHasExemptBackBelowMin(cloned, baseMargin)
+    ) {
+      tryUpgradeSingleSheetTo6mm(cloned, S, Math.max(NEST_OTHER_EDGE_CLEARANCE, baseMargin));
+    } else {
+      const compacted = tryCompactSingleSheetTo4mm(cloned, S, baseMargin);
+      cloned.minSheetMarginFallback = compacted.usedMinMargin ? true : undefined;
+      stampSheetBitMeta(cloned, baseMargin, 4, SMART_BIT_4_GAP, compacted.effMargin, "kept-4mm", S);
+    }
+    ensureSheetBitMeta(cloned, S);
+    cloned.cutToolSource = "auto";
+    cloned.cncOutputHash = undefined;
+    cloned.sheetLayoutHash = computeSheetLayoutHash(cloned);
+    return { ok: true, sheet: cloned };
+  }
+
+  const toolCheck = resolveActiveProfileCutTool(S, targetBitMm, sheet.material, sheet.thickness);
+  if (!toolCheck.valid) {
+    return { ok: false, sheet, reason: toolCheck.reason };
+  }
+
+  if (targetBitMm === 3) {
+    const measuredGap = cloned.placed.length >= 2 ? measureSheetMinPartGapMm(cloned.placed) : null;
+    const measuredMargin = measureSheetMinEdgeMarginMm(cloned, baseMargin);
+    if (measuredGap !== null && measuredGap < EXACT_BACK_PAIR_3MM_GAP - 0.01) {
+      return {
+        ok: false,
+        sheet,
+        reason: `Cannot switch Sheet ${sheet.index + 1} to Ø3mm — minimum gap (${measuredGap.toFixed(2)}mm) is narrower than 3.00mm.`,
+      };
+    }
+    const tightParts = sheetHasTight608Or1218Parts(cloned);
+    const effGap = measuredGap !== null
+      ? Number(Math.max(EXACT_BACK_PAIR_3MM_GAP, measuredGap).toFixed(2))
+      : EXACT_BACK_PAIR_3MM_GAP;
+    const effMargin = measuredMargin !== null
+      ? Number(Math.max(TIGHT_BACK_3MM_MARGIN_MM, measuredMargin).toFixed(2))
+      : tightParts
+        ? TIGHT_BACK_3MM_MARGIN_MM
+        : Math.max(TIGHT_BACK_3MM_MARGIN_MM, baseMargin);
+    if (tightParts || (measuredMargin !== null && measuredMargin < NEST_MIN_EDGE_MARGIN_MM - 0.05)) {
+      cloned.zeroMarginBackPair = true;
+      cloned.tightMarginBack = true;
+    }
+    stampSheetBitMeta(cloned, baseMargin, 3, effGap, effMargin, "manual-override", S);
+  } else if (targetBitMm === 6) {
     if (sheetHasExemptBackBelowMin(cloned, baseMargin)) {
       return {
         ok: false,
         sheet,
-        reason: `Cannot switch Sheet ${sheet.index + 1} to Ø6mm — exempt oversized back panel (<${NEST_MIN_EDGE_MARGIN_MM}mm edge) must remain on Ø4mm.`,
+        reason: `Cannot switch Sheet ${sheet.index + 1} to Ø6mm — exempt oversized back panel (<${NEST_MIN_EDGE_MARGIN_MM}mm edge) must remain on Ø4mm or Ø3mm.`,
       };
     }
     const measuredGap = cloned.placed.length >= 2 ? measureSheetMinPartGapMm(cloned.placed) : SMART_BIT_6_GAP;
@@ -7786,11 +7898,15 @@ export function applyManualSheetCutBit(
     } else {
       const effMargin = Number(Math.max(NEST_MIN_EDGE_MARGIN_MM, measuredMargin).toFixed(2));
       cloned.minSheetMarginFallback = effMargin < Math.max(SMART_BIT_6_GAP, baseMargin) - 0.05 ? true : undefined;
-      stampSheetBitMeta(cloned, baseMargin, 6, SMART_BIT_6_GAP, effMargin, "manual-override");
+      stampSheetBitMeta(cloned, baseMargin, 6, SMART_BIT_6_GAP, effMargin, "manual-override", S);
     }
+    cloned.zeroMarginBackPair = undefined;
+    cloned.tightMarginBack = undefined;
   } else {
     const compacted = tryCompactSingleSheetTo4mm(cloned, S, baseMargin);
     cloned.minSheetMarginFallback = compacted.usedMinMargin ? true : undefined;
+    cloned.zeroMarginBackPair = undefined;
+    cloned.tightMarginBack = undefined;
     stampSheetBitMeta(cloned, baseMargin, 4, SMART_BIT_4_GAP, compacted.effMargin, "manual-override", S);
   }
   cloned.bitDecisionReason = "manual-override";
@@ -8360,17 +8476,19 @@ function tryZeroMarginBackPairFallback(
   baseMargin: number,
 ): NestGroup {
   const [mat, thkStr, mid] = key.split("@");
-  if (mat !== "back") return current;
+  const hasTight608Or1218 = rawItems.some((it) => isTight608Or1218Part(it.part));
+  if (mat !== "back" && !hasTight608Or1218) return current;
   if (current.sheets.length < 2 && current.unplaced === 0) return current;
   const thk = parseFloat(thkStr);
-  const t3Tool = resolveActiveProfileCutTool(S, 3, "back", thk);
-  const useT1Back3mm = t3Tool.valid && t3Tool.toolNumber === 1;
+  const t3Tool = resolveActiveProfileCutTool(S, 3, mat as PartMaterial, thk);
+  const useT1Back3mm = t3Tool.valid;
   const pairBitMm: 3 | 4 = useT1Back3mm ? 3 : 4;
   const pairGapMm = useT1Back3mm ? EXACT_BACK_PAIR_3MM_GAP : EXACT_BACK_PAIR_4MM_GAP;
   const pairEdgeMarginMm = useT1Back3mm ? TIGHT_BACK_3MM_MARGIN_MM : 0;
   const strategyName = useT1Back3mm ? "tight-back-zero-margin-3mm" : "tight-back-zero-margin-4mm";
 
   if (!useT1Back3mm) {
+    if (mat !== "back") return current;
     const canUse4mm =
       Number(S.bitDiameter || 4) <= 4 ||
       resolveActiveProfileCutTool(S, 4, "back", thk).valid;
@@ -8379,13 +8497,95 @@ function tryZeroMarginBackPairFallback(
 
   const backIndices: number[] = [];
   for (let i = 0; i < rawItems.length; i++) {
-    if (isBackPanelPart(rawItems[i].part)) backIndices.push(i);
+    if (isBackPanelPart(rawItems[i].part) || isTight608Or1218Part(rawItems[i].part)) backIndices.push(i);
   }
-  if (backIndices.length < 2) return current;
-
   const rawW = dims.w;
   const rawH = dims.h;
   const rawArea = Math.max(1, rawW * rawH);
+
+  // Also rescue single tight ~1218mm (or ~608mm) parts that fail normal Ø4mm/Ø6mm usable margins
+  // when an enabled Ø3mm cutter fits them inside [rawW - 2*0.5, rawH - 2*0.5].
+  const trySingleTight3mmRescue = (base: NestGroup): NestGroup => {
+    if (!useT1Back3mm || base.unplaced <= 0) return base;
+    const usableW3 = rawW - 2 * TIGHT_BACK_3MM_MARGIN_MM;
+    const usableH3 = rawH - 2 * TIGHT_BACK_3MM_MARGIN_MM;
+    const rescueSheets: Sheet[] = [];
+    const remainingUnplaced: UnplacedPart[] = [];
+    for (const up of base.unplacedParts) {
+      const p = up.part;
+      if (!p) {
+        remainingUnplaced.push(up);
+        continue;
+      }
+      const canRescuePart = isTight608Or1218Part(p) || isBackPanelPart(p);
+      if (!canRescuePart) {
+        remainingUnplaced.push(up);
+        continue;
+      }
+      const fitsNormal = p.w <= usableW3 + 0.01 && p.h <= usableH3 + 0.01;
+      const canRot = !S.grainLock && !p.grain && (S.ignoreNoRotate === true || !p.noRotate);
+      const fitsRot = canRot && p.h <= usableW3 + 0.01 && p.w <= usableH3 + 0.01;
+      if (!fitsNormal && !fitsRot) {
+        remainingUnplaced.push(up);
+        continue;
+      }
+      const rot = !fitsNormal && fitsRot;
+      const pw = rot ? p.h : p.w;
+      const ph = rot ? p.w : p.h;
+      const spareX = Math.max(0, rawW - pw);
+      const spareY = Math.max(0, rawH - ph);
+      const rawX = roundMm2(Math.max(TIGHT_BACK_3MM_MARGIN_MM, Math.min(spareX / 2, rawW - pw - TIGHT_BACK_3MM_MARGIN_MM)));
+      const rawY = roundMm2(Math.max(TIGHT_BACK_3MM_MARGIN_MM, Math.min(spareY / 2, rawH - ph - TIGHT_BACK_3MM_MARGIN_MM)));
+      const effMargin = Number(Math.max(TIGHT_BACK_3MM_MARGIN_MM, Math.min(rawX, rawY, rawW - rawX - pw, rawH - rawY - ph)).toFixed(2));
+      const usedArea = pw * ph;
+      rescueSheets.push({
+        index: base.sheets.length + rescueSheets.length,
+        key,
+        material: mat as PartMaterial,
+        matId: mid && mid !== "def" ? mid : null,
+        thickness: thk,
+        sheetW: rawW,
+        sheetH: rawH,
+        placed: [
+          {
+            part: p,
+            x: roundMm2(rawX - baseMargin),
+            y: roundMm2(rawY - baseMargin),
+            w: pw,
+            h: ph,
+            rotated: rot,
+          },
+        ],
+        offcuts: [],
+        util: Math.min(1, usedArea / rawArea),
+        usedArea,
+        strategy: strategyName,
+        tightMarginBack: true,
+        zeroMarginBackPair: true,
+        recommendedCutBitMm: 3,
+        effectiveGapMm: EXACT_BACK_PAIR_3MM_GAP,
+        effectiveMarginMm: effMargin,
+        bitDecisionReason: "tight-back-3mm",
+        assignedCutToolNumber: t3Tool.toolNumber ?? 1,
+        assignedToolDiameterMm: t3Tool.diameter ?? 3,
+      });
+    }
+    if (!rescueSheets.length) return base;
+    const combined = [...base.sheets, ...rescueSheets].map((s, idx) => ({ ...s, index: idx }));
+    return unpadGroupSlideGrooves(
+      {
+        ...base,
+        sheets: combined,
+        avgUtil: combined.length ? combined.reduce((a, s) => a + s.util, 0) / combined.length : 0,
+        unplaced: remainingUnplaced.length,
+        unplacedParts: remainingUnplaced,
+        strategy: base.sheets.length ? `${base.strategy}+3mm` : strategyName,
+      },
+      S,
+    );
+  };
+
+  if (backIndices.length < 2) return trySingleTight3mmRescue(current);
   const minNormalFitGap = SMART_BIT_4_GAP;
   const minNormalMargin = NEST_MIN_EDGE_MARGIN_MM;
 
@@ -8524,7 +8724,7 @@ function tryZeroMarginBackPairFallback(
       const sObj: Sheet = {
         index: bi,
         key,
-        material: "back",
+        material: mat as PartMaterial,
         matId: mid && mid !== "def" ? mid : null,
         thickness: thk,
         sheetW: rawW,
@@ -8578,7 +8778,7 @@ function tryZeroMarginBackPairFallback(
     return unpadGroupSlideGrooves(
       {
         key,
-        material: "back",
+        material: mat as PartMaterial,
         matId: mid && mid !== "def" ? mid : null,
         thickness: thk,
         sheets: combined,
@@ -8603,7 +8803,7 @@ function tryZeroMarginBackPairFallback(
       (cand.unplaced === best.unplaced && cand.sheets.length < best.sheets.length);
     if (better) best = cand;
   }
-  return best;
+  return trySingleTight3mmRescue(best);
 }
 
 /**
@@ -9346,7 +9546,15 @@ export async function runNesting(
           chosenPack = { group: seq6, rawItems: rawItemsForKey, offcutSheets: [] };
         } else if (seq4) {
           for (const s of seq4.sheets) {
-            stampSheetBitMeta(s, baseMargin, 4, SMART_BIT_4_GAP, prevMargin, "kept-4mm", S);
+            if (group6ToolValid) {
+              tryUpgradeSingleSheetTo6mm(s, S, s.minSheetMarginFallback ? NEST_MIN_EDGE_MARGIN_MM : prevMargin);
+            } else {
+              stampSheetBitMeta(s, baseMargin, 4, SMART_BIT_4_GAP, prevMargin, "kept-4mm-tool-invalid", S);
+            }
+          }
+          const any6 = seq4.sheets.some((s) => s.recommendedCutBitMm === 6);
+          if (!seq4.strategy.includes("4mm") && !seq4.strategy.includes("6mm")) {
+            seq4.strategy = any6 ? `${seq4.strategy} · 4/6mm` : `${seq4.strategy} · 4mm`;
           }
           chosenPack = { group: seq4, rawItems: rawItemsForKey, offcutSheets: [] };
         } else {
@@ -9481,6 +9689,7 @@ export async function runNesting(
     alignSheetsAfterNest(g.sheets, S);
     autoFitQarnawiClampSpaceForGroup(g.sheets, S);
     g.sheets.forEach((s) => reverifySheetBitAfterPostPasses(s, S));
+    g.sheets.forEach((s) => applyTight3mmSingleSheetFallback(s, S, baseMargin));
     g.sheets.forEach((s) => ensureSheetBitMeta(s, S));
     groups.push(stampGroupInstanceKeys(g));
     done++;
@@ -11131,14 +11340,16 @@ export function resolveSheetTargetSpacing(
   const fallbackBit = Number(S.bitDiameter || 4);
   const cp = resolveSheetCutParams(sheet, S);
   const targetBit =
-    mode === "auto-from-gap" && (sheet.recommendedCutBitMm === 4 || sheet.recommendedCutBitMm === 6)
+    mode === "auto-from-gap" && (sheet.recommendedCutBitMm === 3 || sheet.recommendedCutBitMm === 4 || sheet.recommendedCutBitMm === 6)
       ? sheet.recommendedCutBitMm
       : cp.bitMm > 0
         ? cp.bitMm
         : fallbackBit;
   const configuredGap =
-    mode === "auto-from-gap" && (sheet.recommendedCutBitMm === 4 || sheet.recommendedCutBitMm === 6)
-      ? Math.max(sheet.effectiveGapMm ?? 0, roundMm2(targetBit + 0.01))
+    mode === "auto-from-gap" && (sheet.recommendedCutBitMm === 3 || sheet.recommendedCutBitMm === 4 || sheet.recommendedCutBitMm === 6)
+      ? targetBit === 3
+        ? Math.max(sheet.effectiveGapMm ?? EXACT_BACK_PAIR_3MM_GAP, EXACT_BACK_PAIR_3MM_GAP)
+        : Math.max(sheet.effectiveGapMm ?? 0, roundMm2(targetBit + 0.01))
       : cp.gapMm;
   const minGapMm = minCutBitSpacing(targetBit, configuredGap);
   const margins = nestSheetEdgeMargins(

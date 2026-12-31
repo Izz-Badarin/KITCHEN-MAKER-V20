@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Ruler,
   SlidersHorizontal,
+  Trash2,
   Undo2,
   Wand2,
   Wrench,
@@ -65,10 +66,48 @@ import {
   type SkipNestOverrides,
   type SkipNestSourceOverrides,
 } from "../lib/model";
-import { applyManualPlacementsToGroups, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, effectiveRotDeg, ensureSheetBitMeta, findPullInsidePosition, isCncPlacementLocked, isSpareToeKickPart, measureSheetMinPartGapMm, nestingPartsSig, nestingSettingsSig, primeNestCache, resolveSheetCutParams, roundMm2, runNesting, snapFreePlacementPosition, solveManualMoveWithPush, type NestGroup, type NestRunProgress, type PushedNeighborMove, type RotDeg, type Sheet, type SheetPlacementAudit } from "../lib/nesting";
-import { buildDrawerGrooveFixPatch } from "../lib/drawerGrooveOrientation";
+import {
+  NEST_SHIFT_HEADROOM_MM,
+  applyManualPlacementsToGroups,
+  applyManualSheetCutBit,
+  auditSheetPlacementsDetailed,
+  autoSpaceSheetPlacements,
+  canonicalNestableParts,
+  computeSafeWholeSheetShift,
+  computeSheetShiftSlack,
+  deleteSheetToUnplacedInGroup,
+  effectiveRotDeg,
+  ensureSheetBitMeta,
+  findPullInsidePosition,
+  isCncPlacementLocked,
+  isSpareToeKickPart,
+  measureSheetMinPartGapMm,
+  nestingPartsSig,
+  nestingSettingsSig,
+  planLargestPartBottomLeft,
+  primeNestCache,
+  renestSingleSheetInGroup,
+  resolveSheetCutParams,
+  roundMm2,
+  runNesting,
+  snapFreePlacementPosition,
+  solveManualMoveWithPush,
+  type NestGroup,
+  type NestRunProgress,
+  type PushedNeighborMove,
+  type RotDeg,
+  type Sheet,
+  type SheetPlacementAudit,
+} from "../lib/nesting";
+import { buildDrawerGrooveFixPatch, findMisorientedDrawerGroovesOnSheet } from "../lib/drawerGrooveOrientation";
 import { buildQarnawiCncArchivePath, countSheetsByMaterial, isQarnawiMethod } from "../lib/qarnawiZipLayout";
-import { buildPartTransformPlacement, buildResetSheetMirrorPatch, buildSheetMirrorPatch } from "../lib/sheetMirror";
+import {
+  buildLargestBottomLeftPatch,
+  buildPartTransformPlacement,
+  buildResetSheetMirrorPatch,
+  buildSafeExactCenterMirrorPatch,
+  resolveSheetSafeBounds,
+} from "../lib/sheetMirror";
 import { clearSavedNesting, getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, type SavedNestingSnapshot } from "../lib/savedNesting";
 import { getCabinetGroups } from "../lib/cabinetGroups";
 import {
@@ -164,6 +203,7 @@ import { CncLeftTreePanel } from "../components/cnc/CncLeftTreePanel";
 import { CncRightInspector } from "../components/cnc/CncRightInspector";
 import { CncSheetsView } from "../components/cnc/CncSheetsView";
 import { CncViewportCanvas } from "../components/cnc/CncViewportCanvas";
+import { CncSheetActionBar } from "../components/cnc/CncSheetActionBar";
 import { CncMachineModal } from "../components/cnc/CncMachineModal";
 import { CncToolLibraryModal } from "../components/cnc/CncToolLibraryModal";
 import { CncSpeedPresetModal } from "../components/CncSpeedPresetModal";
@@ -571,6 +611,16 @@ export function CncTab({
   const [nestError, setNestError] = useState<string | null>(null);
   const [groupKey, setGroupKey] = useState("");
   const [sheetIndex, setSheetIndex] = useState(0);
+  const [mirrorPreviewAxis, setMirrorPreviewAxis] = useState<"x" | "y" | null>(null);
+  const [sheetExpanded, setSheetExpanded] = useState(false);
+  const [pendingDeleteSheet, setPendingDeleteSheet] = useState<{
+    groupKey: string;
+    sheetIndex: number;
+    sheetLabel: string;
+    realCount: number;
+    spareCount: number;
+  } | null>(null);
+  const sheetVariantSeedRef = useRef<Record<string, number>>({});
   const [runId, setRunId] = useState(0);
   const lastCompletedRunIdRef = useRef(0);
 
@@ -1564,12 +1614,61 @@ export function CncTab({
       setDragPreview(null);
       setManualSheetPlacements((prev) => ({ ...prev, ...manualPatch }));
     }
+    if (remainingOverlaps > 0 || (activePlacementAudit.outOfBoundsIndices.size === 0 && activePlacementAudit.conflictingIndices.length > 0)) {
+      const workingPlaced = placedSheet.placed.map((p, i) => {
+        const nextP = nextPlaced[i];
+        return nextP ? { ...p, x: nextP.x, y: nextP.y } : p;
+      });
+      const lockedIndices = new Set<number>();
+      workingPlaced.forEach((p, idx) => {
+        if (
+          (p.instanceKey && isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey)) ||
+          isCncPlacementLocked(cncState.lockedPlacements, partCanonicalKey(p.part), p.instanceKey)
+        ) {
+          lockedIndices.add(idx);
+        }
+      });
+      const spaced = autoSpaceSheetPlacements(
+        { ...placedSheet, placed: workingPlaced },
+        {
+          baseMargin: margin,
+          bitDiameter: activeSheetCutParams.bitMm,
+          clearance: activeSheetCutParams.gapMm,
+          origin,
+          clampAxis,
+          lockedIndices,
+          enforceSheetBounds: true,
+        },
+      );
+      if (spaced.movedCount > 0) {
+        const spacedPatch: ManualSheetPlacementMap = {};
+        for (const idx of spaced.movedIndices) {
+          const sp = spaced.placed[idx];
+          if (!sp?.instanceKey) continue;
+          const deg = effectiveRotDeg(sp);
+          spacedPatch[sp.instanceKey] = {
+            sheetIndex: placedSheet.index,
+            x: sp.x,
+            y: sp.y,
+            rotated: deg === 90 || deg === 270,
+            rotDeg: deg,
+            ...(sp.mirrorX ? { mirrorX: true } : {}),
+            ...(sp.mirrorY ? { mirrorY: true } : {}),
+          };
+        }
+        dragPreviewRef.current = null;
+        setDragPreview(null);
+        setManualSheetPlacements((prev) => ({ ...prev, ...manualPatch, ...spacedPatch }));
+        emitToast(`Spaced ${spaced.movedCount} part${spaced.movedCount === 1 ? "" : "s"} to ≥${activeSheetCutParams.gapMm.toFixed(2)}mm gap.`, "ok");
+        return;
+      }
+    }
     if (remainingOverlaps > 0) {
       emitToast("Pulled inside margins — some parts still overlap. Move or Undo to adjust.", "warn");
     } else {
       emitToast("Pulled red part(s) safely inside sheet margins.", "ok");
     }
-  }, [setManualSheetPlacements, placedSheet, activeSheetIsFrozen, cutState.frozenSheets, activePlacementAudit, pushUndo, focusBoard, cncState.lockedPlacements, margin, activeSheetCutParams.gapMm, origin, clampAxis, emitToast]);
+  }, [setManualSheetPlacements, placedSheet, activeSheetIsFrozen, cutState.frozenSheets, activePlacementAudit, pushUndo, focusBoard, cncState.lockedPlacements, margin, activeSheetCutParams.gapMm, activeSheetCutParams.bitMm, origin, clampAxis, emitToast]);
 
   const sheetOrderKey = placedSheet ? `${groupKey}::${placedSheet.index}` : "";
   const isQarnawiMode = isClampPilotCapableProfile(effectiveBaseProfile);
@@ -1960,6 +2059,19 @@ export function CncTab({
     }
   }, [sheetOrderKey, setPartOrderBySheet]);
 
+  const mergePatchPreservingSpareOverrides = useCallback(
+    (prev: ManualSheetPlacementMap, patch: ManualSheetPlacementMap): ManualSheetPlacementMap => {
+      const next: ManualSheetPlacementMap = { ...prev };
+      for (const [k, v] of Object.entries(patch)) {
+        const cur = prev[k];
+        if (cur?.removed) continue;
+        next[k] = cur ? { ...cur, ...v } : v;
+      }
+      return next;
+    },
+    [],
+  );
+
   const handleMirrorSheet = useCallback(
     (axis: "x" | "y") => {
       if (!setManualSheetPlacements || !placedSheet) return;
@@ -1970,29 +2082,419 @@ export function CncTab({
         emitToast("This board is marked Cut (Frozen) — unmark and click Re-nest Uncut to unlock.", "warn");
         return;
       }
-      const res = buildSheetMirrorPatch(placedSheet, axis, margin, {
+      const normalizedSheet: Sheet = {
+        ...placedSheet,
+        sheetW: placedSheet.sheetW || settings.sheetW,
+        sheetH: placedSheet.sheetH || settings.sheetH,
+      };
+      const bounds = resolveSheetSafeBounds(
+        normalizedSheet,
+        settings,
+        settings.nestDirection === "Y" ? "Y" : "X",
+      );
+      const res = buildSafeExactCenterMirrorPatch(normalizedSheet, axis, null, bounds, {
         lockedInstanceKeys: lockedInstanceKeysOnActiveSheet,
+        flipPartFlags: false,
       });
-      if (res.mirroredCount === 0) {
-        emitToast(
-          res.skippedLockedCount > 0
-            ? `All ${res.skippedLockedCount} part(s) on Sheet #${placedSheet.index + 1} are locked — unlock to mirror.`
-            : `No parts found to mirror on Sheet #${placedSheet.index + 1}.`,
-          "warn",
-        );
+      if (!res.ok) {
+        emitToast(res.message ?? `Cannot mirror Sheet #${placedSheet.index + 1}.`, "warn");
         return;
       }
       pushUndo();
-      setManualSheetPlacements((prev) => ({ ...prev, ...res.patch }));
+      setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, res.patch));
       clearSheetDerivedCaches(placedSheet.index);
-      const skippedNote = res.skippedLockedCount > 0 ? ` (${res.skippedLockedCount} locked skipped)` : "";
+      const unmirNote = res.unmirroredCount > 0 ? ` · cleared ${res.unmirroredCount} flipped flag${res.unmirroredCount === 1 ? "" : "s"}` : "";
       emitToast(
-        `Mirrored Sheet #${placedSheet.index + 1} ${axis === "x" ? "horizontally (X)" : "vertically (Y)"} — ${res.mirroredCount} part(s)${skippedNote}. Check L/R handedness.`,
+        `Mirrored Sheet #${placedSheet.index + 1} ${axis === "x" ? "horizontally (X)" : "vertically (Y)"} around exact center (${res.mirroredCount} parts un-mirrored · ${bounds.minGapMm.toFixed(2)}mm gap kept${unmirNote}).`,
         "ok",
       );
     },
-    [setManualSheetPlacements, placedSheet, activeSheetIsFrozen, cutState.frozenSheets, margin, lockedInstanceKeysOnActiveSheet, pushUndo, clearSheetDerivedCaches],
+    [setManualSheetPlacements, placedSheet, activeSheetIsFrozen, cutState.frozenSheets, settings, lockedInstanceKeysOnActiveSheet, pushUndo, mergePatchPreservingSpareOverrides, clearSheetDerivedCaches],
   );
+
+  const handleLargestBottomLeft = useCallback(() => {
+    if (!setManualSheetPlacements || !placedSheet) return;
+    const hasFrozenPart = placedSheet.placed.some(
+      (p) => p.instanceKey && isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey),
+    );
+    if (activeSheetIsFrozen || hasFrozenPart) {
+      emitToast("This board is marked Cut (Frozen) — unmark to unlock.", "warn");
+      return;
+    }
+    const normalizedSheet: Sheet = {
+      ...placedSheet,
+      sheetW: placedSheet.sheetW || settings.sheetW,
+      sheetH: placedSheet.sheetH || settings.sheetH,
+    };
+    const res = buildLargestBottomLeftPatch(normalizedSheet, settings.sheetMargin, settings.nestFrom, {
+      lockedInstanceKeys: lockedInstanceKeysOnActiveSheet,
+    });
+    if (res.blockedByLockedCount > 0) {
+      emitToast(
+        `Cannot rearrange Sheet #${placedSheet.index + 1} — ${res.blockedByLockedCount} part${res.blockedByLockedCount === 1 ? "" : "s"} locked.`,
+        "warn",
+      );
+      return;
+    }
+    if (!res.flipped) {
+      emitToast(
+        `Sheet #${placedSheet.index + 1}: largest part${res.targetName ? ` (${res.targetName})` : ""} is already closest to bottom-left.`,
+        "ok",
+      );
+      return;
+    }
+    const flippedSheet: Sheet = {
+      ...normalizedSheet,
+      placed: normalizedSheet.placed.map((p) => {
+        const entry = p.instanceKey ? res.patch[p.instanceKey] : undefined;
+        return entry ? { ...p, x: entry.x, y: entry.y, rotDeg: entry.rotDeg, rotated: entry.rotated, mirrorX: false, mirrorY: false } : p;
+      }),
+    };
+    const grooveFix = buildDrawerGrooveFixPatch(flippedSheet, settings.nestFrom);
+    const mergedPatch: ManualSheetPlacementMap = { ...res.patch, ...grooveFix.patch };
+    const bounds = resolveSheetSafeBounds(
+      normalizedSheet,
+      settings,
+      settings.nestDirection === "Y" ? "Y" : "X",
+    );
+    pushUndo();
+    setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, mergedPatch));
+    clearSheetDerivedCaches(placedSheet.index);
+    const axisLabel = res.rotate180 ? "180° rigid" : res.flipX && res.flipY ? "X+Y" : res.flipX ? "X" : "Y";
+    emitToast(
+      `Rearranged Sheet #${placedSheet.index + 1} (${axisLabel}, parts kept un-mirrored) to place ${res.targetName || "largest part"} bottom-left · ${bounds.minGapMm.toFixed(2)}mm gap.`,
+      "ok",
+    );
+  }, [setManualSheetPlacements, placedSheet, activeSheetIsFrozen, cutState.frozenSheets, settings, lockedInstanceKeysOnActiveSheet, pushUndo, mergePatchPreservingSpareOverrides, clearSheetDerivedCaches]);
+
+  const handleShiftSheet = useCallback(() => {
+    if (!setManualSheetPlacements || !placedSheet) return;
+    const hasFrozenPart = placedSheet.placed.some(
+      (p) => p.instanceKey && isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey),
+    );
+    if (activeSheetIsFrozen || hasFrozenPart) {
+      emitToast("This board is marked Cut (Frozen) — unmark to unlock.", "warn");
+      return;
+    }
+    const { dx, dy, slack } = computeSafeWholeSheetShift(
+      placedSheet,
+      settings,
+      NEST_SHIFT_HEADROOM_MM,
+      NEST_SHIFT_HEADROOM_MM,
+    );
+    if (dx <= 0 && dy <= 0) {
+      emitToast(`Sheet #${placedSheet.index + 1} is already at the ${slack.minEdge}mm safe edge — 0mm shift room left.`, "warn");
+      return;
+    }
+    const patch: ManualSheetPlacementMap = {};
+    let movedCount = 0;
+    for (const p of placedSheet.placed) {
+      if (!p.instanceKey || lockedInstanceKeysOnActiveSheet.has(p.instanceKey)) continue;
+      const deg = effectiveRotDeg(p);
+      patch[p.instanceKey] = {
+        sheetIndex: placedSheet.index,
+        x: Math.floor((p.x + dx) * 100) / 100,
+        y: Math.floor((p.y + dy) * 100) / 100,
+        rotated: deg === 90 || deg === 270,
+        rotDeg: deg,
+        ...(p.mirrorX ? { mirrorX: true } : {}),
+        ...(p.mirrorY ? { mirrorY: true } : {}),
+      };
+      movedCount += 1;
+    }
+    if (movedCount === 0) {
+      emitToast(`No movable parts found on Sheet #${placedSheet.index + 1}.`, "warn");
+      return;
+    }
+    pushUndo();
+    setManualSheetPlacements((prev) => mergePatchPreservingSpareOverrides(prev, patch));
+    clearSheetDerivedCaches(placedSheet.index);
+    const partial = dx + 1e-4 < NEST_SHIFT_HEADROOM_MM || dy + 1e-4 < NEST_SHIFT_HEADROOM_MM;
+    emitToast(
+      `Shifted Sheet #${placedSheet.index + 1} by +${dx}mm X / +${dy}mm Y (${movedCount} parts, ${slack.minEdge}mm min edge).${partial ? " Clamped to safe sheet limit." : ""}`,
+      partial ? "warn" : "ok",
+    );
+  }, [setManualSheetPlacements, placedSheet, activeSheetIsFrozen, cutState.frozenSheets, settings, lockedInstanceKeysOnActiveSheet, pushUndo, mergePatchPreservingSpareOverrides, clearSheetDerivedCaches]);
+
+  const handleRenestSingleSheet = useCallback(() => {
+    if (!placedSheet || !activeGroup) return;
+    const hasFrozenPart = placedSheet.placed.some(
+      (p) => p.instanceKey && isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey),
+    );
+    if (activeSheetIsFrozen || hasFrozenPart) {
+      emitToast("This board is marked Cut (Frozen) — unmark to unlock before re-nesting.", "warn");
+      return;
+    }
+    const realCount = placedSheet.placed.filter((p) => !isSpareToeKickPart(p.part)).length;
+    if (realCount === 0) {
+      emitToast(`Sheet #${placedSheet.index + 1} has no project parts to re-nest.`, "warn");
+      return;
+    }
+    const seedKey = `${activeGroup.key}#${placedSheet.index}`;
+    const nextSeed = sheetVariantSeedRef.current[seedKey] ?? 0;
+    sheetVariantSeedRef.current[seedKey] = nextSeed + 1;
+
+    const result = renestSingleSheetInGroup(activeGroup, placedSheet.index, settings, nextSeed);
+    if (result.variantCount === 0) {
+      emitToast(`Sheet #${placedSheet.index + 1} could not find an alternative 1-sheet layout with the current clearance.`, "warn");
+      return;
+    }
+    const updatedSheet = result.group.sheets[placedSheet.index];
+    const sourceGroups = savedSnap?.groups?.length ? savedSnap.groups : nestProgress.groups;
+    const rawGroup = sourceGroups.find((g) => g.key === activeGroup.key);
+    if (!rawGroup || !updatedSheet) return;
+    const renestedKeys = new Set(
+      placedSheet.placed.map((p) => p.instanceKey).filter((k): k is string => Boolean(k)),
+    );
+    const isOverflowSheet = placedSheet.index >= rawGroup.sheets.length;
+
+    pushUndo();
+    if (isOverflowSheet) {
+      if (setManualSheetPlacements) {
+        setManualSheetPlacements((prev) => {
+          const next: ManualSheetPlacementMap = { ...prev };
+          for (const pp of updatedSheet.placed) {
+            if (!pp.instanceKey || lockedInstanceKeysOnActiveSheet.has(pp.instanceKey)) continue;
+            next[pp.instanceKey] = {
+              x: pp.x,
+              y: pp.y,
+              rotated: pp.rotated,
+              sheetIndex: placedSheet.index,
+            };
+          }
+          return next;
+        });
+      }
+      clearSheetDerivedCaches(placedSheet.index);
+      emitToast(
+        result.variantCount > 1
+          ? `Re-nested Sheet #${placedSheet.index + 1} (option ${result.variantIndex + 1} of ${result.variantCount}) — other sheets untouched.`
+          : `Sheet #${placedSheet.index + 1} re-packed (only 1 valid layout fits on this sheet).`,
+        "ok",
+      );
+      return;
+    }
+
+    const nextGroups = sourceGroups.map((g) => {
+      if (g.key !== activeGroup.key) return g;
+      const nextSheets = g.sheets.map((s, idx) => {
+        if (idx === placedSheet.index) return { ...updatedSheet, index: idx, key: g.key };
+        const filteredPlaced = s.placed.filter((p) => !p.instanceKey || !renestedKeys.has(p.instanceKey));
+        if (filteredPlaced.length === s.placed.length) return s;
+        const usedArea = filteredPlaced.reduce((sum, p) => sum + p.w * p.h, 0);
+        return { ...s, placed: filteredPlaced, usedArea, util: usedArea / Math.max(1, s.sheetW * s.sheetH) };
+      });
+      const totalArea = nextSheets.reduce((sum, s) => sum + s.placed.reduce((sa, p) => sa + p.w * p.h, 0), 0);
+      const partCount = nextSheets.reduce((sum, s) => sum + s.placed.length, 0);
+      const avgUtil = nextSheets.length ? nextSheets.reduce((sum, s) => sum + s.util, 0) / nextSheets.length : 0;
+      return { ...g, sheets: nextSheets, totalArea, partCount, avgUtil };
+    });
+
+    if (setManualSheetPlacements && renestedKeys.size > 0) {
+      setManualSheetPlacements((prev) => {
+        const next: ManualSheetPlacementMap = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (renestedKeys.has(k) && !lockedInstanceKeysOnActiveSheet.has(k)) continue;
+          next[k] = v;
+        }
+        return next;
+      });
+    }
+    clearSheetDerivedCaches(placedSheet.index);
+    const snap: SavedNestingSnapshot = {
+      groups: nextGroups,
+      partsSig: savedSnap?.partsSig ?? cncPartsSig,
+      settingsSig: savedSnap?.settingsSig ?? cncNestSettingsSig,
+      matKey: savedSnap?.matKey ?? "all",
+      savedAt: Date.now(),
+      skipNestSig: savedSnap?.skipNestSig ?? cncSkipSig,
+    };
+    saveNestingSnapshot(savedNestingScope, snap);
+    setSavedSnap(snap);
+    setNestProgress((prev) => ({
+      ...prev,
+      groups: nextGroups,
+      phase: `Re-nested Sheet #${placedSheet.index + 1} (layout ${result.variantIndex + 1}/${result.variantCount}) — other sheets untouched.`,
+    }));
+    emitToast(
+      result.variantCount > 1
+        ? `Re-nested Sheet #${placedSheet.index + 1} (option ${result.variantIndex + 1} of ${result.variantCount}) — other sheets untouched. Click again for another layout.`
+        : `Sheet #${placedSheet.index + 1} re-packed (only 1 valid layout fits on this sheet).`,
+      "ok",
+    );
+  }, [
+    placedSheet,
+    activeGroup,
+    activeSheetIsFrozen,
+    cutState.frozenSheets,
+    settings,
+    savedSnap,
+    nestProgress.groups,
+    pushUndo,
+    setManualSheetPlacements,
+    lockedInstanceKeysOnActiveSheet,
+    clearSheetDerivedCaches,
+    savedNestingScope,
+    cncPartsSig,
+    cncNestSettingsSig,
+    cncSkipSig,
+  ]);
+
+  const handleRequestDeleteSheet = useCallback(() => {
+    if (!placedSheet || !activeGroup) return;
+    const hasFrozenPart = placedSheet.placed.some(
+      (p) => p.instanceKey && isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey),
+    );
+    if (activeSheetIsFrozen || hasFrozenPart) {
+      emitToast("This board is marked Cut (Frozen) — unmark to unlock before deleting.", "warn");
+      return;
+    }
+    const spareCount = placedSheet.placed.filter((p) => isSpareToeKickPart(p.part)).length;
+    const realCount = placedSheet.placed.length - spareCount;
+    setPendingDeleteSheet({
+      groupKey: activeGroup.key,
+      sheetIndex: placedSheet.index,
+      sheetLabel: formatCncSheetLabel(settings, placedSheet, placedSheet.index),
+      realCount,
+      spareCount,
+    });
+  }, [placedSheet, activeGroup, activeSheetIsFrozen, cutState.frozenSheets, settings]);
+
+  const handleConfirmDeleteSheet = useCallback(() => {
+    if (!pendingDeleteSheet) return;
+    const targetGroup = groups.find((g) => g.key === pendingDeleteSheet.groupKey);
+    const targetSheet = targetGroup?.sheets[pendingDeleteSheet.sheetIndex];
+    if (!targetGroup || !targetSheet) {
+      setPendingDeleteSheet(null);
+      return;
+    }
+    const deletedIdx = pendingDeleteSheet.sheetIndex;
+    const sourceGroups = savedSnap?.groups?.length ? savedSnap.groups : nestProgress.groups;
+    const deletedKeys = new Set(
+      targetSheet.placed.map((p) => p.instanceKey).filter((k): k is string => Boolean(k)),
+    );
+    const remainingKeys = new Set(
+      targetGroup.sheets
+        .filter((_, idx) => idx !== deletedIdx)
+        .flatMap((s) => s.placed.map((p) => p.instanceKey))
+        .filter((k): k is string => Boolean(k)),
+    );
+
+    const res = deleteSheetToUnplacedInGroup(targetGroup, deletedIdx);
+    const nextGroups = sourceGroups.map((g) => {
+      if (g.key !== targetGroup.key) return g;
+      const nextRawSheets = g.sheets
+        .filter((_, idx) => idx !== deletedIdx)
+        .map((s, idx) => {
+          const filteredPlaced = s.placed.filter((p) => !p.instanceKey || !deletedKeys.has(p.instanceKey));
+          if (filteredPlaced.length === s.placed.length) return { ...s, index: idx, key: g.key };
+          const usedArea = filteredPlaced.reduce((sum, p) => sum + p.w * p.h, 0);
+          return { ...s, index: idx, key: g.key, placed: filteredPlaced, usedArea, util: usedArea / Math.max(1, s.sheetW * s.sheetH) };
+        });
+      const totalArea = nextRawSheets.reduce((sum, s) => sum + s.placed.reduce((sa, p) => sa + p.w * p.h, 0), 0);
+      const partCount = nextRawSheets.reduce((sum, s) => sum + s.placed.length, 0);
+      const avgUtil = nextRawSheets.length ? nextRawSheets.reduce((sum, s) => sum + s.util, 0) / nextRawSheets.length : 0;
+      return {
+        ...g,
+        sheets: nextRawSheets,
+        totalArea,
+        partCount,
+        avgUtil,
+        unplacedParts: res.group.unplacedParts,
+        unplaced: res.group.unplacedParts.length,
+      };
+    });
+
+    pushUndo();
+    if (setManualSheetPlacements) {
+      const lockedByInstanceKey = new Set(
+        Object.values(cncState.lockedPlacements ?? {})
+          .map((l) => l.instanceKey)
+          .filter((k): k is string => Boolean(k)),
+      );
+      setManualSheetPlacements((prev) => {
+        const next: ManualSheetPlacementMap = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (deletedKeys.has(k) && !lockedByInstanceKey.has(k)) continue;
+          if (remainingKeys.has(k) && typeof v.sheetIndex === "number" && v.sheetIndex > deletedIdx) {
+            next[k] = { ...v, sheetIndex: v.sheetIndex - 1 };
+          } else {
+            next[k] = v;
+          }
+        }
+        return next;
+      });
+    }
+    clearSheetDerivedCaches(deletedIdx);
+    const snap: SavedNestingSnapshot = {
+      groups: nextGroups,
+      partsSig: savedSnap?.partsSig ?? cncPartsSig,
+      settingsSig: savedSnap?.settingsSig ?? cncNestSettingsSig,
+      matKey: savedSnap?.matKey ?? "all",
+      savedAt: Date.now(),
+      skipNestSig: savedSnap?.skipNestSig ?? cncSkipSig,
+    };
+    saveNestingSnapshot(savedNestingScope, snap);
+    setSavedSnap(snap);
+    setNestProgress((prev) => ({
+      ...prev,
+      groups: nextGroups,
+      phase: `Deleted ${pendingDeleteSheet.sheetLabel} — ${res.returnedCount} part(s) returned to Unplaced Parts.`,
+    }));
+    const nextGroupLen = Math.max(0, targetGroup.sheets.length - 1);
+    setSheetIndex((cur) => (nextGroupLen === 0 ? 0 : Math.min(cur, nextGroupLen - 1)));
+    setFocusBoard(null);
+    setPendingDeleteSheet(null);
+    emitToast(
+      `Deleted ${pendingDeleteSheet.sheetLabel} — returned ${res.returnedCount} part${res.returnedCount === 1 ? "" : "s"} to Unplaced Parts${res.droppedSpareCount > 0 ? ` (${res.droppedSpareCount} spare strip${res.droppedSpareCount === 1 ? "" : "s"} cleared)` : ""}.`,
+      "ok",
+    );
+  }, [
+    pendingDeleteSheet,
+    groups,
+    savedSnap,
+    nestProgress.groups,
+    pushUndo,
+    setManualSheetPlacements,
+    cncState.lockedPlacements,
+    clearSheetDerivedCaches,
+    savedNestingScope,
+    cncPartsSig,
+    cncNestSettingsSig,
+    cncSkipSig,
+  ]);
+
+  const activeSheetShiftSlack = useMemo(
+    () => (placedSheet ? computeSheetShiftSlack(placedSheet, settings) : null),
+    [placedSheet, settings],
+  );
+  const activeSheetLargestPlan = useMemo(
+    () => (placedSheet ? planLargestPartBottomLeft(placedSheet, settings.sheetMargin, settings.nestFrom) : null),
+    [placedSheet, settings.sheetMargin, settings.nestFrom],
+  );
+  const activeSheetMisorientedGrooveCount = useMemo(
+    () => (placedSheet ? findMisorientedDrawerGroovesOnSheet(placedSheet, settings.nestFrom).length : 0),
+    [placedSheet, settings.nestFrom],
+  );
+  const activeSheetManualCount = useMemo(() => {
+    if (!placedSheet || !manualSheetPlacements) return 0;
+    let count = 0;
+    for (const p of placedSheet.placed) {
+      if (p.instanceKey && p.instanceKey in manualSheetPlacements && !manualSheetPlacements[p.instanceKey]?.removed) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [placedSheet, manualSheetPlacements]);
+
+  useEffect(() => {
+    if (!sheetExpanded) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSheetExpanded(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sheetExpanded]);
 
   const handleResetSheetMirror = useCallback(() => {
     if (!setManualSheetPlacements || !placedSheet) return;
@@ -2016,6 +2518,93 @@ export function CncTab({
     const skippedNote = res.skippedLockedCount > 0 ? ` (${res.skippedLockedCount} locked skipped)` : "";
     emitToast(`Cleared mirror flags on ${res.mirroredCount} part(s) on Sheet #${placedSheet.index + 1}${skippedNote}.`, "ok");
   }, [setManualSheetPlacements, placedSheet, activeSheetIsFrozen, cutState.frozenSheets, lockedInstanceKeysOnActiveSheet, pushUndo, clearSheetDerivedCaches]);
+
+  const handleChangeSheetCutBit = useCallback(
+    (target: "auto" | 3 | 4 | 6) => {
+      if (!placedSheet || !activeGroup) return;
+      const hasFrozenPart = placedSheet.placed.some(
+        (p) => p.instanceKey && isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey),
+      );
+      if (activeSheetIsFrozen || hasFrozenPart) {
+        emitToast("This board is marked Cut (Frozen) — unmark before changing its cutter.", "warn");
+        return;
+      }
+      const res = applyManualSheetCutBit(placedSheet, target, settings);
+      if (!res.ok) {
+        emitToast(res.reason ?? "Cannot switch cutter on this sheet.", "err");
+        return;
+      }
+      const sourceGroups = savedSnap?.groups?.length ? savedSnap.groups : nestProgress.groups;
+      if (!sourceGroups.length) return;
+      pushUndo();
+      const nextGroups = sourceGroups.map((grp) =>
+        grp.key !== activeGroup.key
+          ? grp
+          : {
+              ...grp,
+              sheets: grp.sheets.map((s) => (s.index === placedSheet.index ? res.sheet : s)),
+            },
+      );
+      const movedKeys = new Set<string>();
+      const prevByKey = new Map(placedSheet.placed.map((p) => [p.instanceKey, p]));
+      for (const np of res.sheet.placed) {
+        if (!np.instanceKey) continue;
+        const pp = prevByKey.get(np.instanceKey);
+        if (pp && (Math.abs(np.x - pp.x) > 0.01 || Math.abs(np.y - pp.y) > 0.01 || np.rotated !== pp.rotated)) {
+          movedKeys.add(np.instanceKey);
+        }
+      }
+      if (movedKeys.size > 0 && setManualSheetPlacements) {
+        setManualSheetPlacements((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const k of movedKeys) {
+            if (k in next) {
+              delete next[k];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+      clearSheetDerivedCaches(placedSheet.index);
+      const snap: SavedNestingSnapshot = {
+        groups: nextGroups,
+        partsSig: savedSnap?.partsSig ?? cncPartsSig,
+        settingsSig: savedSnap?.settingsSig ?? cncNestSettingsSig,
+        matKey: savedSnap?.matKey ?? "all",
+        savedAt: Date.now(),
+        skipNestSig: savedSnap?.skipNestSig ?? cncSkipSig,
+      };
+      saveNestingSnapshot(savedNestingScope, snap);
+      setSavedSnap(snap);
+      setNestProgress((prev) => ({ ...prev, groups: nextGroups }));
+      const nextBit = res.sheet.recommendedCutBitMm ?? (target === "auto" ? resolveSheetCutParams(res.sheet, settings).bitMm : target);
+      const toolTag = res.sheet.assignedCutToolNumber ? ` (T${res.sheet.assignedCutToolNumber})` : "";
+      const modeTag = target === "auto" ? " (Auto)" : "";
+      const spacingNote = movedKeys.size > 0 ? ` — spacing & edge margin adjusted for Ø${nextBit}mm` : "";
+      emitToast(
+        `Sheet #${placedSheet.index + 1} set to Ø${nextBit}mm${toolTag}${modeTag}${spacingNote} — regenerate CNC output before cutting.`,
+        "ok",
+      );
+    },
+    [
+      placedSheet,
+      activeGroup,
+      activeSheetIsFrozen,
+      cutState.frozenSheets,
+      settings,
+      savedSnap,
+      nestProgress.groups,
+      pushUndo,
+      setManualSheetPlacements,
+      clearSheetDerivedCaches,
+      savedNestingScope,
+      cncPartsSig,
+      cncNestSettingsSig,
+      cncSkipSig,
+    ],
+  );
 
   const handleTransformPlacedPart = useCallback(
     (partIndex: number, next: { rotDeg?: RotDeg; mirrorX?: boolean; mirrorY?: boolean }) => {
@@ -4720,7 +5309,7 @@ export function CncTab({
       ) : (
       /* MAIN 3-COLUMN WORKSPACE: LEFT TREE | CENTER VIEWPORT | RIGHT INSPECTOR */
       <div className="flex flex-1 min-h-0 flex-col lg:flex-row lg:overflow-hidden">
-        {!leftOpen && (
+        {!leftOpen && !sheetExpanded && (
           <button
             type="button"
             onClick={() => setLeftOpen(true)}
@@ -4732,7 +5321,7 @@ export function CncTab({
             <span className="[writing-mode:vertical-rl] rotate-180 whitespace-nowrap">Parts &amp; Sheets</span>
           </button>
         )}
-        {leftOpen && (
+        {leftOpen && !sheetExpanded && (
           <>
             <div
               style={{ "--cnc-left-w": `${leftWidth}px` } as React.CSSProperties}
@@ -4935,6 +5524,66 @@ export function CncTab({
               "ok",
             );
           }}
+          mirrorPreviewAxis={mirrorPreviewAxis}
+          sheetActionBar={
+            workflowMode === "nesting" && placedSheet && activeSheetShiftSlack && viewMode !== "gcode" ? (
+              <CncSheetActionBar
+                sheet={placedSheet}
+                sheetLabel={activeSheetLabel || `Sheet #${placedSheet.index + 1}`}
+                cutParams={activeSheetCutParams}
+                resolvedTooling={resolvedTooling}
+                shiftSlack={activeSheetShiftSlack}
+                misorientedGrooveCount={activeSheetMisorientedGrooveCount}
+                hasOutsideParts={(activePlacementAudit?.outOfBoundsIndices.size ?? 0) > 0}
+                hasPlacementWarning={Boolean(activePlacementAudit && !activePlacementAudit.isValid)}
+                clampEditEnabled={isQarnawiMode}
+                editHolesMode={editHolesMode}
+                clampAddMode={clampAddMode}
+                hasManualClampHoles={hasManualClampHoles}
+                largestImproved={Boolean(activeSheetLargestPlan?.improved)}
+                largestTargetName={activeSheetLargestPlan?.targetPart?.part.name}
+                largestFlipAxis={
+                  activeSheetLargestPlan?.flipX && activeSheetLargestPlan?.flipY
+                    ? "xy"
+                    : activeSheetLargestPlan?.flipY
+                      ? "y"
+                      : "x"
+                }
+                sheetManualCount={activeSheetManualCount}
+                isFrozen={activeSheetIsFrozen}
+                isCut={activeSheetIsCut}
+                isExpanded={sheetExpanded}
+                canShiftAny={activeSheetShiftSlack.slackRight > 0.01 || activeSheetShiftSlack.slackTop > 0.01}
+                onChangeCutBit={handleChangeSheetCutBit}
+                onFixDrawerGrooves={setManualSheetPlacements ? handleFixDrawerGrooves : undefined}
+                onPullInside={setManualSheetPlacements ? handlePullInside : undefined}
+                onToggleEditHolesMode={() => {
+                  setEditHolesMode((v) => {
+                    const next = !v;
+                    if (!next) setClampAddMode(false);
+                    return next;
+                  });
+                }}
+                onToggleClampAddMode={() => {
+                  setClampAddMode((v) => {
+                    const next = !v;
+                    if (next) setEditHolesMode(true);
+                    return next;
+                  });
+                }}
+                onResetClampHoles={handleResetClampHoles}
+                onMirrorSheet={setManualSheetPlacements ? handleMirrorSheet : undefined}
+                onLargestBottomLeft={setManualSheetPlacements ? handleLargestBottomLeft : undefined}
+                onShiftSheet={setManualSheetPlacements ? handleShiftSheet : undefined}
+                onResetSheet={setManualSheetPlacements ? handleRestoreNestLayout : undefined}
+                onRenestSheet={handleRenestSingleSheet}
+                onRequestDeleteSheet={handleRequestDeleteSheet}
+                onToggleCut={activeSheetKey ? () => handleToggleSheetCut(activeSheetKey) : undefined}
+                onToggleExpand={() => setSheetExpanded((v) => !v)}
+                onHoverMirrorAxis={setMirrorPreviewAxis}
+              />
+            ) : undefined
+          }
           activePart={activePtpPart}
           activePartKey={activePtpPart ? partCanonicalKey(activePtpPart) : null}
           partOps={activePtpPart ? (operationsByPart.get(partCanonicalKey(activePtpPart)) ?? []) : []}
@@ -5136,7 +5785,7 @@ export function CncTab({
           }
         />
 
-        {!rightOpen && (
+        {!rightOpen && !sheetExpanded && (
           <button
             type="button"
             onClick={() => setRightOpen(true)}
@@ -5148,7 +5797,7 @@ export function CncTab({
             <span className="[writing-mode:vertical-rl] whitespace-nowrap">Setup &amp; Export</span>
           </button>
         )}
-        {rightOpen && (
+        {rightOpen && !sheetExpanded && (
           <>
             <div
               className="hidden lg:block w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/40 transition-colors"
@@ -5225,6 +5874,7 @@ export function CncTab({
                 unplacedCount={activeGroup?.unplaced ?? 0}
                 onMoveUnplacedToCut={setSkipNest && (activeGroup?.unplaced ?? 0) > 0 ? handleMoveUnplacedToCut : undefined}
                 isSheetFrozen={activeSheetIsFrozen}
+                onChangeSheetCutBit={handleChangeSheetCutBit}
                 onMirrorSheet={setManualSheetPlacements ? handleMirrorSheet : undefined}
                 onResetSheetMirror={setManualSheetPlacements ? handleResetSheetMirror : undefined}
                 onTransformPlacedPart={setManualSheetPlacements ? handleTransformPlacedPart : undefined}
@@ -5530,6 +6180,49 @@ export function CncTab({
         cutSheetCount={cutSheetCount}
         hasPendingCutChanges={pendingCutChanges}
       />
+      {pendingDeleteSheet && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[1px] p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-sheet-modal-title"
+          onClick={() => setPendingDeleteSheet(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-[8px] border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-[#1e1b18] p-4 shadow-xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-2.5">
+              <span className="mt-0.5 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-rose-500/40 bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300">
+                <Trash2 size={15} />
+              </span>
+              <div className="min-w-0 space-y-1">
+                <h2 id="delete-sheet-modal-title" className="text-[13.5px] font-semibold text-ink-100">
+                  Delete {pendingDeleteSheet.sheetLabel}?
+                </h2>
+                <p className="text-[11.5px] leading-relaxed text-ink-300">
+                  <strong className="text-ink-100 tabular-nums">
+                    {pendingDeleteSheet.realCount} part{pendingDeleteSheet.realCount === 1 ? "" : "s"}
+                  </strong>{" "}
+                  will be returned to <strong className="text-ink-100">Unplaced Parts</strong>
+                  {pendingDeleteSheet.spareCount > 0
+                    ? ` (${pendingDeleteSheet.spareCount} spare toe-kick strip${pendingDeleteSheet.spareCount === 1 ? "" : "s"} will be cleared)`
+                    : ""}
+                  . All other sheets stay untouched.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1 border-t border-slate-200/80 dark:border-white/[0.08]">
+              <Btn size="sm" variant="default" onClick={() => setPendingDeleteSheet(null)}>
+                Cancel
+              </Btn>
+              <Btn size="sm" variant="danger" onClick={handleConfirmDeleteSheet}>
+                <Trash2 size={12} /> Delete &amp; Move to Unplaced
+              </Btn>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

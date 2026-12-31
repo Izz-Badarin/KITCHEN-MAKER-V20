@@ -116,6 +116,7 @@ export function CncRightInspector({
   unplacedCount = 0,
   onMoveUnplacedToCut,
   isSheetFrozen = false,
+  onChangeSheetCutBit,
   onMirrorSheet,
   onResetSheetMirror,
   onTransformPlacedPart,
@@ -261,6 +262,7 @@ export function CncRightInspector({
   unplacedCount?: number;
   onMoveUnplacedToCut?: () => void;
   isSheetFrozen?: boolean;
+  onChangeSheetCutBit?: (target: "auto" | 3 | 4 | 6) => void;
   onMirrorSheet?: (axis: "x" | "y") => void;
   onResetSheetMirror?: () => void;
   onTransformPlacedPart?: (partIndex: number, next: { rotDeg?: RotDeg; mirrorX?: boolean; mirrorY?: boolean }) => void;
@@ -570,7 +572,9 @@ export function CncRightInspector({
                             ? "border-red-500/60 bg-red-50 text-red-700 dark:bg-red-950/75 dark:text-red-200"
                             : cp.bitMm === 6
                               ? "border-teal-600/45 bg-teal-50/90 text-teal-900 dark:border-teal-400/45 dark:bg-teal-950/80 dark:text-teal-200"
-                              : "border-amber-600/45 bg-amber-50/90 text-amber-900 dark:border-amber-400/45 dark:bg-amber-950/75 dark:text-amber-200"
+                              : cp.bitMm === 3
+                                ? "border-sky-600/45 bg-sky-50/90 text-sky-900 dark:border-sky-400/45 dark:bg-sky-950/80 dark:text-sky-200"
+                                : "border-amber-600/45 bg-amber-50/90 text-amber-900 dark:border-amber-400/45 dark:bg-amber-950/75 dark:text-amber-200"
                         }`}
                         title={`${formatSheetBitReason(placedSheet.bitDecisionReason)} · Gap ${cp.gapMm.toFixed(2)}mm · Margin ${cp.marginMm.toFixed(2)}mm`}
                       >
@@ -606,10 +610,65 @@ export function CncRightInspector({
                     <div className="col-span-2 flex items-center justify-between gap-2">
                       <span>RPM <strong className="text-ink-100">{spindleRpm || cutTool?.spindleSpeed || "—"}</strong></span>
                       <span className="font-sans text-[9.5px] text-ink-400 truncate" title={formatSheetBitReason(placedSheet.bitDecisionReason)}>
-                        {cp.isAutoBit ? formatSheetBitReason(placedSheet.bitDecisionReason) : `Mode: ${settings.cncSimulation?.cutBitMode ?? "auto-from-gap"}`}
+                        {placedSheet.cutToolSource === "manual"
+                          ? `Manual Ø${cp.bitMm}mm`
+                          : cp.isAutoBit
+                            ? formatSheetBitReason(placedSheet.bitDecisionReason)
+                            : `Mode: ${settings.cncSimulation?.cutBitMode ?? "auto-from-gap"}`}
                       </span>
                     </div>
                   </div>
+                  {onChangeSheetCutBit && (
+                    <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-white/[0.06] pt-2">
+                      <span className="text-[10px] font-medium text-ink-300 shrink-0 flex items-center gap-1.5">
+                        Cut Bit
+                        {placedSheet.cutToolSource === "manual" && (
+                          <span className="rounded-[3px] border border-sky-500/40 bg-sky-50 dark:bg-sky-950/60 px-1 py-px text-[8.5px] font-semibold text-sky-700 dark:text-sky-300">
+                            Manual
+                          </span>
+                        )}
+                      </span>
+                      <div className="inline-flex items-center gap-1">
+                        {(["auto", 3, 4, 6] as const).map((opt) => {
+                          const isManual = placedSheet.cutToolSource === "manual";
+                          const active =
+                            opt === "auto"
+                              ? !isManual && cp.isAutoBit
+                              : isManual && cp.bitMm === opt;
+                          const activeCls =
+                            opt === "auto"
+                              ? "border-slate-500/70 bg-slate-200/90 text-slate-900 dark:border-white/40 dark:bg-white/15 dark:text-white"
+                              : opt === 3
+                                ? "border-sky-600/70 bg-sky-100 text-sky-950 dark:border-sky-400/70 dark:bg-sky-900/70 dark:text-sky-100"
+                                : opt === 6
+                                  ? "border-teal-600/70 bg-teal-100 text-teal-950 dark:border-teal-400/70 dark:bg-teal-900/70 dark:text-teal-100"
+                                  : "border-amber-600/70 bg-amber-100 text-amber-950 dark:border-amber-400/70 dark:bg-amber-900/70 dark:text-amber-100";
+                          return (
+                            <button
+                              key={String(opt)}
+                              type="button"
+                              disabled={isSheetFrozen}
+                              onClick={() => onChangeSheetCutBit(opt)}
+                              title={
+                                isSheetFrozen
+                                  ? "Sheet is marked Cut (Frozen) — unmark to change cutter"
+                                  : opt === "auto"
+                                    ? "Reset this sheet to automatic cutter selection (Ø4/Ø6, or Ø3 for ~608/1218mm tight parts)"
+                                    : `Switch this sheet to Ø${opt}mm cutter`
+                              }
+                              className={`rounded-[4px] border px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums transition-colors ${
+                                active
+                                  ? activeCls
+                                  : "border-slate-300/80 dark:border-white/15 bg-slate-50/70 dark:bg-black/20 text-ink-300 hover:text-ink-100 hover:border-slate-400 dark:hover:border-white/30"
+                              } ${isSheetFrozen ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+                            >
+                              {opt === "auto" ? "Auto" : `Ø${opt}`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })()}

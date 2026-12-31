@@ -260,6 +260,8 @@ export function CncViewportCanvas({
   hasManualClampHoles = false,
   slowLastPartCutEnabled = true,
   onToggleSlowLastPartCutEnabled,
+  sheetActionBar,
+  mirrorPreviewAxis = null,
   // Point-to-Point data
   activePart,
   activePartKey,
@@ -404,6 +406,8 @@ export function CncViewportCanvas({
   hasManualClampHoles?: boolean;
   slowLastPartCutEnabled?: boolean;
   onToggleSlowLastPartCutEnabled?: () => void;
+  sheetActionBar?: ReactNode;
+  mirrorPreviewAxis?: "x" | "y" | null;
   activePart: Part | null;
   activePartKey: string | null;
   partOps: CncOperationSpec[];
@@ -1704,6 +1708,9 @@ export function CncViewportCanvas({
       </div>
       )}
 
+      {/* Compact Sheet Action Bar (Nesting parity, always visible above canvas in Sheet Prep) */}
+      {sheetActionBar}
+
       {/* Interactive Main Canvas Area (100% height when side rails active!) */}
       <div
         ref={canvasWrapRef}
@@ -2601,6 +2608,33 @@ export function CncViewportCanvas({
                 strokeWidth={3 * uiScale}
                 pointerEvents="none"
               />
+              {mirrorPreviewAxis && (
+                <g pointerEvents="none">
+                  {mirrorPreviewAxis === "x" ? (
+                    <line
+                      x1={sheetRectSvg.x + sheetRectSvg.w / 2}
+                      y1={sheetRectSvg.y - 12 * uiScale}
+                      x2={sheetRectSvg.x + sheetRectSvg.w / 2}
+                      y2={sheetRectSvg.y + sheetRectSvg.h + 12 * uiScale}
+                      stroke="#0ea5e9"
+                      strokeWidth={2.2 * uiScale}
+                      strokeDasharray={`${7 * uiScale} ${5 * uiScale}`}
+                      strokeOpacity={0.95}
+                    />
+                  ) : (
+                    <line
+                      x1={sheetRectSvg.x - 12 * uiScale}
+                      y1={sheetRectSvg.y + sheetRectSvg.h / 2}
+                      x2={sheetRectSvg.x + sheetRectSvg.w + 12 * uiScale}
+                      y2={sheetRectSvg.y + sheetRectSvg.h / 2}
+                      stroke="#0ea5e9"
+                      strokeWidth={2.2 * uiScale}
+                      strokeDasharray={`${7 * uiScale} ${5 * uiScale}`}
+                      strokeOpacity={0.95}
+                    />
+                  )}
+                </g>
+              )}
 
               {/* Nesting Sheet Margin Safe Zone */}
               {margin > 0 && (() => {

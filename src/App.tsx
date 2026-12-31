@@ -5027,6 +5027,7 @@ export default function App() {
               settings={settings}
               setSettings={setSettingsFromUi}
               project={project}
+              setProject={setProjectState}
               manualSheetPlacements={manualSheetPlacements}
               setManualSheetPlacements={setManualSheetPlacementsState}
               savedNestingScope={userLsKey}
