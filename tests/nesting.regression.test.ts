@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS, defaultPlyId, makeCabinet, migrateSettings } from "../src/lib/defaults";
 import { nestingCsv } from "../src/lib/export";
 import { generateCabinetParts, generatePanelParts } from "../src/lib/model";
-import { applyLargestPartBottomLeftInPlace, deleteSheetToUnplacedInGroup, grainAxisOnSheet, insertUnplacedPartsIntoGroup, isToeKickPart, layoutIsValid, nestingPartKey, nestingMaterialGroupKey, nestingSettingsSig, nestParts, nestSheetEdgeMargins, NEST_BOTTOM_LEFT_TARGET_MARGIN, NEST_MIN_EDGE_MARGIN_MM, NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, placedFeaturePoint, QARNAWI_SPARE_METHOD_ID, renestSingleSheetInGroup, resolveQarnawiGroupNestMode, runNesting, type NestRunProgress } from "../src/lib/nesting";
+import { applyLargestPartBottomLeftInPlace, deleteSheetToUnplacedInGroup, grainAxisOnSheet, insertUnplacedPartsIntoGroup, isPolyboardMaterialKey, isSpareToeKickPart, isToeKickPart, layoutIsValid, nestingPartKey, nestingMaterialGroupKey, nestingSettingsSig, nestParts, nestSheetEdgeMargins, NEST_BOTTOM_LEFT_TARGET_MARGIN, NEST_MIN_EDGE_MARGIN_MM, NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, placedFeaturePoint, QARNAWI_SPARE_METHOD_ID, renestSingleSheetInGroup, resolveQarnawiGroupNestMode, runNesting, serializeQarnawiGroupNestRules, type NestRunProgress } from "../src/lib/nesting";
 import type { Part, Settings } from "../src/types";
 
 const settings: Settings = {
@@ -770,14 +770,43 @@ void runNesting(lockedParts, { ...settings, maxSheets: 1 }, () => {}, () => fals
             };
             // Default & non-Mohammad resolution
             assert.equal(resolveQarnawiGroupNestMode({ activeMethodId: QARNAWI_SPARE_METHOD_ID }), "group_fill");
+            assert.equal(resolveQarnawiGroupNestMode({ activeMethodId: QARNAWI_SPARE_METHOD_ID, qarnawiGroupNestMode: "group_extra" }), "group_extra");
             assert.equal(resolveQarnawiGroupNestMode({ activeMethodId: "other-method", qarnawiGroupNestMode: "group_strict" }), "mix");
-            // Cache signature distinguishes all 3 modes
+            assert.equal(resolveQarnawiGroupNestMode({ activeMethodId: "other-method", qarnawiGroupNestMode: "group_extra" }), "mix");
+            assert.equal(isPolyboardMaterialKey("plywood@16.5@def"), true);
+            assert.equal(isPolyboardMaterialKey("back@5@def"), false);
+            assert.equal(isPolyboardMaterialKey("mdf@18@def"), false);
+
+            // Cache signature distinguishes all 4 modes + per-group rules
             const sigFill = nestingSettingsSig({ ...qBase, qarnawiGroupNestMode: "group_fill" });
             const sigStrict = nestingSettingsSig({ ...qBase, qarnawiGroupNestMode: "group_strict" });
+            const sigExtraEmpty = nestingSettingsSig({ ...qBase, qarnawiGroupNestMode: "group_extra", qarnawiGroupNestRules: {} });
+            const sigExtraRule = nestingSettingsSig({
+              ...qBase,
+              qarnawiGroupNestMode: "group_extra",
+              qarnawiGroupNestRules: { g2: { fill: "no_fill" } },
+            });
+            const sigExtraWave = nestingSettingsSig({
+              ...qBase,
+              qarnawiGroupNestMode: "group_extra",
+              qarnawiGroupNestRules: { g2: { fill: "no_fill", extra: true } },
+            });
             const sigMix = nestingSettingsSig({ ...qBase, qarnawiGroupNestMode: "mix" });
             assert.notEqual(sigFill, sigStrict, "cache sig differs between group_fill and group_strict");
             assert.notEqual(sigFill, sigMix, "cache sig differs between group_fill and mix");
             assert.notEqual(sigStrict, sigMix, "cache sig differs between group_strict and mix");
+            assert.notEqual(sigFill, sigExtraEmpty, "cache sig differs between group_fill and group_extra");
+            assert.notEqual(sigExtraEmpty, sigExtraRule, "cache sig changes when a group flips to no_fill");
+            assert.notEqual(sigExtraRule, sigExtraWave, "cache sig changes when a group toggles extra wave");
+            assert.equal(
+              serializeQarnawiGroupNestRules({
+                activeMethodId: QARNAWI_SPARE_METHOD_ID,
+                qarnawiGroupNestMode: "group_extra",
+                qarnawiGroupNestRules: { g1: { fill: "fill", extra: false } },
+              }),
+              "",
+              "default fill/non-extra rule serializes identically to unset",
+            );
 
             const gPart = (name: string, w: number, h: number, groupId: string, groupName: string, extra?: Partial<Part>): Part => ({
               ...part(name, w, h),
@@ -796,14 +825,36 @@ void runNesting(lockedParts, { ...settings, maxSheets: 1 }, () => {}, () => fals
               gPart("Toe kick", 500, 100, "g2", "Group 2", { note: "toe kick" }),
             ];
 
-            // 1) group_strict: Group 1 sheet has NO Group 2 main cabinet parts; strategy labeled grp-only
+            // 1) group_strict: Group 1 sheet has ZERO Group 2 parts (not even Group 2's cabinet toe kick); strategy labeled grp-only
             const strictGroups = nestParts(multiGroupParts, { ...qBase, qarnawiGroupNestMode: "group_strict" });
             assert.equal(strictGroups.length, 1);
             assert.ok(strictGroups[0].strategy.includes("grp-only"), `expected grp-only strategy, got ${strictGroups[0].strategy}`);
             const strictG1Sheet = strictGroups[0].sheets.find((s) => s.placed.some((p) => p.part.groupId === "g1"))!;
             assert.ok(strictG1Sheet, "group_strict creates a sheet containing Group 1");
-            const strictG2MainOnG1 = strictG1Sheet.placed.filter((p) => p.part.groupId === "g2" && !isToeKickPart(p.part));
-            assert.equal(strictG2MainOnG1.length, 0, "group_strict never pulls Group 2 main parts onto Group 1 sheet");
+            assert.equal(strictG1Sheet.groupNestRule, "no_fill", "strict sheet stamped as no_fill");
+            const strictAnyG2OnG1 = strictG1Sheet.placed.filter((p) => !isSpareToeKickPart(p.part) && p.part.groupId === "g2");
+            assert.equal(strictAnyG2OnG1.length, 0, "group_strict blocks ALL Group 2 parts (including toe kicks) from Group 1 sheet");
+            const strictG2Sheet = strictGroups[0].sheets.find((s) => s.placed.some((p) => p.part.groupId === "g2"))!;
+            assert.ok(strictG2Sheet, "group_strict creates a dedicated sheet for Group 2");
+            assert.ok(strictG2Sheet.placed.some((p) => isToeKickPart(p.part) && p.part.groupId === "g2"), "Group 2 toe kick stays on Group 2 sheet");
+
+            // 1b) group_strict STILL allows bonus spare toe-kick filler strips on No Fill sheets
+            const strictWithSpare = nestParts(multiGroupParts, {
+              ...qBase,
+              qarnawiGroupNestMode: "group_strict",
+              spareKickFillEnabled: true,
+            });
+            const spareG1Sheet = strictWithSpare[0].sheets.find((s) => s.placed.some((p) => !isSpareToeKickPart(p.part) && p.part.groupId === "g1"))!;
+            assert.ok(spareG1Sheet, "strict+spare creates Group 1 sheet");
+            assert.equal(
+              spareG1Sheet.placed.filter((p) => !isSpareToeKickPart(p.part) && p.part.groupId === "g2").length,
+              0,
+              "strict+spare still blocks all Group 2 cabinet parts from Group 1 sheet",
+            );
+            assert.ok(
+              spareG1Sheet.placed.some((p) => isSpareToeKickPart(p.part)),
+              "strict+spare still allows spare toe-kick filler strips inside No Fill leftover pockets",
+            );
 
             // 2) group_fill: pulls Group 2's small part into Group 1's leftover pocket; strategy labeled grp-seq
             const fillGroups = nestParts(multiGroupParts, { ...qBase, qarnawiGroupNestMode: "group_fill" });
@@ -815,25 +866,136 @@ void runNesting(lockedParts, { ...settings, maxSheets: 1 }, () => {}, () => fals
               "group_fill pulls small Group 2 part into Group 1 leftover pocket",
             );
 
-            // 3) mix: bypasses grp-seq / grp-only
+            // 3) mix: bypasses grp-seq / grp-only / grp-extra
             const mixGroups = nestParts(multiGroupParts, { ...qBase, qarnawiGroupNestMode: "mix" });
             assert.equal(mixGroups.length, 1);
-            assert.ok(!mixGroups[0].strategy.includes("grp-seq") && !mixGroups[0].strategy.includes("grp-only"), `mix uses standard optimizer, got ${mixGroups[0].strategy}`);
+            assert.ok(!mixGroups[0].strategy.includes("grp-seq") && !mixGroups[0].strategy.includes("grp-only") && !mixGroups[0].strategy.includes("grp-extra"), `mix uses standard optimizer, got ${mixGroups[0].strategy}`);
 
-            // 4) Async parity for group_strict
+            // 4) Non-polyboard materials (veneer back & MDF) ALWAYS mix regardless of group_strict or group_extra
+            const nonPlyParts: Part[] = [
+              gPart("Back-G1", 1100, 1100, "g1", "Group 1", { material: "back", thickness: 5, matId: undefined }),
+              gPart("Back-G2", 1100, 1100, "g2", "Group 2", { material: "back", thickness: 5, matId: undefined }),
+              gPart("MDF-G1", 1100, 1100, "g1", "Group 1", { material: "mdf", thickness: 18, matId: undefined }),
+              gPart("MDF-G2", 1100, 1100, "g2", "Group 2", { material: "mdf", thickness: 18, matId: undefined }),
+            ];
+            for (const mode of ["group_strict", "group_fill", "group_extra_fill", "group_extra_no_fill", "group_extra"] as const) {
+              const nonPlyGroups = nestParts(nonPlyParts, {
+                ...qBase,
+                qarnawiGroupNestMode: mode,
+                qarnawiGroupNestRules: { g1: { fill: "no_fill" }, g2: { fill: "no_fill", extra: true } },
+              });
+              for (const ng of nonPlyGroups) {
+                assert.equal(ng.sheets.length, 1, `${ng.material} always packs mixed into 1 sheet in ${mode}`);
+                assert.ok(
+                  !ng.strategy.includes("grp-seq") &&
+                    !ng.strategy.includes("grp-only") &&
+                    !ng.strategy.includes("grp-ext-fill") &&
+                    !ng.strategy.includes("grp-ext-nofill") &&
+                    !ng.strategy.includes("grp-extra"),
+                  `${ng.material} bypasses group strategy in ${mode}, got ${ng.strategy}`,
+                );
+              }
+            }
+
+            // 4b) group_extra_fill & group_extra_no_fill with real custom extra part (`panel:*`)
+            const withCustomExtra: Part[] = [
+              gPart("G1-Main", 1400, 1100, "g1", "Group 1"),
+              gPart("G2-Big", 1500, 1100, "g2", "Group 2"),
+              gPart("G2-Small", 400, 300, "g2", "Group 2"),
+              {
+                ...part("Extra-Strip", 450, 300),
+                cabId: "panel:extra-1",
+                cabName: "Panel",
+                matId: qBase.defaultPlyId,
+              },
+            ];
+            const extFillGroups = nestParts(withCustomExtra, { ...qBase, qarnawiGroupNestMode: "group_extra_fill" });
+            assert.ok(extFillGroups[0].strategy.includes("grp-ext-fill"), `expected grp-ext-fill, got ${extFillGroups[0].strategy}`);
+            const efG1 = extFillGroups[0].sheets.find((s) => s.groupNestBucketKey === "g1")!;
+            assert.ok(efG1.placed.some((p) => p.part.name === "Extra-Strip"), "group_extra_fill pulls extra part into G1 pocket first");
+            assert.ok(efG1.placed.some((p) => p.part.name === "G2-Small"), "group_extra_fill also fills remaining pocket from G2");
+
+            const extNoFillGroups = nestParts(withCustomExtra, { ...qBase, qarnawiGroupNestMode: "group_extra_no_fill" });
+            assert.ok(extNoFillGroups[0].strategy.includes("grp-ext-nofill"), `expected grp-ext-nofill, got ${extNoFillGroups[0].strategy}`);
+            const enfG1 = extNoFillGroups[0].sheets.find((s) => s.groupNestBucketKey === "g1")!;
+            const enfG2 = extNoFillGroups[0].sheets.find((s) => s.groupNestBucketKey === "g2")!;
+            assert.ok(enfG1.placed.some((p) => p.part.name === "Extra-Strip"), "group_extra_no_fill allows extra part inside G1 pocket");
+            assert.equal(
+              enfG1.placed.filter((p) => p.part.groupId === "g2").length,
+              0,
+              "group_extra_no_fill blocks ALL Group 2 parts from Group 1 sheet",
+            );
+            assert.equal(
+              enfG2.placed.filter((p) => p.part.groupId === "g1").length,
+              0,
+              "group_extra_no_fill blocks ALL Group 1 parts from Group 2 sheet",
+            );
+
+            // 5) group_extra: per-group Fill / No Fill with two-way isolation
+            const extraParts: Part[] = [
+              gPart("G1-Main", 1400, 1100, "g1", "Group 1"),
+              gPart("G2-NoFill-Big", 1500, 1100, "g2", "Group 2"),
+              gPart("G2-NoFill-Small", 400, 300, "g2", "Group 2"),
+              gPart("G3-ExtraFill-Big", 1500, 1100, "g3", "Group 3"),
+              gPart("G3-ExtraFill-Small", 400, 300, "g3", "Group 3"),
+              gPart("G4-ExtraNoFill-Big", 1500, 1100, "g4", "Group 4"),
+              gPart("G4-ExtraNoFill-Small", 400, 300, "g4", "Group 4"),
+            ];
+            const extraSettings: Settings = {
+              ...qBase,
+              qarnawiGroupNestMode: "group_extra",
+              qarnawiGroupNestRules: {
+                g1: { fill: "fill", extra: false },
+                g2: { fill: "no_fill", extra: false },
+                g3: { fill: "fill", extra: true },
+                g4: { fill: "no_fill", extra: true },
+              },
+            };
+            const extraGroups = nestParts(extraParts, extraSettings);
+            assert.equal(extraGroups.length, 1);
+            assert.ok(extraGroups[0].strategy.includes("grp-extra"), `expected grp-extra strategy, got ${extraGroups[0].strategy}`);
+            const exG1 = extraGroups[0].sheets.find((s) => s.groupNestBucketKey === "g1")!;
+            const exG2 = extraGroups[0].sheets.find((s) => s.groupNestBucketKey === "g2")!;
+            const exG3 = extraGroups[0].sheets.find((s) => s.groupNestBucketKey === "g3")!;
+            const exG4 = extraGroups[0].sheets.find((s) => s.groupNestBucketKey === "g4")!;
+            assert.ok(exG1 && exG2 && exG3 && exG4, "all 4 groups produce their own sheets");
+            assert.equal(exG2.groupNestRule, "no_fill");
+            assert.equal(exG3.groupNestRule, "extra_fill");
+            assert.equal(exG4.groupNestRule, "extra_no_fill");
+            // Two-way isolation: G1 (Fill) pulls G3-ExtraFill-Small, NEVER touches G2 or G4!
+            assert.ok(exG1.placed.some((p) => p.part.name === "G3-ExtraFill-Small"), "Fill G1 pulls from Extra Fill G3");
+            assert.equal(exG1.placed.filter((p) => p.part.groupId === "g2" || p.part.groupId === "g4").length, 0, "Fill G1 never steals from No Fill G2 or G4");
+            // No Fill G2 and G4 sheets contain strictly their own group's parts
+            assert.equal(exG2.placed.filter((p) => p.part.groupId !== "g2").length, 0, "No Fill G2 sheet contains only G2 parts");
+            assert.equal(exG4.placed.filter((p) => p.part.groupId !== "g4").length, 0, "Extra No Fill G4 sheet contains only G4 parts");
+            // Wave order: primary (g1, g2) come before extra (g3, g4)
+            assert.ok(exG1.index < exG3.index && exG2.index < exG3.index && exG2.index < exG4.index, "extra waves follow primary waves");
+
+            // 6) Async parity for group_strict, group_extra, and non-polyboard mixed
             let asyncStrictRes: NestRunProgress | null = null;
             await runNesting(multiGroupParts, { ...qBase, qarnawiGroupNestMode: "group_strict" }, (p) => { asyncStrictRes = p; }, () => false);
             assert.ok(asyncStrictRes && asyncStrictRes.groups.length === 1);
             assert.ok(asyncStrictRes.groups[0].strategy.includes("grp-only"), `async strict strategy=${asyncStrictRes.groups[0].strategy}`);
             const asyncG1Sheet = asyncStrictRes.groups[0].sheets.find((s) => s.placed.some((p) => p.part.groupId === "g1"))!;
             assert.equal(
-              asyncG1Sheet.placed.filter((p) => p.part.groupId === "g2" && !isToeKickPart(p.part)).length,
+              asyncG1Sheet.placed.filter((p) => !isSpareToeKickPart(p.part) && p.part.groupId === "g2").length,
               0,
-              "async group_strict never pulls Group 2 main parts onto Group 1 sheet",
+              "async group_strict blocks ALL Group 2 parts (including toe kicks) from Group 1 sheet",
             );
-            // Strict mode allows toe kicks on any sheet (not rejected when only G1 sheet has pocket space)
-            const kickOnAny = strictGroups[0].sheets.some((s) => s.placed.some((p) => isToeKickPart(p.part)));
-            assert.ok(kickOnAny, "strict mode still allows toe kicks to fit on any sheet");
+
+            let asyncExtraRes: NestRunProgress | null = null;
+            await runNesting([...extraParts, ...nonPlyParts], extraSettings, (p) => { asyncExtraRes = p; }, () => false);
+            assert.ok(asyncExtraRes, "async extra run completes");
+            for (const ng of asyncExtraRes.groups) {
+              if (ng.material !== "plywood") {
+                assert.equal(ng.sheets.length, 1, `async ${ng.material} always mixes into 1 sheet`);
+              } else {
+                const aG2 = ng.sheets.find((s) => s.groupNestBucketKey === "g2")!;
+                const aG4 = ng.sheets.find((s) => s.groupNestBucketKey === "g4")!;
+                assert.equal(aG2.placed.filter((p) => p.part.groupId !== "g2").length, 0, "async No Fill G2 stays pure");
+                assert.equal(aG4.placed.filter((p) => p.part.groupId !== "g4").length, 0, "async Extra No Fill G4 stays pure");
+              }
+            }
           }
 
           // Verify single-sheet re-nest, delete-to-unplaced, and append-only insert without re-nesting from scratch

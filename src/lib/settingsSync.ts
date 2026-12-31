@@ -419,6 +419,7 @@ export function diffSettingsDomains(prev: Settings, next: Settings): SettingsDif
     prev.useSavedOffcuts !== next.useSavedOffcuts ||
     prev.clampHoles !== next.clampHoles ||
     prev.qarnawiGroupNestMode !== next.qarnawiGroupNestMode ||
+    !safeJsonEq(prev.qarnawiGroupNestRules, next.qarnawiGroupNestRules) ||
     prev.qarnawiBottomClampHolesEnabled !== next.qarnawiBottomClampHolesEnabled ||
     !safeJsonEq(prev.materialSheets, next.materialSheets)
   ) {

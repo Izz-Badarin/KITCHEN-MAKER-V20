@@ -1789,8 +1789,10 @@ export interface Settings {
   spareKickMaterials?: PartMaterial[];
   /** add 10mm CNC vacuum-table clamping holes in free areas of the sheet when exporting DXF */
   clampHoles: boolean;
-  /** Mohammad (method-mohammad-qarnawi) group nesting mode: strict separate sheets per group, group-by-group with fill from later groups (default), or mix freely across groups. */
-  qarnawiGroupNestMode?: "group_strict" | "group_fill" | "mix";
+  /** Mohammad (method-mohammad-qarnawi) group nesting mode for polyboard sheets: mix, group_fill, group_strict (group no fill), group_extra_fill (group + extra part + fill), group_extra_no_fill (group + extra part + no fill), or legacy per-group group_extra. Non-polyboard materials always mix. */
+  qarnawiGroupNestMode?: "group_strict" | "group_fill" | "group_extra_fill" | "group_extra_no_fill" | "group_extra" | "mix";
+  /** Per-group nesting rules (keyed by cabinet group ID, or "__ungrouped__") used in "group_extra" mode. */
+  qarnawiGroupNestRules?: Record<string, { fill?: "fill" | "no_fill"; extra?: boolean }>;
   /** Mohammad (syntec-qarnawi-20): add 2–3 Ø10mm clamp markers below/left of the last-cut part, plunging only Ø4mm × 2/5mm with T2 first (default OFF). */
   qarnawiBottomClampHolesEnabled?: boolean;
   /** Manual clamp-hole overrides keyed by `${groupKey}::${sheetIndex}` (shared & synced between Nesting and CNC). */

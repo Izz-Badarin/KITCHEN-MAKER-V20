@@ -2421,7 +2421,17 @@ export default function App() {
     };
     const boolFmt = (v: unknown) => (v === false ? "OFF" : "ON");
     const modeFmt = (v: unknown) =>
-      v === "group_strict" ? "Group strict" : v === "mix" ? "Mix all" : "Group fill";
+      v === "group_strict"
+        ? "Group no fill"
+        : v === "group_extra_fill"
+          ? "Group + extra part + fill"
+          : v === "group_extra_no_fill"
+            ? "Group + extra part + no fill"
+            : v === "group_extra"
+              ? "Extra (per-group)"
+              : v === "mix"
+                ? "Mix"
+                : "Group fill";
     add("Stock sheet size", `${fileS.sheetW}×${fileS.sheetH} mm`, `${localS.sheetW}×${localS.sheetH} mm`);
     add("Sheet margin", `${fileS.sheetMargin} mm`, `${localS.sheetMargin} mm`);
     add("Part clearance", `${fileS.partClearance} mm`, `${localS.partClearance} mm`);
@@ -2431,6 +2441,9 @@ export default function App() {
     add("Nest direction", fileS.nestDirection ?? "X", localS.nestDirection ?? "X");
     add("Nest origin", fileS.nestFrom ?? "bottom left", localS.nestFrom ?? "bottom left");
     add("Group nest mode", fileS.qarnawiGroupNestMode ?? "group_fill", localS.qarnawiGroupNestMode ?? "group_fill", modeFmt);
+    if (JSON.stringify(fileS.qarnawiGroupNestRules ?? {}) !== JSON.stringify(localS.qarnawiGroupNestRules ?? {})) {
+      diffs.push({ label: "Per-group nest rules", fileValue: "Custom", localValue: "Different" });
+    }
     add("Toe kicks (gap-fill)", fileS.kickInNesting !== false, localS.kickInNesting !== false, boolFmt);
     const fSpare = fileS.spareKickFillEnabled ?? fileS.qarnawiSpareKick115Fill !== false;
     const lSpare = localS.spareKickFillEnabled ?? localS.qarnawiSpareKick115Fill !== false;

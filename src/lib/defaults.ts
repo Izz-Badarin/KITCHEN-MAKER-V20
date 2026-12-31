@@ -1487,6 +1487,7 @@ export const DEFAULT_SETTINGS: Settings = {
   spareKickFillEnabled: true,
   qarnawiSpareKick115Fill: true,
   qarnawiGroupNestMode: "group_fill",
+  qarnawiGroupNestRules: {},
   clampHoles: true,
   qarnawiBottomClampHolesEnabled: false,
   slowLastPartCutEnabled: true,

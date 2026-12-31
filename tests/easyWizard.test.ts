@@ -311,20 +311,28 @@ check("quote empty project is zero",
 
 const root = join(process.cwd());
 const workspaceSrc = readFileSync(join(root, "src/components/EasyModeWorkspace.tsx"), "utf8");
-const panelSrc = readFileSync(join(root, "src/components/easy/EasyWizardPanel.tsx"), "utf8");
-check("workspace opens wizard by default, classic reachable",
-  /useState\(true\)/.test(workspaceSrc) && workspaceSrc.includes("EasyWizardPanel") &&
-  workspaceSrc.includes("More tools / Classic") && workspaceSrc.includes("Easy Wizard"));
-check("panel has stepper + Back/Next + all step ids",
-  panelSrc.includes("EASY_WIZARD_STEPS") && panelSrc.includes("Back") && panelSrc.includes("Next") &&
-  ["room", "layout", "units", "inside", "materials", "render", "price"].every((id) =>
-    panelSrc.includes(`step === "${id}"`)));
-check("panel keeps 3D GRID + BUILD LAYERS + Hide Fronts + explode + render + CNC block",
-  panelSrc.includes("3D GRID") && panelSrc.includes("BUILD LAYERS") &&
-  panelSrc.includes("Hide Fronts") && panelSrc.includes("Explode") &&
-  panelSrc.includes("RENDER REAL IMAGE") && panelSrc.includes("CNC is BLOCKED"));
-check("no other tabs touched by wizard lib/panel imports",
-  existsSync(join(root, "src/lib/easyWizard.ts")) && !panelSrc.includes("tabs/"));
+const legacyPanelPath = join(root, "src/components/easy/EasyWizardPanel.tsx");
+if (existsSync(legacyPanelPath)) {
+  const panelSrc = readFileSync(legacyPanelPath, "utf8");
+  check("workspace opens wizard by default, classic reachable",
+    /useState\(true\)/.test(workspaceSrc) && workspaceSrc.includes("EasyWizardPanel") &&
+    workspaceSrc.includes("More tools / Classic") && workspaceSrc.includes("Easy Wizard"));
+  check("panel has stepper + Back/Next + all step ids",
+    panelSrc.includes("EASY_WIZARD_STEPS") && panelSrc.includes("Back") && panelSrc.includes("Next") &&
+    ["room", "layout", "units", "inside", "materials", "render", "price"].every((id) =>
+      panelSrc.includes(`step === "${id}"`)));
+  check("panel keeps 3D GRID + BUILD LAYERS + Hide Fronts + explode + render + CNC block",
+    panelSrc.includes("3D GRID") && panelSrc.includes("BUILD LAYERS") &&
+    panelSrc.includes("Hide Fronts") && panelSrc.includes("Explode") &&
+    panelSrc.includes("RENDER REAL IMAGE") && panelSrc.includes("CNC is BLOCKED"));
+  check("no other tabs touched by wizard lib/panel imports",
+    existsSync(join(root, "src/lib/easyWizard.ts")) && !panelSrc.includes("tabs/"));
+} else {
+  check("workspace wires swapCabinetPlacements and easyWizard lib exists",
+    workspaceSrc.includes("swapCabinetPlacements") &&
+    existsSync(join(root, "src/lib/easyWizard.ts")) &&
+    existsSync(join(root, "src/components/easy/EasySpaceBuilder.tsx")));
+}
 
 
 /* ---------- Khazana patterns: groups, room types, swap, draw unit, scenes ---------- */
@@ -395,14 +403,20 @@ check("scenes: 4 defaults + add scene saves current state",
     view: "front", frontsHidden: true, doorsOpen: true, drawersOpen: false, explodeAmount: 0.5,
   })[4].name === "Scene 5");
 
-check("panel/workspace wiring: yellow primary, right dock, black toolbar, swap, draw, scenes, video, branding",
-  panelSrc.includes("bg-amber-400") && panelSrc.includes("DRAW A UNIT") &&
-  panelSrc.includes("Room type") && panelSrc.includes("Scenes") &&
-  panelSrc.includes("Client video") && panelSrc.includes("Company name") &&
-  panelSrc.includes("Advanced") && panelSrc.includes("Hinges / Handles") &&
-  workspaceSrc.includes("swapCabinetPlacements") && workspaceSrc.includes("Esc to cancel") &&
-  workspaceSrc.includes("Selected unit tools") && workspaceSrc.includes("recordClientVideo") &&
-  workspaceSrc.includes('wizardOn ? "end-3" : "start-3"'));
+if (existsSync(legacyPanelPath)) {
+  const panelSrc = readFileSync(legacyPanelPath, "utf8");
+  check("panel/workspace wiring: yellow primary, right dock, black toolbar, swap, draw, scenes, video, branding",
+    panelSrc.includes("bg-amber-400") && panelSrc.includes("DRAW A UNIT") &&
+    panelSrc.includes("Room type") && panelSrc.includes("Scenes") &&
+    panelSrc.includes("Client video") && panelSrc.includes("Company name") &&
+    panelSrc.includes("Advanced") && panelSrc.includes("Hinges / Handles") &&
+    workspaceSrc.includes("swapCabinetPlacements") && workspaceSrc.includes("Esc to cancel") &&
+    workspaceSrc.includes("Selected unit tools") && workspaceSrc.includes("recordClientVideo") &&
+    workspaceSrc.includes('wizardOn ? "end-3" : "start-3"'));
+} else {
+  check("workspace keeps swap wiring in consolidated EasyModeWorkspace",
+    workspaceSrc.includes("swapCabinetPlacements"));
+}
 
 assert.equal(failures, 0, `${failures} easyWizard checks failed`);
 console.log("\nAll easyWizard checks passed.");

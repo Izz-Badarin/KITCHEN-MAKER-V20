@@ -312,7 +312,8 @@ check(
 );
 check("App: local draft scopes bypass global undo", app.includes('[data-undo-scope="local"]'));
 for (const [file, needle] of [
-  ["src/components/easy/LayerBuilderWizard.tsx", 'data-undo-scope="local"'],
+  ["src/components/easy/EasySpaceBuilder.tsx", 'data-undo-scope="local"'],
+  ["src/components/easy/EasyGapPanels.tsx", 'data-undo-scope="local"'],
   ["src/components/CornerShapeEditorModal.tsx", 'data-undo-scope="local"'],
   ["src/tabs/AssemblyStudioTab.tsx", "UndoRedoButtons"],
   ["src/tabs/DrawingImportTab.tsx", "UndoRedoButtons"],

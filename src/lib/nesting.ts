@@ -224,6 +224,7 @@ export function nestingSettingsSig(S: Settings): string {
     resolveSpareToeKickWidthMm(S),
     S.activeMethodId ?? "",
     resolveQarnawiGroupNestMode(S),
+    serializeQarnawiGroupNestRules(S),
     S.ignoreNoRotate === true ? 1 : 0,
     S.useSavedOffcuts === true ? 1 : 0,
     S.cncSimulation?.origin ?? "bottom-left",
@@ -403,6 +404,12 @@ export interface Sheet {
   minSheetMarginFallback?: boolean;
   /** Ordered unique cabinet group names present on this sheet (e.g. ["Group 1", "Group 2"]). */
   groupNames?: string[];
+  /** Effective sequential group-nesting rule stamped onto this polyboard sheet. */
+  groupNestRule?: "fill" | "no_fill" | "extra_fill" | "extra_no_fill";
+  /** Cabinet group bucket key that owns this sheet (e.g. groupId or "__ungrouped__"). */
+  groupNestBucketKey?: string;
+  /** Human-readable group rule badge (e.g. "Group 1 · No Fill", "Extra · Fill"). */
+  groupNestRuleLabel?: string;
   /** Resolved ATC tool slot number assigned to this sheet (never hardcoded). */
   assignedCutToolNumber?: number;
   /** Verified diameter (mm) of the assigned tool from the active tool library. */
@@ -4465,7 +4472,39 @@ function attachToeKicksToLockedMainGroup(
 
 const GROUP_NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
-export type QarnawiGroupNestMode = "group_strict" | "group_fill" | "mix";
+export const UNGROUPED_NEST_BUCKET_KEY = "__ungrouped__";
+
+export type QarnawiGroupNestMode =
+  | "group_strict"
+  | "group_fill"
+  | "group_extra_fill"
+  | "group_extra_no_fill"
+  | "group_extra"
+  | "mix";
+
+export interface QarnawiGroupNestRule {
+  /** Whether this group's sheets may share leftover space with other Fill/Extra groups. */
+  fill?: "fill" | "no_fill";
+  /** Whether this group is scheduled in the trailing Extra wave after primary groups. */
+  extra?: boolean;
+}
+
+/**
+ * Identifies extra / custom panels (`panel:*`) and ungrouped cabinet parts
+ * that belong to the trailing Extra Parts bucket in group+extra modes.
+ */
+export function isExtraNestPart(p: Part): boolean {
+  if (p.cabId.startsWith("panel:")) return true;
+  return !(p.groupId ?? "").trim() && !(p.groupName ?? "").trim();
+}
+
+/**
+ * Group nesting applies strictly to polyboard (plywood) sheets.
+ * All non-polyboard materials (veneer backs, MDF, etc.) always mix freely to minimize sheets.
+ */
+export function isPolyboardMaterialKey(key: string): boolean {
+  return key.startsWith("plywood@");
+}
 
 /**
  * Resolves the effective group nesting mode for the current settings:
@@ -4477,23 +4516,80 @@ export function resolveQarnawiGroupNestMode(
 ): QarnawiGroupNestMode {
   if (S.activeMethodId !== QARNAWI_SPARE_METHOD_ID) return "mix";
   const raw = S.qarnawiGroupNestMode;
-  if (raw === "group_strict" || raw === "group_fill" || raw === "mix") return raw;
+  if (
+    raw === "group_strict" ||
+    raw === "group_fill" ||
+    raw === "group_extra_fill" ||
+    raw === "group_extra_no_fill" ||
+    raw === "group_extra" ||
+    raw === "mix"
+  ) {
+    return raw;
+  }
   return "group_fill";
 }
 
 /**
+ * Canonical sorted serialization of per-group nesting rules for cache keys and change detection.
+ * Default entries (fill + non-extra) are omitted so unset equals default explicitly.
+ */
+export function serializeQarnawiGroupNestRules(
+  S: Pick<Settings, "activeMethodId" | "qarnawiGroupNestMode" | "qarnawiGroupNestRules">,
+): string {
+  if (resolveQarnawiGroupNestMode(S) !== "group_extra") return "";
+  const rules = S.qarnawiGroupNestRules;
+  if (!rules) return "";
+  const parts: string[] = [];
+  for (const k of Object.keys(rules).sort()) {
+    const r = rules[k];
+    if (!r) continue;
+    const fillFlag = r.fill === "no_fill" ? "n" : "f";
+    const extraFlag = r.extra ? "1" : "0";
+    if (fillFlag === "f" && extraFlag === "0") continue;
+    parts.push(`${k}:${fillFlag}:${extraFlag}`);
+  }
+  return parts.join(",");
+}
+
+/**
+ * Resolves the effective Fill/No Fill and Extra-wave flag for a cabinet group bucket.
+ */
+export function resolveGroupNestRuleForBucket(
+  S: Pick<Settings, "activeMethodId" | "qarnawiGroupNestMode" | "qarnawiGroupNestRules">,
+  bucketKey: string,
+  isUngrouped: boolean,
+): { fill: "fill" | "no_fill"; extra: boolean } {
+  const mode = resolveQarnawiGroupNestMode(S);
+  if (mode === "group_strict") return { fill: "no_fill", extra: isUngrouped };
+  if (mode === "group_fill") return { fill: "fill", extra: isUngrouped };
+  if (mode === "group_extra_fill") return { fill: "fill", extra: isUngrouped };
+  if (mode === "group_extra_no_fill") return { fill: "no_fill", extra: isUngrouped };
+  if (mode === "group_extra") {
+    const entry = S.qarnawiGroupNestRules?.[bucketKey];
+    return {
+      fill: entry?.fill === "no_fill" ? "no_fill" : "fill",
+      extra: isUngrouped ? true : Boolean(entry?.extra),
+    };
+  }
+  return { fill: "fill", extra: isUngrouped };
+}
+
+/**
  * Sequential group-by-group nesting is enabled strictly for محمد القرناوي
- * when the selected mode is not "mix" and the material group contains 2+ groups.
+ * when the selected mode is not "mix" and the material group is polyboard with 2+ groups.
  */
 function isQarnawiSequentialGroupNest(S: Settings): boolean {
   return resolveQarnawiGroupNestMode(S) !== "mix";
 }
 
 function cabinetGroupBucketKey(p: Part): { key: string; label: string; isUngrouped: boolean } {
+  if (p.cabId.startsWith("panel:")) {
+    return { key: UNGROUPED_NEST_BUCKET_KEY, label: "Extra Parts", isUngrouped: true };
+  }
   const name = (p.groupName ?? "").trim();
   const id = (p.groupId ?? "").trim();
   if (!id && !name) {
-    return { key: "__ungrouped__", label: "Ungrouped", isUngrouped: true };
+    return { key: UNGROUPED_NEST_BUCKET_KEY, label: "Extra Parts", isUngrouped: true };
   }
   return {
     key: id || `name:${name.toLowerCase()}`,
@@ -4502,21 +4598,42 @@ function cabinetGroupBucketKey(p: Part): { key: string; label: string; isUngroup
   };
 }
 
+interface CabinetGroupBucket {
+  key: string;
+  label: string;
+  isUngrouped: boolean;
+  parts: Part[];
+  fill: "fill" | "no_fill";
+  extra: boolean;
+}
+
 function partitionPartsByCabinetGroup(
   plist: Part[],
-): Array<{ key: string; label: string; isUngrouped: boolean; parts: Part[] }> {
-  const map = new Map<string, { key: string; label: string; isUngrouped: boolean; parts: Part[] }>();
+  S?: Pick<Settings, "activeMethodId" | "qarnawiGroupNestMode" | "qarnawiGroupNestRules">,
+): CabinetGroupBucket[] {
+  const map = new Map<string, CabinetGroupBucket>();
   for (const p of plist) {
     const info = cabinetGroupBucketKey(p);
     let bucket = map.get(info.key);
     if (!bucket) {
-      bucket = { key: info.key, label: info.label, isUngrouped: info.isUngrouped, parts: [] };
+      const rule = S
+        ? resolveGroupNestRuleForBucket(S, info.key, info.isUngrouped)
+        : { fill: "fill" as const, extra: info.isUngrouped };
+      bucket = {
+        key: info.key,
+        label: info.label,
+        isUngrouped: info.isUngrouped,
+        parts: [],
+        fill: rule.fill,
+        extra: rule.extra,
+      };
       map.set(info.key, bucket);
     }
     bucket.parts.push(p);
   }
   return [...map.values()].sort((a, b) => {
     if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
+    if (a.extra !== b.extra) return a.extra ? 1 : -1;
     const byName = GROUP_NAME_COLLATOR.compare(a.label, b.label);
     if (byName !== 0) return byName;
     return a.key.localeCompare(b.key);
@@ -4726,19 +4843,19 @@ function fillSequentialGroupSheets(
 }
 
 /**
- * Packs a material group strictly group-by-group for محمد القرناوي:
- *  - When `allowCrossGroupFill` is true (`group_fill`):
- *    1. Starts with Group 1 onto the minimum sheets needed for Group 1.
- *    2. Fills any leftover space on Group 1's sheet(s) from Group 2, then Group 3, etc.
- *    3. Repeats for each subsequent group's remaining parts.
- *  - When `allowCrossGroupFill` is false (`group_strict`):
- *    Packs each cabinet group strictly onto its own sheets with zero cross-group pulls.
- *  - Preserves zero overlaps, exact bit clearance, and slide-groove overhang padding.
+ * Packs a polyboard material group strictly group-by-group for محمد القرناوي:
+ *  - When a wave's rule is `fill`:
+ *    1. Packs that group onto the minimum sheets needed for its parts.
+ *    2. Fills any leftover pockets strictly from LATER `fill` / `extra_fill` groups.
+ *       Two-way isolation: NEVER pulls parts from a `no_fill` group.
+ *  - When a wave's rule is `no_fill`:
+ *    Packs strictly onto its own dedicated sheets with zero cross-group pulls.
+ *  - Stamps each sheet with its bucket key, effective rule, and display label.
  */
 function finalizeSequentialWaveGroup(
   waveGroup: NestGroup,
-  curItems: Item[],
-  futureSlice: Item[][],
+  bucket: CabinetGroupBucket,
+  fillableFutureSlice: Item[][],
   key: string,
   dims: { w: number; h: number },
   S2: Settings,
@@ -4749,12 +4866,43 @@ function finalizeSequentialWaveGroup(
   clr: number,
   allowRot: boolean,
   minFreeSide: number,
-  allowCrossGroupFill: boolean,
   allSheets: Sheet[],
   allUnplaced: UnplacedPart[],
   sheetArea: number,
+  curItems: Item[],
+  mode: QarnawiGroupNestMode,
 ): { pulledCount: number; updatedFuture: Item[][] | null } {
-  const modeTag = allowCrossGroupFill ? "grp-seq" : "grp-only";
+  const allowExtraFillOnly = mode === "group_extra_no_fill" && !bucket.isUngrouped;
+  const allowCrossGroupFill = bucket.fill === "fill" || allowExtraFillOnly;
+  const modeTag =
+    mode === "group_extra_no_fill"
+      ? "grp-ext-nofill"
+      : mode === "group_extra_fill"
+        ? "grp-ext-fill"
+        : allowCrossGroupFill
+          ? "grp-seq"
+          : "grp-only";
+  const sheetRule: NonNullable<Sheet["groupNestRule"]> =
+    mode === "group_extra_no_fill"
+      ? "extra_no_fill"
+      : mode === "group_extra_fill"
+        ? "extra_fill"
+        : bucket.extra
+          ? allowCrossGroupFill
+            ? "extra_fill"
+            : "extra_no_fill"
+          : allowCrossGroupFill
+            ? "fill"
+            : "no_fill";
+  const sheetRuleLabel =
+    mode === "group_extra_no_fill"
+      ? `${bucket.isUngrouped ? "Extra Parts" : bucket.label} · +Extra · No Fill`
+      : mode === "group_extra_fill"
+        ? `${bucket.isUngrouped ? "Extra Parts" : bucket.label} · +Extra · Fill`
+        : `${bucket.isUngrouped ? "Extra Parts" : bucket.label} · ${
+            bucket.extra && !bucket.isUngrouped ? "Extra · " : ""
+          }${allowCrossGroupFill ? "Fill" : "No Fill"}`;
+
   let optimizedWave = waveGroup;
   if (optimizedWave.sheets.length > 0) {
     optimizedWave = tryMinimizeSheetCountWithFloor(optimizedWave, curItems, key, dims, S2, S2.sheetMargin);
@@ -4768,10 +4916,10 @@ function finalizeSequentialWaveGroup(
   let pulledCount = 0;
   let updatedFuture: Item[][] | null = null;
 
-  if (allowCrossGroupFill && futureSlice.some((b) => b.length > 0) && rawWaveSheets.length > 0) {
+  if (allowCrossGroupFill && fillableFutureSlice.some((b) => b.length > 0) && rawWaveSheets.length > 0) {
     const filled = fillSequentialGroupSheets(
       rawWaveSheets,
-      futureSlice,
+      fillableFutureSlice,
       SW,
       SH,
       packW,
@@ -4794,10 +4942,75 @@ function finalizeSequentialWaveGroup(
     s.index = allSheets.length;
     s.usedArea = s.placed.reduce((a, p) => a + p.w * p.h, 0);
     s.util = s.usedArea / sheetArea;
+    s.groupNestRule = sheetRule;
+    s.groupNestBucketKey = bucket.key;
+    s.groupNestRuleLabel = sheetRuleLabel;
     s.strategy = s.strategy?.includes(modeTag) ? s.strategy : `${s.strategy || "nest"}+${modeTag}`;
     allSheets.push(s);
   }
   return { pulledCount, updatedFuture };
+}
+
+function sequentialStrategyLabel(
+  mode: QarnawiGroupNestMode,
+  totalWaves: number,
+  noFillWaves: number,
+  pulledCount: number,
+): string {
+  if (mode === "group_strict") return `grp-only (${totalWaves}g)`;
+  if (mode === "group_extra_fill") {
+    return `grp-ext-fill (${totalWaves}g${pulledCount > 0 ? `, +${pulledCount} filled` : ""})`;
+  }
+  if (mode === "group_extra_no_fill") {
+    return `grp-ext-nofill (${totalWaves}g${pulledCount > 0 ? `, +${pulledCount} extra` : ""})`;
+  }
+  if (mode === "group_extra") {
+    const parts = [`${totalWaves}g`];
+    if (noFillWaves > 0) parts.push(`${noFillWaves} no-fill`);
+    if (pulledCount > 0) parts.push(`+${pulledCount} filled`);
+    return `grp-extra (${parts.join(", ")})`;
+  }
+  return `grp-seq (${totalWaves}g${pulledCount > 0 ? `, +${pulledCount} filled` : ""})`;
+}
+
+/**
+ * Selects eligible future bucket indices to pull into wave `gi`'s leftover pockets:
+ *  - `group_extra_no_fill`: pulls ONLY from the Extra Parts (`__ungrouped__`) bucket — ZERO cross-group cabinet parts!
+ *  - `group_extra_fill`: pulls from Extra Parts FIRST, then later cabinet groups.
+ *  - `group_fill` / `group_extra`: pulls only from later `fill` waves (two-way isolation for `no_fill`).
+ *  - `group_strict`: pulls nothing.
+ */
+function selectFillableFutureIndices(
+  mode: QarnawiGroupNestMode,
+  buckets: CabinetGroupBucket[],
+  remainingByBucket: Item[][],
+  gi: number,
+): number[] {
+  const bucket = buckets[gi];
+  if (mode === "group_extra_no_fill") {
+    if (bucket.isUngrouped) return [];
+    const out: number[] = [];
+    for (let fj = gi + 1; fj < buckets.length; fj++) {
+      if (buckets[fj].isUngrouped && remainingByBucket[fj].length > 0) out.push(fj);
+    }
+    return out;
+  }
+  if (mode === "group_extra_fill") {
+    const extraIdxs: number[] = [];
+    const groupIdxs: number[] = [];
+    for (let fj = gi + 1; fj < buckets.length; fj++) {
+      if (remainingByBucket[fj].length === 0) continue;
+      if (buckets[fj].isUngrouped) extraIdxs.push(fj);
+      else groupIdxs.push(fj);
+    }
+    return [...extraIdxs, ...groupIdxs];
+  }
+  if (bucket.fill !== "fill") return [];
+  const out: number[] = [];
+  for (let fj = gi + 1; fj < buckets.length; fj++) {
+    if (buckets[fj].fill === "fill" && remainingByBucket[fj].length > 0) out.push(fj);
+  }
+  return out;
 }
 
 function packSequentialByCabinetGroup(
@@ -4805,10 +5018,10 @@ function packSequentialByCabinetGroup(
   key: string,
   dims: { w: number; h: number },
   SRun: Settings,
-  allowCrossGroupFill = resolveQarnawiGroupNestMode(SRun) === "group_fill",
 ): NestGroup | null {
-  if (!isQarnawiSequentialGroupNest(SRun)) return null;
-  const buckets = partitionPartsByCabinetGroup(activePlist);
+  if (!isPolyboardMaterialKey(key) || !isQarnawiSequentialGroupNest(SRun)) return null;
+  const mode = resolveQarnawiGroupNestMode(SRun);
+  const buckets = partitionPartsByCabinetGroup(activePlist, SRun);
   if (buckets.length < 2) return null;
 
   const clr = SRun.partClearance || SRun.bitDiameter * 1.05;
@@ -4829,18 +5042,25 @@ function packSequentialByCabinetGroup(
   const allSheets: Sheet[] = [];
   const allUnplaced: UnplacedPart[] = [];
   let totalWaves = 0;
+  let noFillWaves = 0;
   let pulledCount = 0;
 
   for (let gi = 0; gi < buckets.length; gi++) {
+    const bucket = buckets[gi];
     const curItems = remainingByBucket[gi];
     if (!curItems.length) continue;
     totalWaves++;
+    if (bucket.fill === "no_fill") noFillWaves++;
+
+    // Two-way isolation / Extra Parts priority handled in selectFillableFutureIndices.
+    const fillableFutureIndices = selectFillableFutureIndices(mode, buckets, remainingByBucket, gi);
+    const fillableFutureSlice = fillableFutureIndices.map((fj) => remainingByBucket[fj]);
 
     const waveGroup = packGroupSyncCore(curItems, key, dims, S2, []);
     const res = finalizeSequentialWaveGroup(
       waveGroup,
-      curItems,
-      remainingByBucket.slice(gi + 1),
+      bucket,
+      fillableFutureSlice,
       key,
       dims,
       S2,
@@ -4851,15 +5071,16 @@ function packSequentialByCabinetGroup(
       clr,
       allowRot,
       minFreeSide,
-      allowCrossGroupFill,
       allSheets,
       allUnplaced,
       sheetArea,
+      curItems,
+      mode,
     );
     pulledCount += res.pulledCount;
     if (res.updatedFuture) {
-      for (let fj = 0; fj < res.updatedFuture.length; fj++) {
-        remainingByBucket[gi + 1 + fj] = res.updatedFuture[fj];
+      for (let fi = 0; fi < fillableFutureIndices.length; fi++) {
+        remainingByBucket[fillableFutureIndices[fi]] = res.updatedFuture[fi];
       }
     }
     remainingByBucket[gi] = [];
@@ -4869,9 +5090,6 @@ function packSequentialByCabinetGroup(
   const totalArea = allSheets.reduce((a, s) => a + s.usedArea, 0);
   const partCount = allSheets.reduce((a, s) => a + s.placed.length, 0);
   const avgUtil = allSheets.length ? allSheets.reduce((a, s) => a + s.util, 0) / allSheets.length : 0;
-  const modeLabel = allowCrossGroupFill
-    ? `grp-seq (${totalWaves}g${pulledCount > 0 ? `, +${pulledCount} filled` : ""})`
-    : `grp-only (${totalWaves}g)`;
   return {
     key,
     material: mat as PartMaterial,
@@ -4883,7 +5101,7 @@ function packSequentialByCabinetGroup(
     avgUtil,
     unplaced: allUnplaced.length,
     unplacedParts: allUnplaced,
-    strategy: modeLabel,
+    strategy: sequentialStrategyLabel(mode, totalWaves, noFillWaves, pulledCount),
     clampAxis: S2.nestDirection === "Y" ? "Y" : "X",
   };
 }
@@ -4893,12 +5111,12 @@ async function packSequentialByCabinetGroupAsync(
   key: string,
   dims: { w: number; h: number },
   SRun: Settings,
-  allowCrossGroupFill: boolean,
   onWave?: (label: string, idx: number, total: number) => Promise<void>,
   shouldStop?: () => boolean,
 ): Promise<NestGroup | null> {
-  if (!isQarnawiSequentialGroupNest(SRun)) return null;
-  const buckets = partitionPartsByCabinetGroup(activePlist);
+  if (!isPolyboardMaterialKey(key) || !isQarnawiSequentialGroupNest(SRun)) return null;
+  const mode = resolveQarnawiGroupNestMode(SRun);
+  const buckets = partitionPartsByCabinetGroup(activePlist, SRun);
   if (buckets.length < 2) return null;
 
   const clr = SRun.partClearance || SRun.bitDiameter * 1.05;
@@ -4919,20 +5137,26 @@ async function packSequentialByCabinetGroupAsync(
   const allSheets: Sheet[] = [];
   const allUnplaced: UnplacedPart[] = [];
   let totalWaves = 0;
+  let noFillWaves = 0;
   let pulledCount = 0;
 
   for (let gi = 0; gi < buckets.length; gi++) {
     if (shouldStop?.()) break;
+    const bucket = buckets[gi];
     const curItems = remainingByBucket[gi];
     if (!curItems.length) continue;
     totalWaves++;
-    if (onWave) await onWave(buckets[gi].label, gi + 1, buckets.length);
+    if (bucket.fill === "no_fill") noFillWaves++;
+    if (onWave) await onWave(bucket.label, gi + 1, buckets.length);
+
+    const fillableFutureIndices = selectFillableFutureIndices(mode, buckets, remainingByBucket, gi);
+    const fillableFutureSlice = fillableFutureIndices.map((fj) => remainingByBucket[fj]);
 
     const waveGroup = packGroupSyncCore(curItems, key, dims, S2, []);
     const res = finalizeSequentialWaveGroup(
       waveGroup,
-      curItems,
-      remainingByBucket.slice(gi + 1),
+      bucket,
+      fillableFutureSlice,
       key,
       dims,
       S2,
@@ -4943,15 +5167,16 @@ async function packSequentialByCabinetGroupAsync(
       clr,
       allowRot,
       minFreeSide,
-      allowCrossGroupFill,
       allSheets,
       allUnplaced,
       sheetArea,
+      curItems,
+      mode,
     );
     pulledCount += res.pulledCount;
     if (res.updatedFuture) {
-      for (let fj = 0; fj < res.updatedFuture.length; fj++) {
-        remainingByBucket[gi + 1 + fj] = res.updatedFuture[fj];
+      for (let fi = 0; fi < fillableFutureIndices.length; fi++) {
+        remainingByBucket[fillableFutureIndices[fi]] = res.updatedFuture[fi];
       }
     }
     remainingByBucket[gi] = [];
@@ -4961,9 +5186,6 @@ async function packSequentialByCabinetGroupAsync(
   const totalArea = allSheets.reduce((a, s) => a + s.usedArea, 0);
   const partCount = allSheets.reduce((a, s) => a + s.placed.length, 0);
   const avgUtil = allSheets.length ? allSheets.reduce((a, s) => a + s.util, 0) / allSheets.length : 0;
-  const modeLabel = allowCrossGroupFill
-    ? `grp-seq (${totalWaves}g${pulledCount > 0 ? `, +${pulledCount} filled` : ""})`
-    : `grp-only (${totalWaves}g)`;
   return {
     key,
     material: mat as PartMaterial,
@@ -4975,8 +5197,168 @@ async function packSequentialByCabinetGroupAsync(
     avgUtil,
     unplaced: allUnplaced.length,
     unplacedParts: allUnplaced,
-    strategy: modeLabel,
+    strategy: sequentialStrategyLabel(mode, totalWaves, noFillWaves, pulledCount),
     clampAxis: S2.nestDirection === "Y" ? "Y" : "X",
+  };
+}
+
+/**
+ * Fits cabinet toe-kicks into an existing sequentially-grouped polyboard NestGroup
+ * without ever crossing a No Fill group boundary:
+ *  - Each No Fill bucket's sheets accept ONLY that exact bucket's own cabinet toe-kicks.
+ *  - Fill / Extra(Fill) sheets accept ONLY cabinet toe-kicks from Fill / Extra(Fill) buckets
+ *    (pocket-fit only so Fill wave ordering stays intact).
+ *  - Bonus spare toe-kick remnant strips run separately in `fillQarnawiSpareToeKicks`
+ *    and remain allowed on all polyboard sheets including No Fill sheets.
+ */
+function attachToeKicksRespectingGroupRules(
+  mainGroup: NestGroup,
+  kickPlist: Part[],
+  mainPlist: Part[],
+  dims: { w: number; h: number },
+  S: Settings,
+  baseMargin: number,
+  allowJointRepack: boolean,
+): NestGroup {
+  const hasGroupMeta = mainGroup.sheets.some((s) => s.groupNestRule !== undefined && s.groupNestBucketKey !== undefined);
+  if (!hasGroupMeta) {
+    return attachToeKicksToLockedMainGroup(mainGroup, kickPlist, mainPlist, dims, S, baseMargin, allowJointRepack);
+  }
+  if (!kickPlist.length) return mainGroup;
+
+  const isNoFillSheet = (s: Sheet): boolean =>
+    s.groupNestRule === "no_fill" || s.groupNestRule === "extra_no_fill";
+
+  const mainByBucket = new Map<string, Part[]>();
+  for (const p of mainPlist) {
+    const bk = cabinetGroupBucketKey(p).key;
+    const list = mainByBucket.get(bk) ?? [];
+    list.push(p);
+    mainByBucket.set(bk, list);
+  }
+  const kicksByBucket = new Map<string, Part[]>();
+  for (const p of kickPlist) {
+    const bk = cabinetGroupBucketKey(p).key;
+    const list = kicksByBucket.get(bk) ?? [];
+    list.push(p);
+    kicksByBucket.set(bk, list);
+  }
+
+  const nextSheets: Sheet[] = mainGroup.sheets.map((s) => ({ ...s }));
+  const nextDeferred: UnplacedPart[] = [...(mainGroup.deferredParts ?? [])];
+  let kickCapSheetsSaved = 0;
+
+  const noFillBucketKeys = new Set<string>();
+  const sheetIndicesByNoFill = new Map<string, number[]>();
+  const fillSheetIndices: number[] = [];
+
+  for (let i = 0; i < mainGroup.sheets.length; i++) {
+    const s = mainGroup.sheets[i];
+    if (isNoFillSheet(s) && s.groupNestBucketKey) {
+      noFillBucketKeys.add(s.groupNestBucketKey);
+      const idxs = sheetIndicesByNoFill.get(s.groupNestBucketKey) ?? [];
+      idxs.push(i);
+      sheetIndicesByNoFill.set(s.groupNestBucketKey, idxs);
+    } else {
+      fillSheetIndices.push(i);
+    }
+  }
+
+  // 1. No Fill buckets: each bucket's toe kicks fit strictly inside ONLY that bucket's own sheets.
+  for (const [bk, sheetIdxs] of sheetIndicesByNoFill.entries()) {
+    const bKicks = kicksByBucket.get(bk) ?? [];
+    if (!bKicks.length) continue;
+    const bMains = mainByBucket.get(bk) ?? [];
+    const sampleSheet = mainGroup.sheets[sheetIdxs[0]];
+    const subMain: NestGroup = {
+      ...mainGroup,
+      sheets: sheetIdxs.map((si) => mainGroup.sheets[si]),
+      deferredParts: [],
+      kickCapSheetsSaved: 0,
+    };
+    const capped = attachToeKicksToLockedMainGroup(subMain, bKicks, bMains, dims, S, baseMargin, allowJointRepack);
+    if (capped.sheets.length === sheetIdxs.length) {
+      for (let li = 0; li < sheetIdxs.length; li++) {
+        const gi = sheetIdxs[li];
+        nextSheets[gi] = {
+          ...capped.sheets[li],
+          index: gi,
+          groupNestRule: sampleSheet.groupNestRule,
+          groupNestBucketKey: sampleSheet.groupNestBucketKey,
+          groupNestRuleLabel: sampleSheet.groupNestRuleLabel,
+        };
+      }
+    }
+    if (capped.deferredParts?.length) nextDeferred.push(...capped.deferredParts);
+    if ((capped.kickCapSheetsSaved ?? 0) > 0) kickCapSheetsSaved += capped.kickCapSheetsSaved ?? 0;
+  }
+
+  // 2. Collect Fill-eligible toe kicks (strictly excluding any No Fill bucket!).
+  const fillKicks: Part[] = [];
+  const fillMains: Part[] = [];
+  for (const [bk, list] of kicksByBucket.entries()) {
+    if (noFillBucketKeys.has(bk)) continue;
+    const rule = resolveGroupNestRuleForBucket(S, bk, bk === UNGROUPED_NEST_BUCKET_KEY);
+    if (rule.fill === "no_fill") {
+      // No Fill bucket with zero main-part sheets: defer instead of leaking onto Fill sheets.
+      const clr = S.partClearance || S.bitDiameter * 1.05;
+      const items = orientItemsForSheet(padItemsForSlideGroove(expand(list, S), clr), dims, S);
+      nextDeferred.push(...toDeferredParts(items));
+      kickCapSheetsSaved = Math.max(kickCapSheetsSaved, 1);
+      continue;
+    }
+    fillKicks.push(...list);
+  }
+  for (const [bk, list] of mainByBucket.entries()) {
+    if (noFillBucketKeys.has(bk)) continue;
+    const rule = resolveGroupNestRuleForBucket(S, bk, bk === UNGROUPED_NEST_BUCKET_KEY);
+    if (rule.fill !== "no_fill") fillMains.push(...list);
+  }
+
+  if (fillKicks.length > 0) {
+    if (fillSheetIndices.length > 0) {
+      const subFill: NestGroup = {
+        ...mainGroup,
+        sheets: fillSheetIndices.map((si) => mainGroup.sheets[si]),
+        deferredParts: [],
+        kickCapSheetsSaved: 0,
+      };
+      // Pocket-fit only on Fill sheets so sequential wave order & per-sheet badges remain untouched.
+      const capped = attachToeKicksToLockedMainGroup(subFill, fillKicks, fillMains, dims, S, baseMargin, false);
+      if (capped.sheets.length === fillSheetIndices.length) {
+        for (let li = 0; li < fillSheetIndices.length; li++) {
+          const gi = fillSheetIndices[li];
+          const orig = mainGroup.sheets[gi];
+          nextSheets[gi] = {
+            ...capped.sheets[li],
+            index: gi,
+            groupNestRule: orig.groupNestRule,
+            groupNestBucketKey: orig.groupNestBucketKey,
+            groupNestRuleLabel: orig.groupNestRuleLabel,
+          };
+        }
+      }
+      if (capped.deferredParts?.length) nextDeferred.push(...capped.deferredParts);
+      if ((capped.kickCapSheetsSaved ?? 0) > 0) kickCapSheetsSaved += capped.kickCapSheetsSaved ?? 0;
+    } else {
+      const clr = S.partClearance || S.bitDiameter * 1.05;
+      const items = orientItemsForSheet(padItemsForSlideGroove(expand(fillKicks, S), clr), dims, S);
+      nextDeferred.push(...toDeferredParts(items));
+      kickCapSheetsSaved = Math.max(kickCapSheetsSaved, 1);
+    }
+  }
+
+  const totalArea = nextSheets.reduce((a, s) => a + s.usedArea, 0);
+  const partCount = nextSheets.reduce((a, s) => a + s.placed.length, 0);
+  const avgUtil = nextSheets.length ? nextSheets.reduce((a, s) => a + s.util, 0) / nextSheets.length : 0;
+  return {
+    ...mainGroup,
+    sheets: nextSheets,
+    totalArea,
+    partCount,
+    avgUtil,
+    deferredParts: nextDeferred.length ? nextDeferred : undefined,
+    kickCapSheetsSaved,
   };
 }
 
@@ -5029,8 +5411,12 @@ export function nestParts(parts: Part[], S: Settings): NestGroup[] {
         strategy: "kick-skipped-no-main",
         clampAxis: direction,
       };
-    } else if (offcutSheets.length === 0 && isQarnawiSequentialGroupNest(S) && hasMultipleCabinetGroups(activePlist)) {
-      const allowCrossGroupFill = resolveQarnawiGroupNestMode(S) === "group_fill";
+    } else if (
+      offcutSheets.length === 0 &&
+      isPolyboardMaterialKey(key) &&
+      isQarnawiSequentialGroupNest(S) &&
+      hasMultipleCabinetGroups(activePlist)
+    ) {
       if (auto6mmEnabled) {
         const baseIsAuto6Margin = Math.abs(baseMargin - SMART_BIT_6_GAP) <= 0.15;
         const margin4 = baseIsAuto6Margin ? SMART_BIT_4_GAP : baseMargin;
@@ -5038,7 +5424,7 @@ export function nestParts(parts: Part[], S: Settings): NestGroup[] {
         const newMargin = Math.max(SMART_BIT_6_GAP, prevMargin);
 
         const S4: Settings = { ...S, bitDiameter: 4, partClearance: SMART_BIT_4_GAP, sheetMargin: margin4 };
-        const seq4 = packSequentialByCabinetGroup(activePlist, key, dims, S4, allowCrossGroupFill);
+        const seq4 = packSequentialByCabinetGroup(activePlist, key, dims, S4);
         if (seq4 && Math.abs(margin4 - baseMargin) > 1e-6) {
           shiftGroupCoordinates(seq4, margin4, baseMargin);
         }
@@ -5048,7 +5434,7 @@ export function nestParts(parts: Part[], S: Settings): NestGroup[] {
         let seq6: NestGroup | null = null;
         if (group6ToolValid && seq4 && seq4.sheets.length > 0) {
           const S6: Settings = { ...S, bitDiameter: 6, partClearance: SMART_BIT_6_GAP, sheetMargin: newMargin };
-          seq6 = packSequentialByCabinetGroup(activePlist, key, dims, S6, allowCrossGroupFill);
+          seq6 = packSequentialByCabinetGroup(activePlist, key, dims, S6);
           if (seq6) shiftGroupCoordinates(seq6, newMargin, baseMargin);
         }
         if (seq6 && seq4 && (seq6.unplaced < seq4.unplaced || (seq6.unplaced === seq4.unplaced && seq6.sheets.length <= seq4.sheets.length))) {
@@ -5072,7 +5458,7 @@ export function nestParts(parts: Part[], S: Settings): NestGroup[] {
           g = tryMinimizeSheetCountWithFloor(g, activeRawItems, key, dims, S, baseMargin);
         }
       } else {
-        const seqG = packSequentialByCabinetGroup(activePlist, key, dims, S, allowCrossGroupFill);
+        const seqG = packSequentialByCabinetGroup(activePlist, key, dims, S);
         if (seqG) {
           g = seqG;
         } else {
@@ -5119,7 +5505,7 @@ export function nestParts(parts: Part[], S: Settings): NestGroup[] {
     }
     g = tryZeroMarginBackPairFallback(g, activeRawItems, key, dims, S, baseMargin);
     if (useCabinetFirstKickCap) {
-      g = attachToeKicksToLockedMainGroup(g, kickPlist, mainPlist, dims, S, baseMargin, offcutSheets.length === 0);
+      g = attachToeKicksRespectingGroupRules(g, kickPlist, mainPlist, dims, S, baseMargin, offcutSheets.length === 0);
     }
     optimizeGroupPolygonInterlock(g, S);
     g = fillQarnawiSpareToeKicks(g, S);
@@ -9492,9 +9878,23 @@ export async function runNesting(
         rawItems: rawItemsForKey,
         offcutSheets: [],
       };
-    } else if (offcutsForKey.length === 0 && isQarnawiSequentialGroupNest(S) && hasMultipleCabinetGroups(activePlist)) {
-      const allowCrossGroupFill = resolveQarnawiGroupNestMode(S) === "group_fill";
-      const phasePrefix = allowCrossGroupFill ? "Nesting group-by-group" : "Nesting group-by-group (no fill)";
+    } else if (
+      offcutsForKey.length === 0 &&
+      isPolyboardMaterialKey(key) &&
+      isQarnawiSequentialGroupNest(S) &&
+      hasMultipleCabinetGroups(activePlist)
+    ) {
+      const modeNow = resolveQarnawiGroupNestMode(S);
+      const phasePrefix =
+        modeNow === "group_strict"
+          ? "Nesting group no fill"
+          : modeNow === "group_extra_fill"
+            ? "Nesting group + extra part + fill"
+            : modeNow === "group_extra_no_fill"
+              ? "Nesting group + extra part + no fill"
+              : modeNow === "group_extra"
+                ? "Nesting extra per-group"
+                : "Nesting group fill";
       onProgress({ running: true, phase: `${phasePrefix} (${key}) …`, done, total, groups: [...groups] });
       await yield0();
       if (auto6mmEnabled) {
@@ -9509,7 +9909,6 @@ export async function runNesting(
           key,
           dimsForKey,
           S4,
-          allowCrossGroupFill,
           async (label, wi, wt) => {
             onProgress({ running: true, phase: `${phasePrefix} ${wi}/${wt}: ${label} (${key}) …`, done, total, groups: [...groups] });
             await yield0();
@@ -9524,7 +9923,13 @@ export async function runNesting(
           resolveActiveProfileCutTool(S, 6, seq4!.material, seq4!.thickness).valid;
         let seq6: NestGroup | null = null;
         if (!shouldStop() && group6ToolValid && seq4 && seq4.sheets.length > 0) {
-          onProgress({ running: true, phase: `Checking 6mm ${allowCrossGroupFill ? "group-by-group" : "group-only"} (${key}) …`, done, total, groups: [...groups] });
+          onProgress({
+            running: true,
+            phase: `Checking 6mm ${modeNow === "group_strict" ? "group-only" : modeNow === "group_extra" ? "extra per-group" : "group-by-group"} (${key}) …`,
+            done,
+            total,
+            groups: [...groups],
+          });
           await yield0();
           const S6: Settings = { ...S, bitDiameter: 6, partClearance: SMART_BIT_6_GAP, sheetMargin: newMargin };
           seq6 = await packSequentialByCabinetGroupAsync(
@@ -9532,7 +9937,6 @@ export async function runNesting(
             key,
             dimsForKey,
             S6,
-            allowCrossGroupFill,
             async (label, wi, wt) => {
               onProgress({ running: true, phase: `Checking 6mm ${wi}/${wt}: ${label} (${key}) …`, done, total, groups: [...groups] });
               await yield0();
@@ -9575,7 +9979,6 @@ export async function runNesting(
           key,
           dimsForKey,
           S,
-          allowCrossGroupFill,
           async (label, wi, wt) => {
             onProgress({ running: true, phase: `${phasePrefix} ${wi}/${wt}: ${label} (${key}) …`, done, total, groups: [...groups] });
             await yield0();
@@ -9672,7 +10075,7 @@ export async function runNesting(
     if (useCabinetFirstKickCap) {
       onProgress({ running: true, phase: `Re-nesting & fitting toe kicks inside ${g.sheets.length} sheet(s) (${key})`, done, total, groups: [...groups] });
       await yield0();
-      g = attachToeKicksToLockedMainGroup(g, kickPlist, mainPlist, dimsForKey, S, baseMargin, chosenPack!.offcutSheets.length === 0);
+      g = attachToeKicksRespectingGroupRules(g, kickPlist, mainPlist, dimsForKey, S, baseMargin, chosenPack!.offcutSheets.length === 0);
     }
     optimizeGroupPolygonInterlock(g, S);
     g = fillQarnawiSpareToeKicks(g, S);
