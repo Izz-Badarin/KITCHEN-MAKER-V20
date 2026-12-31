@@ -1755,7 +1755,7 @@ export function CncViewportCanvas({
               variant={isFullscreen ? "primary" : "default"}
               className="!py-0.5 !px-2 text-[10px] whitespace-nowrap shrink-0"
               onClick={() => setIsFullscreen((f) => !f)}
-              title={isFullscreen ? "Exit fullscreen (Esc)" : "Expand 3-panel CNC workspace to full screen"}
+              title={isFullscreen ? "Show top bar (Esc)" : "Fullscreen — hide only the top bar"}
             >
               {isFullscreen ? <><Minimize2 size={11} /> Exit Full</> : <><Expand size={11} /> Full</>}
             </Btn>

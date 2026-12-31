@@ -276,6 +276,8 @@ export function CncTab({
   project,
   setProject,
   undoRedo,
+  appTopBarHidden,
+  onToggleAppTopBarHidden,
 }: {
   cabinets: Cabinet[];
   settings: Settings;
@@ -296,6 +298,8 @@ export function CncTab({
   setProject?: (project: ProjectInfo) => void;
   /** Central project history (App); cncState/placements are in its snapshot. */
   undoRedo?: UndoRedoControls;
+  appTopBarHidden?: boolean;
+  onToggleAppTopBarHidden?: () => void;
 }) {
   const isDark = useUiTheme() === "dark";
 
@@ -386,12 +390,12 @@ export function CncTab({
     setViewMode(next);
   }, []);
   const [layoutPrefs, setLayoutPrefs] = useState<CncLayoutPrefs>(() => loadCncLayoutPrefs());
-  const [fullBoard, setFullBoard] = useState(false);
   const [cncFullscreen, setCncFullscreen] = useState(false);
+  const isFullscreen = onToggleAppTopBarHidden ? Boolean(appTopBarHidden) : cncFullscreen;
+  const standaloneFullscreen = !onToggleAppTopBarHidden && cncFullscreen;
   const [lastValidatedRevHash, setLastValidatedRevHash] = useState<string>("");
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const toolsMenuRef = useRef<HTMLDivElement>(null);
-  const preFullBoardPrefsRef = useRef<CncLayoutPrefs | null>(null);
 
   useEffect(() => {
     if (!toolsMenuOpen) return;
@@ -416,7 +420,6 @@ export function CncTab({
   const cutBannerExpanded = layoutPrefs.cutBannerExpanded;
 
   const updateLayoutPref = useCallback((patch: Partial<CncLayoutPrefs>) => {
-    setFullBoard(false);
     setLayoutPrefs((prev) => {
       const next = { ...prev, ...patch };
       saveCncLayoutPrefs(next);
@@ -426,7 +429,6 @@ export function CncTab({
 
   const setLeftOpen = useCallback(
     (updater: boolean | ((v: boolean) => boolean)) => {
-      setFullBoard(false);
       setLayoutPrefs((prev) => {
         const nextVal = typeof updater === "function" ? updater(prev.leftTree) : updater;
         const next = { ...prev, leftTree: nextVal };
@@ -439,7 +441,6 @@ export function CncTab({
 
   const setRightOpen = useCallback(
     (updater: boolean | ((v: boolean) => boolean)) => {
-      setFullBoard(false);
       setLayoutPrefs((prev) => {
         const nextVal = typeof updater === "function" ? updater(prev.rightInspector) : updater;
         const next = { ...prev, rightInspector: nextVal };
@@ -452,7 +453,6 @@ export function CncTab({
 
   const setBottomCollapsed = useCallback(
     (updater: boolean | ((v: boolean) => boolean)) => {
-      setFullBoard(false);
       setLayoutPrefs((prev) => {
         const prevCollapsed = !prev.bottomPanel;
         const nextCollapsed = typeof updater === "function" ? updater(prevCollapsed) : updater;
@@ -466,7 +466,6 @@ export function CncTab({
 
   const setShowSimParams = useCallback(
     (updater: boolean | ((v: boolean) => boolean)) => {
-      setFullBoard(false);
       setLayoutPrefs((prev) => {
         const nextVal = typeof updater === "function" ? updater(prev.topRibbon) : updater;
         const next = { ...prev, topRibbon: nextVal };
@@ -478,26 +477,12 @@ export function CncTab({
   );
 
   const toggleFullBoard = useCallback(() => {
-    setFullBoard((active) => {
-      if (!active) {
-        preFullBoardPrefsRef.current = layoutPrefs;
-        const hidden: CncLayoutPrefs = {
-          topRibbon: false,
-          leftTree: false,
-          rightInspector: false,
-          bottomPanel: false,
-          cutBannerExpanded: false,
-        };
-        setLayoutPrefs(hidden);
-        return true;
-      }
-      const restore = preFullBoardPrefsRef.current ?? loadCncLayoutPrefs();
-      preFullBoardPrefsRef.current = null;
-      setLayoutPrefs(restore);
-      saveCncLayoutPrefs(restore);
-      return false;
-    });
-  }, [layoutPrefs]);
+    if (onToggleAppTopBarHidden) {
+      onToggleAppTopBarHidden();
+    } else {
+      setCncFullscreen((active) => !active);
+    }
+  }, [onToggleAppTopBarHidden]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -4384,7 +4369,7 @@ export function CncTab({
     validationReport.warnings.some((w) => mapValidationStepToPrimary(w.stepTarget) === s);
   const ptpCandidates = partsForNesting.length ? partsForNesting : machinableParts;
   const ptpIdx = activePtpPart ? Math.max(0, ptpCandidates.findIndex((p) => partCanonicalKey(p) === partCanonicalKey(activePtpPart))) : 0;
-  const immersiveSimActive = fullBoard;
+  const immersiveSimActive = false;
   const hasCutInfo =
     workflowMode === "nesting" &&
     (cutState.frozenSheets.length > 0 || cutState.stagedCutKeys.length > 0 || liveCutDiff.warnings.length > 0);
@@ -4392,27 +4377,14 @@ export function CncTab({
   return (
     <div
       className={
-        cncFullscreen
+        standaloneFullscreen
           ? "cad-pane fixed inset-0 z-[135] flex flex-col overflow-hidden bg-[#f5f1ea] dark:bg-[#171512]"
           : "cad-pane relative flex flex-1 min-h-0 flex-col lg:overflow-hidden bg-[#f5f1ea] dark:bg-[#171512] anim-rise"
       }
-      role={cncFullscreen ? "dialog" : undefined}
-      aria-modal={cncFullscreen ? true : undefined}
-      aria-label={cncFullscreen ? "Fullscreen CNC Output Workspace" : undefined}
+      role={standaloneFullscreen ? "dialog" : undefined}
+      aria-modal={standaloneFullscreen ? true : undefined}
+      aria-label={standaloneFullscreen ? "Fullscreen CNC Output Workspace" : undefined}
     >
-      {/* Floating exit button when Full Board focus mode is active */}
-      {fullBoard && !cncFullscreen && (
-        <div className="fixed right-4 top-16 z-40 flex items-center gap-1.5 rounded-md border border-slate-300/90 dark:border-white/[0.18] bg-white/95 dark:bg-[#1a1714]/95 px-2.5 py-1 shadow-lg backdrop-blur-sm">
-          <button
-            type="button"
-            onClick={toggleFullBoard}
-            className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-ink-100 hover:text-sky-700 dark:hover:text-sky-300 whitespace-nowrap"
-            title="Restore CNC toolbars and panels (F)"
-          >
-            <Minimize2 size={12} /> Show Bars (F)
-          </button>
-        </div>
-      )}
       {/* Studio Command Header */}
       {!immersiveSimActive && (
       <div className="shrink-0 border-b border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#1a1714] px-3 py-2 space-y-1.5">
@@ -4714,10 +4686,14 @@ export function CncTab({
               <button
                 type="button"
                 onClick={toggleFullBoard}
-                className="inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-medium text-ink-300 hover:text-ink-100 whitespace-nowrap shrink-0 transition-colors"
-                title="Full Board focus mode — hides all bars (F)"
+                className={`inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  isFullscreen
+                    ? "bg-white dark:bg-[#23201b] text-sky-700 dark:text-sky-300 shadow-xs"
+                    : "text-ink-300 hover:text-ink-100"
+                }`}
+                title={isFullscreen ? "Show top bar (F / Esc)" : "Fullscreen — hide only the top bar (F)"}
               >
-                <Maximize2 size={11} /> Full
+                {isFullscreen ? <><Minimize2 size={11} /> Exit Full</> : <><Maximize2 size={11} /> Full</>}
               </button>
             </div>
             )}
@@ -5274,7 +5250,7 @@ export function CncTab({
       )}
 
       {/* Collapsible Cut-Sheet Banner & Per-Cabinet Status Summary */}
-      {!fullBoard && hasCutInfo && (
+      {hasCutInfo && (
         <div className="shrink-0 border-b border-amber-500/35 bg-amber-50/75 dark:bg-amber-500/[0.08]">
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1 text-[11px] text-amber-950 dark:text-amber-100">
             <button
@@ -5783,8 +5759,8 @@ export function CncTab({
           totalPasses={totalPasses}
           placementMessage={placementMessage}
           immersiveSimLayout={false}
-          isFullscreen={cncFullscreen}
-          onToggleFullscreen={() => setCncFullscreen((v) => !v)}
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={toggleFullBoard}
           onValidateProgram={handleValidateProgram}
           validationBadgeStatus={validationBadgeStatus}
           previewTruthLabel={useSimBackplot ? "G-Code Verified" : "CAM Preview"}
@@ -6302,7 +6278,7 @@ export function CncTab({
       />
       {pendingDeleteSheet && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[1px] p-4"
+          className="fixed inset-0 z-[150] flex items-center justify-center bg-black/55 backdrop-blur-[1px] p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-sheet-modal-title"

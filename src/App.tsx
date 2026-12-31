@@ -556,7 +556,6 @@ export default function App() {
   const [explorerCollapsed, setExplorerCollapsed] = useState(false);
   const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
   const [tabsHidden, setTabsHidden] = useState(false);
-  const prevExplorerCollapsedRef = useRef(false);
   const [checkedCabinetIds, setCheckedCabinetIds] = useState<Set<string>>(() => new Set());
   const [cutListOnlyChecked, setCutListOnlyChecked] = useState(false);
   const uiDensity = useUiDensity();
@@ -3151,16 +3150,8 @@ export default function App() {
   }, [cabinets, navigateToLegacyTab, uiDensity, uiTheme]);
 
   const toggleTabsHidden = useCallback(() => {
-    setTabsHidden((prev) => {
-      if (!prev) {
-        prevExplorerCollapsedRef.current = explorerCollapsed;
-        setExplorerCollapsed(true);
-        return true;
-      }
-      setExplorerCollapsed(prevExplorerCollapsedRef.current);
-      return false;
-    });
-  }, [explorerCollapsed]);
+    setTabsHidden((prev) => !prev);
+  }, []);
 
   useEffect(() => {
     if (!tabsHidden) return;
@@ -3170,7 +3161,6 @@ export default function App() {
       if (document.querySelector('[data-esc-layer], [role="dialog"][aria-modal="true"]')) return;
       e.preventDefault();
       setTabsHidden(false);
-      setExplorerCollapsed(prevExplorerCollapsedRef.current);
     };
     window.addEventListener("keydown", onEscRestore);
     return () => window.removeEventListener("keydown", onEscRestore);
@@ -3724,17 +3714,17 @@ export default function App() {
         </div>
       )}
 
-      {/* Floating restore pill when top tabs & header are hidden */}
+      {/* Floating restore pill when top bar is hidden */}
       {tabsHidden && (
         <button
           type="button"
           onClick={toggleTabsHidden}
-          title="Restore top menu, tabs, and sidebar (Esc)"
-          aria-label="Show tabs and top bars"
+          title="Restore top bar (Esc)"
+          aria-label="Show top bar"
           className="fixed right-3 top-2 z-50 inline-flex items-center gap-1.5 rounded-full border border-slate-300/90 dark:border-white/20 bg-white/90 dark:bg-[#0b1424]/90 px-3 py-1.5 text-[11.5px] font-semibold text-slate-800 dark:text-slate-100 shadow-lg backdrop-blur-sm hover:border-sky-500 hover:text-sky-700 dark:hover:border-sky-400 dark:hover:text-sky-300 transition-colors"
         >
           <Minimize2 size={13} />
-          <span>Show Tabs</span>
+          <span>Show Top Bar</span>
         </button>
       )}
 
@@ -4009,7 +3999,7 @@ export default function App() {
                     <button type="button" onClick={() => { setCadMenuOpen(null); setInspectorCollapsed((v) => !v); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>Right Properties Dock</span><span>{inspectorCollapsed ? "Show" : "Hide"}</span></button>
                     <div className="my-1 border-t border-slate-200 dark:border-white/[0.06]" />
                     <button type="button" onClick={() => { setCadMenuOpen(null); setGuidedMode(!guidedMode); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>Step-by-Step Guide</span><span>{guidedMode ? "Hide" : "Show"}</span></button>
-                    <button type="button" onClick={() => { setCadMenuOpen(null); toggleTabsHidden(); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>Fullscreen (Hide Bars)</span><span>{tabsHidden ? "Show" : "Hide"}</span></button>
+                    <button type="button" onClick={() => { setCadMenuOpen(null); toggleTabsHidden(); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>Fullscreen (Hide Top Bar)</span><span>{tabsHidden ? "Show" : "Hide"}</span></button>
                     <div className="my-1 border-t border-slate-200 dark:border-white/[0.06]" />
                     <button type="button" onClick={() => { setCadMenuOpen(null); navigateToLegacyTab("settings"); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>Display Density…</span><span className="text-[10.5px] capitalize text-ink-400">{uiDensity}</span></button>
                   </div>
@@ -5086,6 +5076,8 @@ export default function App() {
               savedNestingScope={userLsKey}
               onGoToNesting={() => navigateToLegacyTab("nest")}
               onGoToCnc={() => navigateToLegacyTab("cnc")}
+              appTopBarHidden={tabsHidden}
+              onToggleAppTopBarHidden={toggleTabsHidden}
             />
           )}
 
@@ -5161,6 +5153,8 @@ export default function App() {
               savedNestingScope={userLsKey}
               project={project}
               setProject={setProjectState}
+              appTopBarHidden={tabsHidden}
+              onToggleAppTopBarHidden={toggleTabsHidden}
             />
           )}
 
