@@ -63,6 +63,7 @@ import {
   type RotationOverrides,
   type SizeOverrides,
   type SkipNestOverrides,
+  type SkipNestSourceOverrides,
 } from "../lib/model";
 import { applyManualPlacementsToGroups, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, effectiveRotDeg, ensureSheetBitMeta, findPullInsidePosition, isCncPlacementLocked, isSpareToeKickPart, measureSheetMinPartGapMm, nestingPartsSig, nestingSettingsSig, primeNestCache, resolveSheetCutParams, roundMm2, runNesting, snapFreePlacementPosition, solveManualMoveWithPush, type NestGroup, type NestRunProgress, type PushedNeighborMove, type RotDeg, type Sheet, type SheetPlacementAudit } from "../lib/nesting";
 import { buildDrawerGrooveFixPatch } from "../lib/drawerGrooveOrientation";
@@ -218,6 +219,8 @@ export function CncTab({
   rotation = {},
   skipNest = {},
   setSkipNest,
+  skipNestSource = {},
+  setSkipNestSource,
   sizeOverride = {},
   cutListOverrides = {},
   manualSheetPlacements = {},
@@ -235,6 +238,8 @@ export function CncTab({
   rotation?: RotationOverrides;
   skipNest?: SkipNestOverrides;
   setSkipNest?: (fn: (s: SkipNestOverrides) => SkipNestOverrides) => void;
+  skipNestSource?: SkipNestSourceOverrides;
+  setSkipNestSource?: (fn: (s: SkipNestSourceOverrides) => SkipNestSourceOverrides) => void;
   sizeOverride?: SizeOverrides;
   cutListOverrides?: CutListOverrides;
   manualSheetPlacements?: ManualSheetPlacementMap;
@@ -1428,6 +1433,7 @@ export function CncTab({
       groups: baseGroups,
       targetGroupKey: activeGroup.key,
       skipNest,
+      skipNestSource,
       manualSheetPlacements: safeManualPlacements,
       fallbackParts: allCanonicalParts,
     });
@@ -1442,6 +1448,7 @@ export function CncTab({
     lastAutoSigRef.current = nextAutoSig;
 
     setSkipNest(() => res.nextSkipNest);
+    setSkipNestSource?.(() => res.nextSkipNestSource);
     if (setManualSheetPlacements && res.manualChanged) {
       setManualSheetPlacements(() => res.nextManualPlacements);
     }
@@ -1458,20 +1465,22 @@ export function CncTab({
     setNestProgress((prev) => ({
       ...prev,
       groups: res.nextGroups,
-      phase: `Moved ${res.movedRows} unplaced part${res.movedRows === 1 ? "" : "s"} to Cut List (Cut) — skipped from NC export.`,
+      phase: `Moved ${res.movedRows} unplaced part${res.movedRows === 1 ? "" : "s"} to Removed from NC — skipped from NC export.`,
     }));
     const extra = res.removedPlacedCopies > 0 ? ` (${res.removedPlacedCopies} matching sheet copy removed)` : "";
     emitToast(
-      `Moved ${res.movedRows} unplaced part${res.movedRows === 1 ? "" : "s"} to Cut List (Cut) & excluded from NC export${extra}.`,
+      `Moved ${res.movedRows} unplaced part${res.movedRows === 1 ? "" : "s"} to Removed from NC & excluded from NC export${extra}.`,
       "ok",
       { actionLabel: "Undo", undoGlobal: true },
     );
   }, [
     setSkipNest,
+    setSkipNestSource,
     activeGroup,
     groups,
     nestProgress.groups,
     skipNest,
+    skipNestSource,
     safeManualPlacements,
     allCanonicalParts,
     pushUndo,

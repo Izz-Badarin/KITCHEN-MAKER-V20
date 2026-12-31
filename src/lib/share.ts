@@ -17,6 +17,8 @@ export interface SharePayload {
   rotation?: unknown;
   /** per-part nesting exclusions (optional — old links predate it) */
   skipNest?: unknown;
+  /** per-part skip origin: manual cut vs removed from NC (optional — old links predate it) */
+  skipNestSource?: unknown;
   /** per-part nest-only size overrides (optional — old links predate it) */
   sizeOverride?: unknown;
   /** cut-list number and quantity edits (optional — old links predate it) */

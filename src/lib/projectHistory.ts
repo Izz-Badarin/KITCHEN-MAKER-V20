@@ -279,6 +279,7 @@ export interface ProjectSnapshotLike {
   grain?: unknown;
   rotation?: unknown;
   skipNest?: unknown;
+  skipNestSource?: unknown;
   sizeOverride?: unknown;
   cutListOverrides?: unknown;
   manualSheetPlacements?: unknown;
@@ -431,6 +432,7 @@ export function deriveProjectHistoryChange(
     changed(prev.grain, next.grain) ||
     changed(prev.rotation, next.rotation) ||
     changed(prev.skipNest, next.skipNest) ||
+    changed(prev.skipNestSource, next.skipNestSource) ||
     changed(prev.sizeOverride, next.sizeOverride) ||
     changed(prev.cutListOverrides, next.cutListOverrides)
   ) {

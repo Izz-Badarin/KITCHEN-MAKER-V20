@@ -105,6 +105,7 @@ import {
   type RotationOverrides,
   type SizeOverrides,
   type SkipNestOverrides,
+  type SkipNestSourceOverrides,
 } from "./lib/model";
 import { defaultCornerSpec } from "./lib/cornerGeometry";
 import { download, downloadRaw, readProjectFile, type ProjectFileData } from "./lib/export";
@@ -293,6 +294,7 @@ interface PersistState {
   grain: GrainOverrides;
   rotation: RotationOverrides;
   skipNest: SkipNestOverrides;
+  skipNestSource: SkipNestSourceOverrides;
   sizeOverride: SizeOverrides;
   cutListOverrides: CutListOverrides;
   manualSheetPlacements: ManualSheetPlacementMap;
@@ -366,6 +368,7 @@ function parsePersisted(raw: string | null): PersistState | null {
       grain: data.grain && typeof data.grain === "object" ? data.grain : {},
       rotation: data.rotation && typeof data.rotation === "object" ? data.rotation : {},
       skipNest: data.skipNest && typeof data.skipNest === "object" ? data.skipNest : {},
+      skipNestSource: data.skipNestSource && typeof data.skipNestSource === "object" ? data.skipNestSource : {},
       sizeOverride: data.sizeOverride && typeof data.sizeOverride === "object" ? data.sizeOverride : {},
       cutListOverrides: data.cutListOverrides && typeof data.cutListOverrides === "object" ? data.cutListOverrides : {},
       manualSheetPlacements:
@@ -462,6 +465,7 @@ function freshStateForUser(user?: User | null): PersistState {
     grain: {},
     rotation: {},
     skipNest: {},
+    skipNestSource: {},
     sizeOverride: {},
     cutListOverrides: {},
     manualSheetPlacements: {},
@@ -520,6 +524,7 @@ export default function App() {
   const [grain, setGrainState] = useState<GrainOverrides>(boot.state.grain);
   const [rotation, setRotationState] = useState<RotationOverrides>(boot.state.rotation);
   const [skipNest, setSkipNestState] = useState<SkipNestOverrides>(boot.state.skipNest);
+  const [skipNestSource, setSkipNestSourceState] = useState<SkipNestSourceOverrides>(boot.state.skipNestSource);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [viewGroupFilter, setViewGroupFilter] = useState<ViewGroupFilter>("all");
   useEffect(() => {
@@ -976,6 +981,11 @@ export default function App() {
       if (data.grain && typeof data.grain === "object") setGrainState(data.grain as GrainOverrides);
       if (data.rotation && typeof data.rotation === "object") setRotationState(data.rotation as RotationOverrides);
       if (data.skipNest && typeof data.skipNest === "object") setSkipNestState(data.skipNest as SkipNestOverrides);
+      setSkipNestSourceState(
+        data.skipNestSource && typeof data.skipNestSource === "object"
+          ? (data.skipNestSource as SkipNestSourceOverrides)
+          : {},
+      );
       if (data.sizeOverride && typeof data.sizeOverride === "object") setSizeOverrideState(data.sizeOverride as SizeOverrides);
       setCutListOverridesState(data.cutListOverrides && typeof data.cutListOverrides === "object" ? (data.cutListOverrides as CutListOverrides) : {});
       setManualSheetPlacementsState(data.manualSheetPlacements && typeof data.manualSheetPlacements === "object" ? (data.manualSheetPlacements as ManualSheetPlacementMap) : {});
@@ -1010,6 +1020,7 @@ export default function App() {
           grain,
           rotation,
           skipNest,
+          skipNestSource,
           sizeOverride,
           cutListOverrides,
           manualSheetPlacements,
@@ -1062,6 +1073,7 @@ export default function App() {
               grain,
               rotation,
               skipNest,
+              skipNestSource,
               sizeOverride,
               cutListOverrides,
               manualSheetPlacements,
@@ -1071,7 +1083,7 @@ export default function App() {
       }
     }, 1000);
     return () => clearTimeout(t);
-  }, [settings, cabinets, project, customers, library, grain, rotation, skipNest, sizeOverride, cutListOverrides, manualSheetPlacements, userLsKey, activeUserId]);
+  }, [settings, cabinets, project, customers, library, grain, rotation, skipNest, skipNestSource, sizeOverride, cutListOverrides, manualSheetPlacements, userLsKey, activeUserId]);
 
   const idbRecoveredRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1102,6 +1114,7 @@ export default function App() {
             grain: parsed.grain,
             rotation: parsed.rotation,
             skipNest: parsed.skipNest,
+            skipNestSource: parsed.skipNestSource,
             sizeOverride: parsed.sizeOverride,
             cutListOverrides: parsed.cutListOverrides,
             manualSheetPlacements: parsed.manualSheetPlacements,
@@ -1115,6 +1128,7 @@ export default function App() {
           setGrainState(parsed.grain);
           setRotationState(parsed.rotation);
           setSkipNestState(parsed.skipNest);
+          setSkipNestSourceState(parsed.skipNestSource);
           setSizeOverrideState(parsed.sizeOverride);
           setCutListOverridesState(parsed.cutListOverrides);
           setManualSheetPlacementsState(parsed.manualSheetPlacements);
@@ -1148,11 +1162,12 @@ export default function App() {
     grain,
     rotation,
     skipNest,
+    skipNestSource,
     sizeOverride,
     cutListOverrides,
     manualSheetPlacements,
   });
-  stateRef.current = { settings, cabinets, project, customers, library, grain, rotation, skipNest, sizeOverride, cutListOverrides, manualSheetPlacements };
+  stateRef.current = { settings, cabinets, project, customers, library, grain, rotation, skipNest, skipNestSource, sizeOverride, cutListOverrides, manualSheetPlacements };
 
   const activeUser = useMemo(() => users.find((u) => u.id === activeUserId) ?? null, [users, activeUserId]);
   const activeUserRef = useRef<User | null>(activeUser);
@@ -1317,6 +1332,7 @@ export default function App() {
     grain: GrainOverrides;
     rotation: RotationOverrides;
     skipNest: SkipNestOverrides;
+    skipNestSource: SkipNestSourceOverrides;
     sizeOverride: SizeOverrides;
     cutListOverrides: CutListOverrides;
     manualSheetPlacements: ManualSheetPlacementMap;
@@ -1480,6 +1496,7 @@ export default function App() {
     grain,
     rotation,
     skipNest,
+    skipNestSource,
     sizeOverride,
     cutListOverrides,
     manualSheetPlacements,
@@ -1508,6 +1525,7 @@ export default function App() {
       setGrainState(restored.grain);
       setRotationState(restored.rotation);
       setSkipNestState(restored.skipNest);
+      setSkipNestSourceState(restored.skipNestSource);
       setSizeOverrideState(restored.sizeOverride);
       setCutListOverridesState(restored.cutListOverrides);
       setManualSheetPlacementsState(restored.manualSheetPlacements);
@@ -1592,6 +1610,7 @@ export default function App() {
       setGrainState(st.grain);
       setRotationState(st.rotation);
       setSkipNestState(st.skipNest);
+      setSkipNestSourceState(st.skipNestSource);
       setSizeOverrideState(st.sizeOverride);
       setCutListOverridesState(st.cutListOverrides);
       setManualSheetPlacementsState(st.manualSheetPlacements);
@@ -1662,6 +1681,7 @@ export default function App() {
         grain: {},
         rotation: {},
         skipNest: {},
+        skipNestSource: {},
         sizeOverride: {},
         cutListOverrides: {},
         manualSheetPlacements: {},
@@ -2050,6 +2070,14 @@ export default function App() {
         }
         return next;
       });
+      setSkipNestSourceState((prev) => {
+        const next = { ...prev };
+        for (const id of targetIds) {
+          if (allAlreadyCut) delete next[id];
+          else next[id] = "manual";
+        }
+        return next;
+      });
       showToast(
         allAlreadyCut
           ? `Restored ${pieces} piece${pieces === 1 ? "" : "s"} in ${grp.name} to To Cut.`
@@ -2329,6 +2357,7 @@ export default function App() {
             grain,
             rotation,
             skipNest,
+            skipNestSource,
             sizeOverride,
             cutListOverrides,
             manualSheetPlacements,
@@ -2344,6 +2373,7 @@ export default function App() {
       grain: {},
       rotation: {},
       skipNest: {},
+      skipNestSource: {},
       sizeOverride: {},
       cutListOverrides: {},
       manualSheetPlacements: {},
@@ -2354,6 +2384,7 @@ export default function App() {
     setGrainState({});
     setRotationState({});
     setSkipNestState({});
+    setSkipNestSourceState({});
     setSizeOverrideState({});
     setCutListOverridesState({});
     setManualSheetPlacementsState({});
@@ -2370,7 +2401,7 @@ export default function App() {
     setCadMenuOpen(null);
     setStartModeIsNew(true);
     setStartModeOpen(true);
-  }, [activeUserId, cabinets, customers, cutListOverrides, grain, library, manualSheetPlacements, panels.length, project, resetGlobalHistory, rotation, settings, sizeOverride, skipNest, userLsKey]);
+  }, [activeUserId, cabinets, customers, cutListOverrides, grain, library, manualSheetPlacements, panels.length, project, resetGlobalHistory, rotation, settings, sizeOverride, skipNest, skipNestSource, userLsKey]);
 
   const newProject = () => {
     const hasWork = cabinets.length > 0 || (project.name && project.name !== "Untitled Project") || panels.length > 0;
@@ -2448,6 +2479,7 @@ export default function App() {
           grain,
           rotation,
           skipNest,
+          skipNestSource,
           sizeOverride,
           cutListOverrides,
           manualSheetPlacements,
@@ -2498,6 +2530,7 @@ export default function App() {
         grain,
         rotation,
         skipNest,
+        skipNestSource,
         sizeOverride,
         cutListOverrides,
         manualSheetPlacements,
@@ -2564,6 +2597,7 @@ export default function App() {
     setGrainState((data.grain ?? {}) as GrainOverrides);
     setRotationState((data.rotation ?? {}) as RotationOverrides);
     setSkipNestState((data.skipNest ?? {}) as SkipNestOverrides);
+    setSkipNestSourceState((data.skipNestSource ?? {}) as SkipNestSourceOverrides);
     setSizeOverrideState((data.sizeOverride ?? {}) as SizeOverrides);
     setCutListOverridesState((data.cutListOverrides ?? {}) as CutListOverrides);
     setManualSheetPlacementsState((data.manualSheetPlacements ?? {}) as ManualSheetPlacementMap);
@@ -2667,6 +2701,7 @@ export default function App() {
         grain,
         rotation,
         skipNest,
+        skipNestSource,
         sizeOverride,
         cutListOverrides,
         manualSheetPlacements,
@@ -2681,7 +2716,7 @@ export default function App() {
     } finally {
       setCloudBusy(false);
     }
-  }, [cabinets, cloudProjectsOpen, cutListOverrides, firebaseUser, grain, handleCloudSignIn, manualSheetPlacements, project, rotation, settings, showToast, sizeOverride, skipNest]);
+  }, [cabinets, cloudProjectsOpen, cutListOverrides, firebaseUser, grain, handleCloudSignIn, manualSheetPlacements, project, rotation, settings, showToast, sizeOverride, skipNest, skipNestSource]);
 
   const handleOpenCloudProjects = useCallback(async () => {
     if (!firebaseUser) {
@@ -2722,6 +2757,7 @@ export default function App() {
           setGrainState(res.overrides?.grain ?? {});
           setRotationState(res.overrides?.rotation ?? {});
           setSkipNestState(res.overrides?.skipNest ?? {});
+          setSkipNestSourceState(res.overrides?.skipNestSource ?? {});
           setSizeOverrideState(res.overrides?.sizeOverride ?? {});
           setCutListOverridesState(res.overrides?.cutListOverrides ?? {});
           setManualSheetPlacementsState(res.overrides?.manualSheetPlacements ?? {});
@@ -4933,6 +4969,8 @@ export default function App() {
               setRotation={setRotationState}
               skipNest={skipNest}
               setSkipNest={setSkipNestState}
+              skipNestSource={skipNestSource}
+              setSkipNestSource={setSkipNestSourceState}
               sizeOverride={sizeOverride}
               setSizeOverride={setSizeOverrideState}
               cutListOverrides={cutListOverrides}
@@ -4965,6 +5003,8 @@ export default function App() {
               rotation={rotation}
               skipNest={skipNest}
               setSkipNest={setSkipNestState}
+              skipNestSource={skipNestSource}
+              setSkipNestSource={setSkipNestSourceState}
               sizeOverride={sizeOverride}
               cutListOverrides={cutListOverrides}
               setCutListOverrides={setCutListOverridesState}
@@ -5058,6 +5098,8 @@ export default function App() {
               rotation={rotation}
               skipNest={skipNest}
               setSkipNest={setSkipNestState}
+              skipNestSource={skipNestSource}
+              setSkipNestSource={setSkipNestSourceState}
               sizeOverride={sizeOverride}
               cutListOverrides={cutListOverrides}
               manualSheetPlacements={manualSheetPlacements}

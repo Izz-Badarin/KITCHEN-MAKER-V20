@@ -32,6 +32,7 @@ import type {
   RotationOverrides,
   SizeOverrides,
   SkipNestOverrides,
+  SkipNestSourceOverrides,
 } from "./model";
 
 export const isCloudSupported = (): boolean =>
@@ -225,6 +226,7 @@ export interface CloudProjectOverrides {
   grain?: GrainOverrides;
   rotation?: RotationOverrides;
   skipNest?: SkipNestOverrides;
+  skipNestSource?: SkipNestSourceOverrides;
   sizeOverride?: SizeOverrides;
   cutListOverrides?: CutListOverrides;
   manualSheetPlacements?: ManualSheetPlacementMap;
@@ -268,6 +270,7 @@ export async function saveProjectToCloud(
         grain: overrides.grain ?? {},
         rotation: overrides.rotation ?? {},
         skipNest: overrides.skipNest ?? {},
+        skipNestSource: overrides.skipNestSource ?? {},
         sizeOverride: overrides.sizeOverride ?? {},
         cutListOverrides: overrides.cutListOverrides ?? {},
         manualSheetPlacements: overrides.manualSheetPlacements ?? {},
@@ -397,6 +400,7 @@ export async function loadProjectFromCloud(
         grain: rawOverrides.grain ?? {},
         rotation: rawOverrides.rotation ?? {},
         skipNest: rawOverrides.skipNest ?? {},
+        skipNestSource: rawOverrides.skipNestSource ?? {},
         sizeOverride: rawOverrides.sizeOverride ?? {},
         cutListOverrides: rawOverrides.cutListOverrides ?? {},
         manualSheetPlacements: rawOverrides.manualSheetPlacements ?? {},

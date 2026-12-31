@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, CheckCircle2, ChevronDown, Circle, Compass, Copy, Download, FileSpreadsheet, FileText, LayoutList, Pencil, Plus, Printer, Search, Tags, Trash2, Lock, RotateCw, X } from "lucide-react";
 import type { Cabinet, PanelItem, ProjectInfo, Settings } from "../types";
 import { MATERIAL_LABEL } from "../types";
-import { allProjectPartsMerged, bandLengthMm, bandStr, isCorner, partToggleId, type CutListOverrides, type GrainOverrides, type RotationOverrides, type SizeOverrides, type SkipNestOverrides } from "../lib/model";
+import { allProjectPartsMerged, bandLengthMm, bandStr, getPartCutOrigin, isCorner, partToggleId, type CutListOverrides, type GrainOverrides, type RotationOverrides, type SizeOverrides, type SkipNestOverrides, type SkipNestSourceOverrides } from "../lib/model";
 import { partMatName, plyMaterialById } from "../lib/defaults";
 import { cutListCsv, cutListHtml, cutPartsLogCsv, cutPartsLogHtml, download, openPrintWindow, shopDrawingHtml } from "../lib/export";
 import { getCabinetGroups } from "../lib/cabinetGroups";
@@ -61,6 +61,8 @@ export function CutListTab({
   rotation = {},
   skipNest = {},
   setSkipNest,
+  skipNestSource = {},
+  setSkipNestSource,
   sizeOverride = {},
   setSizeOverride,
   cutListOverrides = {},
@@ -85,6 +87,8 @@ export function CutListTab({
   setRotation?: (fn: (r: RotationOverrides) => RotationOverrides) => void;
   skipNest: SkipNestOverrides;
   setSkipNest: (fn: (s: SkipNestOverrides) => SkipNestOverrides) => void;
+  skipNestSource?: SkipNestSourceOverrides;
+  setSkipNestSource?: (fn: (s: SkipNestSourceOverrides) => SkipNestSourceOverrides) => void;
   sizeOverride: SizeOverrides;
   setSizeOverride: (fn: (s: SizeOverrides) => SizeOverrides) => void;
   cutListOverrides?: CutListOverrides;
@@ -117,7 +121,7 @@ export function CutListTab({
   }, [exportMenuOpen]);
   const [addPartOpen, setAddPartOpen] = useState(false);
   const [editingPanel, setEditingPanel] = useState<PanelItem | null>(null);
-  const [filterCutStatus, setFilterCutStatus] = useState<"all" | "remaining" | "cut">("remaining");
+  const [filterCutStatus, setFilterCutStatus] = useState<"all" | "remaining" | "cut" | "nc-removed">("remaining");
   const openAddPartModal = () => {
     setEditingPanel(null);
     setAddPartOpen(true);
@@ -222,6 +226,12 @@ export function CutListTab({
       else n[cid] = true;
       return n;
     });
+    setSkipNestSource?.((s) => {
+      const n = { ...s };
+      if (willBeCut) n[cid] = "manual";
+      else delete n[cid];
+      return n;
+    });
     const label = partName ? `“${partName}”` : "Part";
     if (willBeCut) {
       emitToast(`${label} moved to Cut Parts & removed from nesting`, "ok", { actionLabel: "Undo", undoGlobal: true });
@@ -305,13 +315,14 @@ export function CutListTab({
       if (filterCabType !== "all" && !matchesCabType(p.cabId, filterCabType)) return false;
       if (filterMat !== "all" && p.material + "@" + p.thickness + "@" + (p.matId ?? "def") !== filterMat) return false;
       if (filterCutStatus === "cut" && !p.skipNest) return false;
+      if (filterCutStatus === "nc-removed" && getPartCutOrigin(p, skipNestSource, skipNest) !== "nc-removed") return false;
       if (filterCutStatus === "remaining" && p.skipNest) return false;
       if (!q) return true;
       const numStr = String(p.partNumber ?? autoPartNumber.get(partToggleId(p)) ?? "");
       const cabTypeStr = cabById.has(p.cabId) ? getCabinetTypeLabel(cabById.get(p.cabId)!.type) : "";
       return `${numStr} ${p.groupName ?? ""} ${p.cabName} ${cabTypeStr} ${p.name} ${p.note}`.toLowerCase().includes(q);
     });
-  }, [parts, filterGroup, filterCab, filterCabType, filterMat, filterCutStatus, searchQuery, autoPartNumber, onlyChecked, checkedIds, cabById]);
+  }, [parts, filterGroup, filterCab, filterCabType, filterMat, filterCutStatus, searchQuery, autoPartNumber, onlyChecked, checkedIds, cabById, skipNestSource, skipNest]);
   const matOptions = (() => {
     const seen = new Map<string, string>();
     filtered.forEach((p) => {
@@ -407,10 +418,17 @@ export function CutListTab({
   const lockedCount = filtered.filter((p) => p.grain).length;
   const rotatedCount = filtered.filter((p) => p.note.includes("manual 90°")).length;
   const excludedInViewPieces = filtered.reduce((a, p) => a + (p.skipNest ? p.qty : 0), 0);
+  const manualCutInViewPieces = filtered.reduce((a, p) => a + (getPartCutOrigin(p, skipNestSource, skipNest) === "manual" ? p.qty : 0), 0);
+  const ncRemovedInViewPieces = filtered.reduce((a, p) => a + (getPartCutOrigin(p, skipNestSource, skipNest) === "nc-removed" ? p.qty : 0), 0);
   const totalPiecesAll = parts.reduce((a, p) => a + p.qty, 0);
-  const cutTotalPieces = parts.reduce((a, p) => a + (p.skipNest ? p.qty : 0), 0);
+  const manualCutParts = parts.filter((p) => getPartCutOrigin(p, skipNestSource, skipNest) === "manual");
+  const ncRemovedParts = parts.filter((p) => getPartCutOrigin(p, skipNestSource, skipNest) === "nc-removed");
+  const manualCutTotalPieces = manualCutParts.reduce((a, p) => a + p.qty, 0);
+  const ncRemovedTotalPieces = ncRemovedParts.reduce((a, p) => a + p.qty, 0);
+  const ncRemovedTotalRows = ncRemovedParts.length;
+  const cutTotalPieces = manualCutTotalPieces + ncRemovedTotalPieces;
   const toCutTotalPieces = totalPiecesAll - cutTotalPieces;
-  const cutTotalRows = parts.filter((p) => p.skipNest).length;
+  const cutTotalRows = manualCutParts.length + ncRemovedTotalRows;
   const toCutTotalRows = parts.length - cutTotalRows;
   const overriddenCount = parts.filter((p) => p.sizeOverride).length;
   const overriddenInView = filtered.filter((p) => p.sizeOverride).length;
@@ -418,14 +436,19 @@ export function CutListTab({
   return (
     <div className="cad-pane shrink-0 rounded-[5px] border border-slate-200 dark:border-white/[0.08] overflow-hidden anim-rise">
       <div className="cad-pane-header flex-wrap gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <LayoutList size={15} className="text-sky-600 dark:text-sky-400" />
           <span className="font-display font-semibold text-ink-100">{t(lang, "cutList")}</span>
           <Chip tone="slate">{totalParts} pcs</Chip>
           <Chip tone="cobalt">{totalArea.toFixed(2)} m²</Chip>
-          {cutTotalPieces > 0 && (
-            <span title={`${cutTotalRows} of ${parts.length} merged rows marked cut`}>
-              <Chip tone="green">Cut: {cutTotalPieces}/{totalPiecesAll} pcs</Chip>
+          {manualCutTotalPieces > 0 && (
+            <span title={`${manualCutParts.length} of ${parts.length} merged rows marked cut by hand`}>
+              <Chip tone="green">Cut: {manualCutTotalPieces} pcs</Chip>
+            </span>
+          )}
+          {ncRemovedTotalPieces > 0 && (
+            <span title={`${ncRemovedTotalRows} of ${parts.length} merged rows removed from NC Output / deleted sheets`}>
+              <Chip tone="amber">Removed from NC: {ncRemovedTotalPieces} pcs</Chip>
             </span>
           )}
         </div>
@@ -480,14 +503,14 @@ export function CutListTab({
                 <div className="my-1 border-t border-slate-200 dark:border-white/[0.06]" />
                 <button
                   type="button"
-                  onClick={() => { setExportMenuOpen(false); download("cut-parts-log.csv", cutPartsLogCsv(cabinets, settings, grain, panels, rotation, sizeOverride, cutListOverrides, project, skipNest), "text/csv"); }}
+                  onClick={() => { setExportMenuOpen(false); download("cut-parts-log.csv", cutPartsLogCsv(cabinets, settings, grain, panels, rotation, sizeOverride, cutListOverrides, project, skipNest, skipNestSource), "text/csv"); }}
                   className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
                 >
                   <FileSpreadsheet size={13} /> Cut Log CSV
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setExportMenuOpen(false); openPrintWindow(cutPartsLogHtml(cabinets, settings, grain, panels, rotation, sizeOverride, cutListOverrides, project, skipNest)); }}
+                  onClick={() => { setExportMenuOpen(false); openPrintWindow(cutPartsLogHtml(cabinets, settings, grain, panels, rotation, sizeOverride, cutListOverrides, project, skipNest, skipNestSource)); }}
                   className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
                 >
                   <FileText size={13} /> Print Cut Log
@@ -535,6 +558,14 @@ export function CutListTab({
               badgeCls: "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200",
             },
             {
+              id: "nc-removed",
+              label: "Removed from NC",
+              count: ncRemovedTotalPieces,
+              rows: ncRemovedTotalRows,
+              activeCls: "border-amber-600 text-amber-800 bg-white dark:border-amber-400 dark:text-amber-300 dark:bg-[#0b121e]",
+              badgeCls: "bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200",
+            },
+            {
               id: "all",
               label: "All",
               count: totalPiecesAll,
@@ -560,6 +591,7 @@ export function CutListTab({
               }`}
             >
               {tab.id === "cut" && <CheckCircle2 size={13} className={active ? "text-emerald-600 dark:text-emerald-400" : "text-ink-400"} />}
+              {tab.id === "nc-removed" && <Circle size={12} className={active ? "text-amber-600 dark:text-amber-400" : "text-ink-400"} />}
               {tab.id === "remaining" && <Circle size={12} className={active ? "text-sky-600 dark:text-sky-400" : "text-ink-400"} />}
               <span>{tab.label}</span>
               <span className={`rounded-full px-1.5 py-0.2 font-mono text-[10.5px] font-bold tabular-nums ${active ? tab.badgeCls : "bg-slate-200/60 text-ink-300 dark:bg-white/[0.07] dark:text-ink-400"}`}>
@@ -577,8 +609,10 @@ export function CutListTab({
           {filterCutStatus === "remaining"
             ? "Active parts included in nesting & exports"
             : filterCutStatus === "cut"
-              ? "Marked cut — excluded from new nests & exports"
-              : "Combined view of all remaining and cut parts"}
+              ? "Grouped by Marked Cut by Hand first, then Removed from NC"
+              : filterCutStatus === "nc-removed"
+                ? "Deferred from NC Output or deleted sheets — excluded from NC export"
+                : "Combined view of all remaining, cut, and removed-from-NC parts"}
         </span>
       </div>
 
@@ -707,7 +741,12 @@ export function CutListTab({
               {byMat.some(([k]) => !collapsedGroups[k]) ? "Collapse all" : "Expand all"}
             </Btn>
           )}
-          {excludedInViewPieces > 0 && filterCutStatus === "all" && <Chip tone="green">Cut: {excludedInViewPieces} pcs</Chip>}
+          {excludedInViewPieces > 0 && filterCutStatus === "all" && (
+            <>
+              {manualCutInViewPieces > 0 && <Chip tone="green">Cut: {manualCutInViewPieces} pcs</Chip>}
+              {ncRemovedInViewPieces > 0 && <Chip tone="amber">Removed from NC: {ncRemovedInViewPieces} pcs</Chip>}
+            </>
+          )}
           {overriddenInView > 0 && (
             <span title="These parts are cut at edited sizes that don't match the 3D model — nesting/DXF show the override, drilling stays on the real geometry">
               <Chip tone="amber">Size override: {overriddenInView}</Chip>
@@ -730,7 +769,10 @@ export function CutListTab({
             const visibleCutCount = filtered.filter((p) => p.skipNest).length;
             const visibleCutPieces = filtered.reduce((a, p) => a + (p.skipNest ? p.qty : 0), 0);
             const allVisibleCut = visibleCount > 0 && visibleUncutCount === 0;
-            if (filterCutStatus === "cut") {
+            if (filterCutStatus === "cut" || filterCutStatus === "nc-removed") {
+              const scopeLabel = filterCutStatus === "nc-removed" ? "removed from NC" : "cut";
+              const totalScopeRows = filterCutStatus === "nc-removed" ? ncRemovedTotalRows : cutTotalRows;
+              const totalScopePieces = filterCutStatus === "nc-removed" ? ncRemovedTotalPieces : cutTotalPieces;
               return (
                 <>
                   <Btn
@@ -739,30 +781,53 @@ export function CutListTab({
                     disabled={visibleCutCount === 0}
                     onClick={() => {
                       if (visibleCutCount === 0) return;
+                      const ids = filtered.map(partToggleId);
                       setSkipNest((s) => {
                         const n = { ...s };
-                        filtered.forEach((p) => {
-                          delete n[partToggleId(p)];
+                        ids.forEach((id) => {
+                          delete n[id];
+                        });
+                        return n;
+                      });
+                      setSkipNestSource?.((s) => {
+                        const n = { ...s };
+                        ids.forEach((id) => {
+                          delete n[id];
                         });
                         return n;
                       });
                       emitToast(`Restored ${visibleCutPieces} visible piece(s) to To Cut & nesting`, "ok", { actionLabel: "Undo", undoGlobal: true });
                     }}
-                    title="Restore visible cut parts back to To Cut and nesting"
+                    title={`Restore visible ${scopeLabel} parts back to To Cut and nesting`}
                   >
                     <RotateCw size={12} /> Restore Visible ({visibleCutPieces} pcs)
                   </Btn>
-                  {cutTotalRows > visibleCutCount && (
+                  {totalScopeRows > visibleCutCount && (
                     <Btn
                       size="sm"
                       variant="ghost"
                       onClick={() => {
-                        setSkipNest(() => ({}));
-                        emitToast(`Restored all ${cutTotalPieces} cut piece(s) to To Cut & nesting`, "ok", { actionLabel: "Undo", undoGlobal: true });
+                        if (filterCutStatus === "nc-removed") {
+                          const ids = ncRemovedParts.map(partToggleId);
+                          setSkipNest((s) => {
+                            const n = { ...s };
+                            ids.forEach((id) => delete n[id]);
+                            return n;
+                          });
+                          setSkipNestSource?.((s) => {
+                            const n = { ...s };
+                            ids.forEach((id) => delete n[id]);
+                            return n;
+                          });
+                        } else {
+                          setSkipNest(() => ({}));
+                          setSkipNestSource?.(() => ({}));
+                        }
+                        emitToast(`Restored all ${totalScopePieces} ${scopeLabel} piece(s) to To Cut & nesting`, "ok", { actionLabel: "Undo", undoGlobal: true });
                       }}
-                      title="Restore every cut part across all filters back to To Cut and nesting"
+                      title={`Restore every ${scopeLabel} part across all filters back to To Cut and nesting`}
                     >
-                      Restore All ({cutTotalPieces} pcs)
+                      Restore All ({totalScopePieces} pcs)
                     </Btn>
                   )}
                 </>
@@ -776,19 +841,35 @@ export function CutListTab({
                 onClick={() => {
                   if (visibleCount === 0) return;
                   if (allVisibleCut) {
+                    const ids = filtered.map(partToggleId);
                     setSkipNest((s) => {
                       const n = { ...s };
-                      filtered.forEach((p) => {
-                        delete n[partToggleId(p)];
+                      ids.forEach((id) => {
+                        delete n[id];
+                      });
+                      return n;
+                    });
+                    setSkipNestSource?.((s) => {
+                      const n = { ...s };
+                      ids.forEach((id) => {
+                        delete n[id];
                       });
                       return n;
                     });
                     emitToast(`Restored ${visiblePieces} piece(s) back to To Cut & nesting`, "ok", { actionLabel: "Undo", undoGlobal: true });
                   } else {
+                    const uncutIds = filtered.filter((p) => !p.skipNest).map(partToggleId);
                     setSkipNest((s) => {
                       const n = { ...s };
                       filtered.forEach((p) => {
                         n[partToggleId(p)] = true;
+                      });
+                      return n;
+                    });
+                    setSkipNestSource?.((s) => {
+                      const n = { ...s };
+                      uncutIds.forEach((id) => {
+                        n[id] = "manual";
                       });
                       return n;
                     });
@@ -960,332 +1041,413 @@ export function CutListTab({
                   </tr>
                 </thead>
                 <tbody className="bg-white dark:bg-ink-850/60">
-                  {list.map((p, i) => {
-                    const id = partToggleId(p);
-                    const rotated = !!rotation[id];
-                    return (
-                      <tr
-                        key={id + i}
-                        className={p.skipNest ? "opacity-55 bg-emerald-50/40 dark:bg-emerald-500/[0.04]" : rotated ? "bg-cyan-50/80 dark:bg-cyan-400/[0.06]" : undefined}
-                        onContextMenu={(e) => {
-                          if ((e.target as HTMLElement)?.closest("input, textarea, select")) return;
-                          e.preventDefault();
-                          e.stopPropagation();
-                          const isCustomPanel = panels.some((pn) => pn.id === p.cabId);
-                          const hasOverride = Boolean(sizeOverride[id]);
-                          const dimsText = `${Math.round(p.h)}×${Math.round(p.w)} mm — ${p.name} (${p.cabName})`;
-                          const items: ContextMenuItem[] = [
-                            {
-                              id: `cut-toggle-${id}`,
-                              label: p.skipNest ? "Restore to To Cut" : "Mark Part as Cut",
-                              icon: p.skipNest ? <Circle size={13} /> : <CheckCircle2 size={13} />,
-                              onSelect: () => toggleSkipNest(id, p.name),
-                            },
-                            {
-                              id: `cut-grain-${id}`,
-                              label: grain[id] ? "Unlock Grain Direction" : "Lock Grain Direction",
-                              icon: <Lock size={13} />,
-                              checked: Boolean(grain[id]),
-                              onSelect: () =>
-                                setGrain((g) => {
-                                  const n = { ...g };
-                                  if (n[id]) delete n[id];
-                                  else n[id] = true;
-                                  return n;
-                                }),
-                            },
-                          ];
-                          if (setRotation) {
-                            items.push({
-                              id: `cut-rot-${id}`,
-                              label: rotated ? "Reset 90° Rotation" : "Rotate Part 90°",
-                              icon: <RotateCw size={13} />,
-                              checked: rotated,
-                              onSelect: () =>
-                                setRotation((r) => {
-                                  const n = { ...r };
-                                  if (n[id]) delete n[id];
-                                  else n[id] = true;
-                                  return n;
-                                }),
-                            });
+                  {(() => {
+                    const renderPartRow = (p: (typeof list)[number], i: number) => {
+                      const id = partToggleId(p);
+                      const rotated = !!rotation[id];
+                      const origin = getPartCutOrigin(p, skipNestSource, skipNest);
+                      const isNcRemoved = origin === "nc-removed";
+                      return (
+                        <tr
+                          key={id + i}
+                          className={
+                            isNcRemoved
+                              ? "opacity-75 bg-amber-50/55 dark:bg-amber-500/[0.06]"
+                              : p.skipNest
+                                ? "opacity-55 bg-emerald-50/40 dark:bg-emerald-500/[0.04]"
+                                : rotated
+                                  ? "bg-cyan-50/80 dark:bg-cyan-400/[0.06]"
+                                  : undefined
                           }
-                          if (hasOverride) {
-                            items.push({
-                              id: `cut-clear-ovr-${id}`,
-                              label: "Reset Size Override",
-                              icon: <X size={13} />,
-                              danger: true,
-                              confirmLabel: "Reset size override?",
-                              onSelect: () => clearSizeOverride(id),
-                            });
-                          }
-                          const savedMatch = onJumpToNestedSheet ? savedSheetByPartId.get(id) : undefined;
-                          if (savedMatch && onJumpToNestedSheet) {
-                            items.push({
-                              id: `cut-jump-sheet-${id}`,
-                              label: `Jump to Nested Sheet #${savedMatch.sheetIndex + 1}`,
-                              icon: <Compass size={13} />,
-                              onSelect: () => onJumpToNestedSheet({ ...savedMatch, partToggleId: id }),
-                            });
-                          }
-                          items.push(
-                            { kind: "separator", id: `cut-sep-util-${id}` },
-                            {
-                              id: `cut-copy-${id}`,
-                              label: "Copy Dimensions",
-                              icon: <Copy size={13} />,
-                              onSelect: () => {
-                                try {
-                                  navigator.clipboard?.writeText(dimsText);
-                                  emitToast(`Copied: ${dimsText}`, "ok");
-                                } catch {
-                                  emitToast(dimsText, "ok");
-                                }
-                              },
-                            },
-                          );
-                          if (isCustomPanel && setPanels) {
-                            items.push(
-                              { kind: "separator", id: `cut-sep-custom-${id}` },
+                          onContextMenu={(e) => {
+                            if ((e.target as HTMLElement)?.closest("input, textarea, select")) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const isCustomPanel = panels.some((pn) => pn.id === p.cabId);
+                            const hasOverride = Boolean(sizeOverride[id]);
+                            const dimsText = `${Math.round(p.h)}×${Math.round(p.w)} mm — ${p.name} (${p.cabName})`;
+                            const items: ContextMenuItem[] = [
                               {
-                                id: `cut-edit-custom-${id}`,
-                                label: "Edit Custom Part",
-                                icon: <Pencil size={13} />,
-                                onSelect: () => openEditPartModal(p.cabId),
+                                id: `cut-toggle-${id}`,
+                                label: p.skipNest ? "Restore to To Cut" : "Mark Part as Cut",
+                                icon: p.skipNest ? <Circle size={13} /> : <CheckCircle2 size={13} />,
+                                onSelect: () => toggleSkipNest(id, p.name),
                               },
                               {
-                                id: `cut-del-custom-${id}`,
-                                label: "Delete Custom Part",
-                                icon: <Trash2 size={13} />,
+                                id: `cut-grain-${id}`,
+                                label: grain[id] ? "Unlock Grain Direction" : "Lock Grain Direction",
+                                icon: <Lock size={13} />,
+                                checked: Boolean(grain[id]),
+                                onSelect: () =>
+                                  setGrain((g) => {
+                                    const n = { ...g };
+                                    if (n[id]) delete n[id];
+                                    else n[id] = true;
+                                    return n;
+                                  }),
+                              },
+                            ];
+                            if (setRotation) {
+                              items.push({
+                                id: `cut-rot-${id}`,
+                                label: rotated ? "Reset 90° Rotation" : "Rotate Part 90°",
+                                icon: <RotateCw size={13} />,
+                                checked: rotated,
+                                onSelect: () =>
+                                  setRotation((r) => {
+                                    const n = { ...r };
+                                    if (n[id]) delete n[id];
+                                    else n[id] = true;
+                                    return n;
+                                  }),
+                              });
+                            }
+                            if (hasOverride) {
+                              items.push({
+                                id: `cut-clear-ovr-${id}`,
+                                label: "Reset Size Override",
+                                icon: <X size={13} />,
                                 danger: true,
-                                confirmLabel: "Delete custom part?",
-                                onSelect: () => removeCustomPanel(p.cabId),
+                                confirmLabel: "Reset size override?",
+                                onSelect: () => clearSizeOverride(id),
+                              });
+                            }
+                            const savedMatch = onJumpToNestedSheet ? savedSheetByPartId.get(id) : undefined;
+                            if (savedMatch && onJumpToNestedSheet) {
+                              items.push({
+                                id: `cut-jump-sheet-${id}`,
+                                label: `Jump to Nested Sheet #${savedMatch.sheetIndex + 1}`,
+                                icon: <Compass size={13} />,
+                                onSelect: () => onJumpToNestedSheet({ ...savedMatch, partToggleId: id }),
+                              });
+                            }
+                            items.push(
+                              { kind: "separator", id: `cut-sep-util-${id}` },
+                              {
+                                id: `cut-copy-${id}`,
+                                label: "Copy Dimensions",
+                                icon: <Copy size={13} />,
+                                onSelect: () => {
+                                  try {
+                                    navigator.clipboard?.writeText(dimsText);
+                                    emitToast(`Copied: ${dimsText}`, "ok");
+                                  } catch {
+                                    emitToast(dimsText, "ok");
+                                  }
+                                },
                               },
                             );
-                          }
-                          openContextMenu({
-                            x: e.clientX,
-                            y: e.clientY,
-                            header: {
-                              title: p.name,
-                              subtitle: `${Math.round(p.h)}×${Math.round(p.w)} mm · ${p.cabName}`,
-                              badge: p.skipNest ? "Cut" : hasOverride ? "Override" : grain[id] ? "Grain" : undefined,
-                              badgeTone: p.skipNest ? "ok" : hasOverride ? "warn" : grain[id] ? "info" : "default",
-                            },
-                            items,
-                          });
-                        }}
-                      >
-                        <td className="!text-center">
-                          <button
-                            type="button"
-                            onClick={() => toggleSkipNest(id, p.name)}
-                            aria-label={p.skipNest ? `Restore ${p.name} back to To Cut and nesting` : `Mark ${p.name} as cut and move to Cut Parts`}
-                            aria-pressed={Boolean(p.skipNest)}
-                            title={p.skipNest ? "Marked as cut & excluded from nesting — click to restore to To Cut" : "Click to mark as cut, move to Cut Parts & remove from nesting"}
-                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
-                              p.skipNest
-                                ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300"
-                                : "border-slate-300 bg-white text-ink-300 hover:border-emerald-500/50 hover:text-emerald-700 dark:border-white/[0.12] dark:bg-ink-900 dark:hover:text-emerald-300"
-                            }`}
-                          >
-                            {p.skipNest ? <CheckCircle2 size={11} /> : <Circle size={11} />}
-                            {p.skipNest ? "Restore" : "Mark Cut"}
-                          </button>
-                        </td>
-                        <td>
-                          <input
-                            type="number"
-                            min={1}
-                            step={1}
-                            className="w-[58px] rounded-md border border-slate-300 dark:border-white/10 bg-white dark:bg-ink-900/80 px-1 py-0.5 text-right font-mono text-[12px] text-ink-100 focus:border-sky-500/70 dark:focus:border-sky-400/60 focus:outline-none"
-                            value={cutListDrafts[`${id}:number`] ?? String(p.partNumber ?? autoPartNumber.get(id) ?? i + 1)}
-                            aria-label={`Cut-list number for ${p.name}`}
-                            title="Editable cut-list line number"
-                            onChange={(e) => setCutListDrafts((drafts) => ({ ...drafts, [`${id}:number`]: e.target.value }))}
-                            onBlur={(e) => finishCutListEdit(id, "number", e.target.value)}
-                          />
-                        </td>
-                        <td className="text-ink-200 font-medium">{p.cabName}</td>
-                        <td>
-                          {p.groupName ? (
-                            <span className="inline-block rounded-[3px] border border-sky-500/40 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200 whitespace-nowrap">
-                              {p.groupName}
-                            </span>
-                          ) : (
-                            <span className="text-[11px] text-ink-500">—</span>
-                          )}
-                        </td>
-                        <td>
-                          {(() => {
-                            const cab = cabById.get(p.cabId);
-                            if (!cab) return <span className="text-[11px] text-ink-400">Panel</span>;
-                            const ti = getCabinetTypeInfo(cab.type);
-                            const badge = cabinetConstructionBadge(cab, settings);
-                            const isH = badge.startsWith("H−");
-                            return (
-                              <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                                <span
-                                  className={`cab-type-chip ${ti.badgeClass}`}
-                                  title={getCabinetTypePrintLabel(cab.type)}
-                                >
-                                  {ti.label}
-                                </span>
-                                <span
-                                  className={`inline-block rounded-[3px] border px-1 py-0.5 font-mono text-[9.5px] font-semibold leading-none ${
-                                    isH
-                                      ? "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-400/15 dark:text-amber-200"
-                                      : "border-sky-500/40 bg-sky-50 text-sky-800 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200"
-                                  }`}
-                                  title={`Construction rule: ${badge}`}
-                                >
-                                  {badge}
-                                </span>
+                            if (isCustomPanel && setPanels) {
+                              items.push(
+                                { kind: "separator", id: `cut-sep-custom-${id}` },
+                                {
+                                  id: `cut-edit-custom-${id}`,
+                                  label: "Edit Custom Part",
+                                  icon: <Pencil size={13} />,
+                                  onSelect: () => openEditPartModal(p.cabId),
+                                },
+                                {
+                                  id: `cut-del-custom-${id}`,
+                                  label: "Delete Custom Part",
+                                  icon: <Trash2 size={13} />,
+                                  danger: true,
+                                  confirmLabel: "Delete custom part?",
+                                  onSelect: () => removeCustomPanel(p.cabId),
+                                },
+                              );
+                            }
+                            openContextMenu({
+                              x: e.clientX,
+                              y: e.clientY,
+                              header: {
+                                title: p.name,
+                                subtitle: `${Math.round(p.h)}×${Math.round(p.w)} mm · ${p.cabName}`,
+                                badge: isNcRemoved ? "Removed from NC" : p.skipNest ? "Cut" : hasOverride ? "Override" : grain[id] ? "Grain" : undefined,
+                                badgeTone: isNcRemoved ? "warn" : p.skipNest ? "ok" : hasOverride ? "warn" : grain[id] ? "info" : "default",
+                              },
+                              items,
+                            });
+                          }}
+                        >
+                          <td className="!text-center">
+                            <button
+                              type="button"
+                              onClick={() => toggleSkipNest(id, p.name)}
+                              aria-label={p.skipNest ? `Restore ${p.name} back to To Cut and nesting` : `Mark ${p.name} as cut and move to Cut Parts`}
+                              aria-pressed={Boolean(p.skipNest)}
+                              title={
+                                isNcRemoved
+                                  ? "Removed from NC Output / deleted sheet — click to restore to To Cut & nesting"
+                                  : p.skipNest
+                                    ? "Marked as cut by hand & excluded from nesting — click to restore to To Cut"
+                                    : "Click to mark as cut, move to Cut Parts & remove from nesting"
+                              }
+                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                                isNcRemoved
+                                  ? "border-amber-500/60 bg-amber-500/15 text-amber-800 hover:bg-amber-500/25 dark:text-amber-300"
+                                  : p.skipNest
+                                    ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/25 dark:text-emerald-300"
+                                    : "border-slate-300 bg-white text-ink-300 hover:border-emerald-500/50 hover:text-emerald-700 dark:border-white/[0.12] dark:bg-ink-900 dark:hover:text-emerald-300"
+                              }`}
+                            >
+                              {p.skipNest ? <CheckCircle2 size={11} /> : <Circle size={11} />}
+                              {p.skipNest ? "Restore" : "Mark Cut"}
+                            </button>
+                          </td>
+                          <td>
+                            <input
+                              type="number"
+                              min={1}
+                              step={1}
+                              className="w-[58px] rounded-md border border-slate-300 dark:border-white/10 bg-white dark:bg-ink-900/80 px-1 py-0.5 text-right font-mono text-[12px] text-ink-100 focus:border-sky-500/70 dark:focus:border-sky-400/60 focus:outline-none"
+                              value={cutListDrafts[`${id}:number`] ?? String(p.partNumber ?? autoPartNumber.get(id) ?? i + 1)}
+                              aria-label={`Cut-list number for ${p.name}`}
+                              title="Editable cut-list line number"
+                              onChange={(e) => setCutListDrafts((drafts) => ({ ...drafts, [`${id}:number`]: e.target.value }))}
+                              onBlur={(e) => finishCutListEdit(id, "number", e.target.value)}
+                            />
+                          </td>
+                          <td className="text-ink-200 font-medium">{p.cabName}</td>
+                          <td>
+                            {p.groupName ? (
+                              <span className="inline-block rounded-[3px] border border-sky-500/40 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200 whitespace-nowrap">
+                                {p.groupName}
                               </span>
-                            );
-                          })()}
-                        </td>
-                        <td>
-                          <span className="inline-flex items-center gap-2">
-                            <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: partColor(p) }} />
-                            <span className={p.skipNest ? "line-through decoration-emerald-600/70" : undefined}>{p.name}</span>
-                            {!p.skipNest && onJumpToNestedSheet && (() => {
-                              const hit = savedSheetByPartId.get(id);
-                              if (!hit) return null;
+                            ) : (
+                              <span className="text-[11px] text-ink-500">—</span>
+                            )}
+                          </td>
+                          <td>
+                            {(() => {
+                              const cab = cabById.get(p.cabId);
+                              if (!cab) return <span className="text-[11px] text-ink-400">Panel</span>;
+                              const ti = getCabinetTypeInfo(cab.type);
+                              const badge = cabinetConstructionBadge(cab, settings);
+                              const isH = badge.startsWith("H−");
                               return (
-                                <button
-                                  type="button"
-                                  onClick={() => onJumpToNestedSheet({ ...hit, partToggleId: id })}
-                                  title={`Jump to Sheet #${hit.sheetIndex + 1} in Nesting and highlight this part`}
-                                  className="rounded border border-sky-500/40 bg-sky-50 px-1 py-0 text-[10px] font-mono font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-400/40 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25 tabular-nums"
-                                >
-                                  S{hit.sheetIndex + 1}
-                                </button>
+                                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                                  <span
+                                    className={`cab-type-chip ${ti.badgeClass}`}
+                                    title={getCabinetTypePrintLabel(cab.type)}
+                                  >
+                                    {ti.label}
+                                  </span>
+                                  <span
+                                    className={`inline-block rounded-[3px] border px-1 py-0.5 font-mono text-[9.5px] font-semibold leading-none ${
+                                      isH
+                                        ? "border-amber-500/45 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-400/15 dark:text-amber-200"
+                                        : "border-sky-500/40 bg-sky-50 text-sky-800 dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-200"
+                                    }`}
+                                    title={`Construction rule: ${badge}`}
+                                  >
+                                    {badge}
+                                  </span>
+                                </span>
                               );
                             })()}
-                            {rotated && (
-                              <span className="rounded border border-cyan-500/45 dark:border-cyan-400/40 px-1 text-[10px] text-cyan-700 dark:text-cyan-300" title="Manually rotated 90° — reflected in nesting, DXF, drilling and BOM">
-                                ⟳ 90°
-                              </span>
-                            )}
-                            {p.cabId.startsWith("panel:") && (
-                              <span className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-50 dark:bg-sky-500/10 px-1 text-[10px] text-sky-700 dark:text-sky-300">
-                                {p.shape === "poly" ? "Poly" : "Custom"}
-                                {setPanels && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => openEditPartModal(p.cabId.slice("panel:".length))}
-                                      className="text-sky-700 dark:text-sky-300 hover:text-sky-900"
-                                      title={`Edit custom part ${p.name}`}
-                                      aria-label={`Edit custom part ${p.name}`}
-                                    >
-                                      <Pencil size={10} />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => removeCustomPanel(p.cabId.slice("panel:".length))}
-                                      className="text-rose-600 dark:text-rose-300 hover:text-rose-800"
-                                      title={`Remove custom part ${p.name}`}
-                                      aria-label={`Remove custom part ${p.name}`}
-                                    >
-                                      <Trash2 size={10} />
-                                    </button>
-                                  </>
-                                )}
-                              </span>
-                            )}
-                            {p.sizeOverride && (
-                              <button
-                                className="rounded border border-orange-500/50 dark:border-orange-400/50 bg-orange-50 dark:bg-orange-400/10 px-1 text-[10px] text-orange-800 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-400/20"
-                                title="Nest-only size override — cut at this edited size (doesn't match the 3D model). Click to restore the real cabinet size."
-                                onClick={() => clearSizeOverride(id)}
+                          </td>
+                          <td>
+                            <span className="inline-flex items-center gap-2 flex-wrap">
+                              <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: partColor(p) }} />
+                              <span
+                                className={
+                                  isNcRemoved
+                                    ? "line-through decoration-amber-600/75"
+                                    : p.skipNest
+                                      ? "line-through decoration-emerald-600/70"
+                                      : undefined
+                                }
                               >
-                                OVR ↺
-                              </button>
+                                {p.name}
+                              </span>
+                              {isNcRemoved && (
+                                <span className="rounded border border-amber-500/50 bg-amber-100/80 px-1 py-0 text-[9.5px] font-semibold text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200 whitespace-nowrap">
+                                  Removed from NC
+                                </span>
+                              )}
+                              {origin === "manual" && filterCutStatus === "all" && (
+                                <span className="rounded border border-emerald-500/45 bg-emerald-100/70 px-1 py-0 text-[9.5px] font-semibold text-emerald-800 dark:border-emerald-400/40 dark:bg-emerald-500/15 dark:text-emerald-200 whitespace-nowrap">
+                                  Cut
+                                </span>
+                              )}
+                              {!p.skipNest && onJumpToNestedSheet && (() => {
+                                const hit = savedSheetByPartId.get(id);
+                                if (!hit) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => onJumpToNestedSheet({ ...hit, partToggleId: id })}
+                                    title={`Jump to Sheet #${hit.sheetIndex + 1} in Nesting and highlight this part`}
+                                    className="rounded border border-sky-500/40 bg-sky-50 px-1 py-0 text-[10px] font-mono font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-400/40 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25 tabular-nums"
+                                  >
+                                    S{hit.sheetIndex + 1}
+                                  </button>
+                                );
+                              })()}
+                              {rotated && (
+                                <span className="rounded border border-cyan-500/45 dark:border-cyan-400/40 px-1 text-[10px] text-cyan-700 dark:text-cyan-300" title="Manually rotated 90° — reflected in nesting, DXF, drilling and BOM">
+                                  ⟳ 90°
+                                </span>
+                              )}
+                              {p.cabId.startsWith("panel:") && (
+                                <span className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-50 dark:bg-sky-500/10 px-1 text-[10px] text-sky-700 dark:text-sky-300">
+                                  {p.shape === "poly" ? "Poly" : "Custom"}
+                                  {setPanels && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openEditPartModal(p.cabId.slice("panel:".length))}
+                                        className="text-sky-700 dark:text-sky-300 hover:text-sky-900"
+                                        title={`Edit custom part ${p.name}`}
+                                        aria-label={`Edit custom part ${p.name}`}
+                                      >
+                                        <Pencil size={10} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => removeCustomPanel(p.cabId.slice("panel:".length))}
+                                        className="text-rose-600 dark:text-rose-300 hover:text-rose-800"
+                                        title={`Remove custom part ${p.name}`}
+                                        aria-label={`Remove custom part ${p.name}`}
+                                      >
+                                        <Trash2 size={10} />
+                                      </button>
+                                    </>
+                                  )}
+                                </span>
+                              )}
+                              {p.sizeOverride && (
+                                <button
+                                  className="rounded border border-orange-500/50 dark:border-orange-400/50 bg-orange-50 dark:bg-orange-400/10 px-1 text-[10px] text-orange-800 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-400/20"
+                                  title="Nest-only size override — cut at this edited size (doesn't match the 3D model). Click to restore the real cabinet size."
+                                  onClick={() => clearSizeOverride(id)}
+                                >
+                                  OVR ↺
+                                </button>
+                              )}
+                            </span>
+                          </td>
+                          <td className="!text-center">
+                            <button
+                              type="button"
+                              className={`inline-flex items-center justify-center rounded-md border p-1 ${
+                                rotated
+                                  ? "border-cyan-500/60 dark:border-cyan-400/60 bg-cyan-50 dark:bg-cyan-400/15 text-cyan-800 dark:text-cyan-200"
+                                  : "border-slate-300 dark:border-white/10 text-ink-400 hover:border-cyan-500/50 dark:hover:border-cyan-400/40 hover:text-cyan-700 dark:hover:text-cyan-300"
+                              }`}
+                              aria-label={rotated ? `Undo rotation of ${p.name}` : `Rotate ${p.name} 90 degrees`}
+                              aria-pressed={rotated}
+                              title={rotated ? "Undo the manual 90° rotation" : "Rotate this piece 90° (nesting, DXF, drilling and BOM follow)"}
+                              onClick={() => toggleRotate(id)}
+                            >
+                              <RotateCw size={13} />
+                            </button>
+                          </td>
+                          <td className="!text-center">
+                            <input
+                              type="checkbox"
+                              className="chk"
+                              checked={p.grain}
+                              aria-label={`Lock grain direction for ${p.name}`}
+                              title={t(lang, "grainHint")}
+                              onChange={(e) => setGrain((g) => ({ ...g, [id]: e.target.checked }))}
+                            />
+                          </td>
+                          <td className="!text-right font-mono">
+                            {p.shape === "rect" ? (
+                              <Num
+                                className={`!w-[74px] !px-1 !py-0.5 !text-right font-mono text-[12px] ${
+                                  p.sizeOverride ? "border-orange-500/60 dark:border-orange-400/50 bg-orange-50 dark:bg-orange-400/5 text-orange-800 dark:text-orange-200" : "border-slate-300 dark:border-white/10 bg-white dark:bg-ink-900/80 focus:border-sky-500/70 dark:focus:border-sky-400/60"
+                                }`}
+                                value={p.w}
+                                min={1}
+                                aria-label={`Nest-only length in millimeters for ${p.name}`}
+                                onChange={(value) => setSizeOverrideVal(id, value, p.h)}
+                              />
+                            ) : (
+                              p.w
                             )}
-                          </span>
-                        </td>
-                        <td className="!text-center">
-                          <button
-                            type="button"
-                            className={`inline-flex items-center justify-center rounded-md border p-1 ${
-                              rotated
-                                ? "border-cyan-500/60 dark:border-cyan-400/60 bg-cyan-50 dark:bg-cyan-400/15 text-cyan-800 dark:text-cyan-200"
-                                : "border-slate-300 dark:border-white/10 text-ink-400 hover:border-cyan-500/50 dark:hover:border-cyan-400/40 hover:text-cyan-700 dark:hover:text-cyan-300"
-                            }`}
-                            aria-label={rotated ? `Undo rotation of ${p.name}` : `Rotate ${p.name} 90 degrees`}
-                            aria-pressed={rotated}
-                            title={rotated ? "Undo the manual 90° rotation" : "Rotate this piece 90° (nesting, DXF, drilling and BOM follow)"}
-                            onClick={() => toggleRotate(id)}
-                          >
-                            <RotateCw size={13} />
-                          </button>
-                        </td>
-                        <td className="!text-center">
-                          <input
-                            type="checkbox"
-                            className="chk"
-                            checked={p.grain}
-                            aria-label={`Lock grain direction for ${p.name}`}
-                            title={t(lang, "grainHint")}
-                            onChange={(e) => setGrain((g) => ({ ...g, [id]: e.target.checked }))}
-                          />
-                        </td>
-                        <td className="!text-right font-mono">
-                          {p.shape === "rect" ? (
-                            <Num
-                              className={`!w-[74px] !px-1 !py-0.5 !text-right font-mono text-[12px] ${
-                                p.sizeOverride ? "border-orange-500/60 dark:border-orange-400/50 bg-orange-50 dark:bg-orange-400/5 text-orange-800 dark:text-orange-200" : "border-slate-300 dark:border-white/10 bg-white dark:bg-ink-900/80 focus:border-sky-500/70 dark:focus:border-sky-400/60"
-                              }`}
-                              value={p.w}
+                          </td>
+                          <td className="!text-right font-mono">
+                            {p.shape === "rect" ? (
+                              <Num
+                                className={`!w-[74px] !px-1 !py-0.5 !text-right font-mono text-[12px] ${
+                                  p.sizeOverride ? "border-orange-500/60 dark:border-orange-400/50 bg-orange-50 dark:bg-orange-400/5 text-orange-800 dark:text-orange-200" : "border-slate-300 dark:border-white/10 bg-white dark:bg-ink-900/80 focus:border-sky-500/70 dark:focus:border-sky-400/60"
+                                }`}
+                                value={p.h}
+                                min={1}
+                                aria-label={`Nest-only width in millimeters for ${p.name}`}
+                                onChange={(value) => setSizeOverrideVal(id, p.w, value)}
+                              />
+                            ) : (
+                              p.h
+                            )}
+                          </td>
+                          <td className="!text-right font-mono text-sky-700 dark:text-sky-300">
+                            <input
+                              type="number"
                               min={1}
-                              aria-label={`Nest-only length in millimeters for ${p.name}`}
-                              onChange={(value) => setSizeOverrideVal(id, value, p.h)}
+                              step={1}
+                              className="w-[64px] rounded-md border border-slate-300 dark:border-white/10 bg-white dark:bg-ink-900/80 px-1 py-0.5 text-right font-mono text-[12px] text-sky-800 dark:text-sky-200 focus:border-sky-500/70 dark:focus:border-sky-400/60 focus:outline-none"
+                              value={cutListDrafts[`${id}:qty`] ?? String(p.qty)}
+                              aria-label={`Quantity for ${p.name}`}
+                              title="Editable cut quantity; updates totals and nesting"
+                              onChange={(e) => setCutListDrafts((drafts) => ({ ...drafts, [`${id}:qty`]: e.target.value }))}
+                              onBlur={(e) => finishCutListEdit(id, "qty", e.target.value)}
                             />
-                          ) : (
-                            p.w
+                          </td>
+                          <td className="font-mono text-[11px] text-ink-300">
+                            {bandStr(p.band)}
+                            {p.edgeThicknessMm && bandLengthMm(p) > 0 ? ` (${p.edgeThicknessMm}mm)` : ""}
+                          </td>
+                          <td className="!text-right font-mono">{bandLengthMm(p) > 0 ? ((bandLengthMm(p) * p.qty) / 1000).toFixed(2) : "—"}</td>
+                          <td className="!text-right font-mono">{p.holes.length * p.qty || "—"}</td>
+                          <td className="text-[11px] font-semibold text-teal-700">{p.arch ? p.arch.label : p.shape === "poly" ? `${t(lang, "polygon")} (${p.outline.length})` : t(lang, "rect")}</td>
+                        </tr>
+                      );
+                    };
+
+                    if (filterCutStatus === "cut") {
+                      const manualRows = list.filter((p) => getPartCutOrigin(p, skipNestSource, skipNest) === "manual");
+                      const ncRows = list.filter((p) => getPartCutOrigin(p, skipNestSource, skipNest) === "nc-removed");
+                      const manualPcs = manualRows.reduce((a, p) => a + p.qty, 0);
+                      const ncPcs = ncRows.reduce((a, p) => a + p.qty, 0);
+                      return (
+                        <>
+                          {manualRows.length > 0 && (
+                            <tr className="bg-emerald-50/90 dark:bg-emerald-500/[0.1] border-y border-emerald-200 dark:border-emerald-500/30">
+                              <td colSpan={15} className="py-1.5 px-3 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
+                                <span className="inline-flex items-center gap-2">
+                                  <CheckCircle2 size={12} className="text-emerald-600 dark:text-emerald-400" />
+                                  <span>Marked Cut by Hand</span>
+                                  <span className="font-mono text-[10.5px] font-bold tabular-nums opacity-85">
+                                    {manualPcs} pcs · {manualRows.length} rows
+                                  </span>
+                                </span>
+                              </td>
+                            </tr>
                           )}
-                        </td>
-                        <td className="!text-right font-mono">
-                          {p.shape === "rect" ? (
-                            <Num
-                              className={`!w-[74px] !px-1 !py-0.5 !text-right font-mono text-[12px] ${
-                                p.sizeOverride ? "border-orange-500/60 dark:border-orange-400/50 bg-orange-50 dark:bg-orange-400/5 text-orange-800 dark:text-orange-200" : "border-slate-300 dark:border-white/10 bg-white dark:bg-ink-900/80 focus:border-sky-500/70 dark:focus:border-sky-400/60"
-                              }`}
-                              value={p.h}
-                              min={1}
-                              aria-label={`Nest-only width in millimeters for ${p.name}`}
-                              onChange={(value) => setSizeOverrideVal(id, p.w, value)}
-                            />
-                          ) : (
-                            p.h
+                          {manualRows.map((p, i) => renderPartRow(p, i))}
+                          {ncRows.length > 0 && (
+                            <tr className="bg-amber-50/90 dark:bg-amber-500/[0.1] border-y border-amber-200 dark:border-amber-500/30">
+                              <td colSpan={15} className="py-1.5 px-3 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                                <span className="inline-flex items-center gap-2">
+                                  <Circle size={11} className="text-amber-600 dark:text-amber-400" />
+                                  <span>Removed from NC</span>
+                                  <span className="font-mono text-[10.5px] font-bold tabular-nums opacity-85">
+                                    {ncPcs} pcs · {ncRows.length} rows
+                                  </span>
+                                </span>
+                              </td>
+                            </tr>
                           )}
-                        </td>
-                        <td className="!text-right font-mono text-sky-700 dark:text-sky-300">
-                          <input
-                            type="number"
-                            min={1}
-                            step={1}
-                            className="w-[64px] rounded-md border border-slate-300 dark:border-white/10 bg-white dark:bg-ink-900/80 px-1 py-0.5 text-right font-mono text-[12px] text-sky-800 dark:text-sky-200 focus:border-sky-500/70 dark:focus:border-sky-400/60 focus:outline-none"
-                            value={cutListDrafts[`${id}:qty`] ?? String(p.qty)}
-                            aria-label={`Quantity for ${p.name}`}
-                            title="Editable cut quantity; updates totals and nesting"
-                            onChange={(e) => setCutListDrafts((drafts) => ({ ...drafts, [`${id}:qty`]: e.target.value }))}
-                            onBlur={(e) => finishCutListEdit(id, "qty", e.target.value)}
-                          />
-                        </td>
-                        <td className="font-mono text-[11px] text-ink-300">
-                          {bandStr(p.band)}
-                          {p.edgeThicknessMm && bandLengthMm(p) > 0 ? ` (${p.edgeThicknessMm}mm)` : ""}
-                        </td>
-                        <td className="!text-right font-mono">{bandLengthMm(p) > 0 ? ((bandLengthMm(p) * p.qty) / 1000).toFixed(2) : "—"}</td>
-                        <td className="!text-right font-mono">{p.holes.length * p.qty || "—"}</td>
-                        <td className="text-[11px] font-semibold text-teal-700">{p.arch ? p.arch.label : p.shape === "poly" ? `${t(lang, "polygon")} (${p.outline.length})` : t(lang, "rect")}</td>
-                      </tr>
-                    );
-                  })}
+                          {ncRows.map((p, i) => renderPartRow(p, manualRows.length + i))}
+                        </>
+                      );
+                    }
+
+                    return list.map((p, i) => renderPartRow(p, i));
+                  })()}
                 </tbody>
               </table>
             </div>
@@ -1295,11 +1457,13 @@ export function CutListTab({
       })}
       {byMat.length === 0 && (
         <div className="rounded-[5px] border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0b121e] p-6 text-center text-[13px] text-ink-400 space-y-2">
-          {filterCutStatus === "cut" && cutTotalPieces === 0 ? (
+          {filterCutStatus === "nc-removed" && ncRemovedTotalPieces === 0 ? (
+            <p>No parts currently removed from NC — parts deferred from CNC Output or deleted sheets will appear here.</p>
+          ) : filterCutStatus === "cut" && cutTotalPieces === 0 ? (
             <p>No cut parts yet. Click <span className="font-semibold text-ink-200">Mark Cut</span> on any part in <span className="font-semibold text-sky-700 dark:text-sky-300">To Cut</span> to move it here and remove it from nesting.</p>
           ) : filterCutStatus === "remaining" && toCutTotalPieces === 0 && totalPiecesAll > 0 ? (
             <>
-              <p className="text-emerald-700 dark:text-emerald-300 font-medium">All parts are marked cut and removed from active nesting.</p>
+              <p className="text-emerald-700 dark:text-emerald-300 font-medium">All parts are marked cut or removed from NC and excluded from active nesting.</p>
               <Btn size="sm" variant="ok" onClick={() => setFilterCutStatus("cut")}>
                 View Cut Parts ({cutTotalPieces} pcs)
               </Btn>

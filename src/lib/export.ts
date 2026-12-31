@@ -10,7 +10,9 @@ import {
   type GrainOverrides,
   type RotationOverrides,
   type SizeOverrides,
+  getPartCutOrigin,
   type SkipNestOverrides,
+  type SkipNestSourceOverrides,
   bandingByMaterial,
   columnFaceWidth,
   columnLayout,
@@ -410,15 +412,33 @@ export function nestingCsv(cabs: Cabinet[], S: Settings, panels: PanelItem[] = [
 }
 
 /* ---------------- cut parts log (shift handoff) ---------------- */
-export function cutPartsLogCsv(cabs: Cabinet[], S: Settings, ov: GrainOverrides = {}, panels: PanelItem[] = [], rot: RotationOverrides = {}, size: SizeOverrides = {}, cutList: CutListOverrides = {}, project?: ProjectInfo | null, skip: SkipNestOverrides = {}): string {
+export function cutPartsLogCsv(
+  cabs: Cabinet[],
+  S: Settings,
+  ov: GrainOverrides = {},
+  panels: PanelItem[] = [],
+  rot: RotationOverrides = {},
+  size: SizeOverrides = {},
+  cutList: CutListOverrides = {},
+  project?: ProjectInfo | null,
+  skip: SkipNestOverrides = {},
+  skipSource: SkipNestSourceOverrides = {},
+): string {
   const rows: (string | number)[][] = [
     ["Status", "#", "Group", "Cabinet", "Part", "Material", "Thk mm", "Length mm", "Width mm", "Qty", "Edge banding"],
   ];
   const all = allParts(cabs, S, ov, panels, rot, skip, size, cutList, project?.cabinetGroups);
-  const ordered = [...all.filter((p) => p.skipNest), ...all.filter((p) => !p.skipNest)];
-  ordered.forEach((p, index) => {
+  const cutManual = all.filter((p) => getPartCutOrigin(p, skipSource, skip) === "manual");
+  const removedNc = all.filter((p) => getPartCutOrigin(p, skipSource, skip) === "nc-removed");
+  const remaining = all.filter((p) => getPartCutOrigin(p, skipSource, skip) === "remaining");
+  const ordered = [
+    ...cutManual.map((p) => ({ p, label: "CUT" })),
+    ...removedNc.map((p) => ({ p, label: "REMOVED FROM NC" })),
+    ...remaining.map((p) => ({ p, label: "REMAINING" })),
+  ];
+  ordered.forEach(({ p, label }, index) => {
     rows.push([
-      p.skipNest ? "CUT" : "REMAINING",
+      label,
       p.partNumber ?? index + 1,
       p.groupName ?? "",
       formatPartCabLabel(p),
@@ -434,28 +454,51 @@ export function cutPartsLogCsv(cabs: Cabinet[], S: Settings, ov: GrainOverrides 
   return csv(rows);
 }
 
-export function cutPartsLogHtml(cabs: Cabinet[], S: Settings, ov: GrainOverrides = {}, panels: PanelItem[] = [], rot: RotationOverrides = {}, size: SizeOverrides = {}, cutList: CutListOverrides = {}, project?: ProjectInfo | null, skip: SkipNestOverrides = {}): string {
+export function cutPartsLogHtml(
+  cabs: Cabinet[],
+  S: Settings,
+  ov: GrainOverrides = {},
+  panels: PanelItem[] = [],
+  rot: RotationOverrides = {},
+  size: SizeOverrides = {},
+  cutList: CutListOverrides = {},
+  project?: ProjectInfo | null,
+  skip: SkipNestOverrides = {},
+  skipSource: SkipNestSourceOverrides = {},
+): string {
   const all = allParts(cabs, S, ov, panels, rot, skip, size, cutList, project?.cabinetGroups);
-  const cut = all.filter((p) => p.skipNest);
-  const rem = all.filter((p) => !p.skipNest);
-  const cutQty = cut.reduce((s, p) => s + p.qty, 0);
+  const cutManual = all.filter((p) => getPartCutOrigin(p, skipSource, skip) === "manual");
+  const removedNc = all.filter((p) => getPartCutOrigin(p, skipSource, skip) === "nc-removed");
+  const rem = all.filter((p) => getPartCutOrigin(p, skipSource, skip) === "remaining");
+  const cutQty = cutManual.reduce((s, p) => s + p.qty, 0);
+  const removedQty = removedNc.reduce((s, p) => s + p.qty, 0);
   const remQty = rem.reduce((s, p) => s + p.qty, 0);
   const renderRows = (list: typeof all, statusLabel: string, cls: string) =>
     list
       .map((p, i) => `<tr><td><span class="st ${cls}">${statusLabel}</span></td><td>${p.partNumber ?? i + 1}</td><td>${escH(p.groupName || "—")}</td><td>${escH(formatPartCabLabel(p))}</td><td>${escH(p.name)}</td><td>${escH(matLabel(S, p))} ${p.thickness}mm</td><td>${p.w} × ${p.h}</td><td>${p.qty}</td></tr>`)
       .join("");
+  const renderSection = (title: string, badgeCls: string, list: typeof all, statusLabel: string) =>
+    list.length === 0
+      ? ""
+      : `<h2 class="sec ${badgeCls}">${escH(title)} (${list.reduce((s, p) => s + p.qty, 0)} pcs · ${list.length} lines)</h2>
+  <table><thead><tr><th>Status</th><th>#</th><th>Group</th><th>Cabinet</th><th>Part</th><th>Material</th><th>Size mm</th><th>Qty</th></tr></thead>
+  <tbody>${renderRows(list, statusLabel, badgeCls)}</tbody></table>`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>Cut Parts Log — Shift Handoff</title>
   <style>body{font-family:Arial,Helvetica,sans-serif;color:#0f172a;padding:24px;font-size:11.5px}
-  h1{font-size:18px;margin:0 0 6px} .summary{display:flex;gap:16px;margin:10px 0 14px;font-weight:700}
-  table{border-collapse:collapse;width:100%;margin-top:8px} th,td{border:1px solid #cbd5e1;padding:4px 7px;text-align:left}
-  th{background:#f1f5f9} .st{font-size:9.5px;font-weight:800;padding:1px 6px;border-radius:3px}
-  .cut{background:#dcfce7;color:#166534;border:1px solid #86efac} .rem{background:#e0f2fe;color:#075985;border:1px solid #7dd3fc}
+  h1{font-size:18px;margin:0 0 6px} h2.sec{font-size:12.5px;margin:16px 0 4px;padding:4px 8px;border-radius:4px}
+  .summary{display:flex;flex-wrap:wrap;gap:14px;margin:10px 0 12px;font-weight:700}
+  table{border-collapse:collapse;width:100%;margin-top:4px} th,td{border:1px solid #cbd5e1;padding:4px 7px;text-align:left}
+  th{background:#f1f5f9} .st{font-size:9.5px;font-weight:800;padding:1px 6px;border-radius:3px;white-space:nowrap}
+  .cut{background:#dcfce7;color:#166534;border:1px solid #86efac}
+  .ncr{background:#fef3c7;color:#92400e;border:1px solid #fcd34d}
+  .rem{background:#e0f2fe;color:#075985;border:1px solid #7dd3fc}
   @media print{body{padding:10px}}</style></head><body>
   <h1>Cut Parts Log — Shift Handoff</h1>
   <div>Project: <b>${escH(project?.name || "Untitled Project")}</b> · Generated ${new Date().toLocaleString()}</div>
-  <div class="summary"><span>Already Cut: ${cutQty} pcs (${cut.length} lines)</span><span>Remaining To Cut: ${remQty} pcs (${rem.length} lines)</span><span>Total: ${cutQty + remQty} pcs</span></div>
-  <table><thead><tr><th>Status</th><th>#</th><th>Group</th><th>Cabinet</th><th>Part</th><th>Material</th><th>Size mm</th><th>Qty</th></tr></thead>
-  <tbody>${renderRows(cut, "CUT", "cut")}${renderRows(rem, "REMAINING", "rem")}</tbody></table>
+  <div class="summary"><span>Cut by Hand: ${cutQty} pcs (${cutManual.length} lines)</span><span>Removed from NC: ${removedQty} pcs (${removedNc.length} lines)</span><span>Remaining To Cut: ${remQty} pcs (${rem.length} lines)</span><span>Total: ${cutQty + removedQty + remQty} pcs</span></div>
+  ${renderSection("Marked Cut by Hand", "cut", cutManual, "CUT")}
+  ${renderSection("Removed from NC", "ncr", removedNc, "REMOVED FROM NC")}
+  ${renderSection("Remaining To Cut", "rem", rem, "REMAINING")}
   <script>window.onload=()=>window.print()</script></body></html>`;
 }
 
@@ -1713,6 +1756,8 @@ export interface ProjectFileData {
   rotation?: RotationOverrides;
   /** per-part nesting exclusions — round-tripped with the project file */
   skipNest?: SkipNestOverrides;
+  /** per-part skip origin ("manual" | "nc-removed") — round-tripped with the project file */
+  skipNestSource?: SkipNestSourceOverrides;
   /** per-part nest-only size overrides — round-tripped with the project file */
   sizeOverride?: SizeOverrides;
   /** cut-list number and quantity edits — round-tripped with the project file */
@@ -1737,6 +1782,7 @@ export function projectJson(
   manualSheetPlacements?: ManualSheetPlacementMap,
   author?: { id?: string; name?: string } | null,
   savedNesting?: SavedNestingSnapshot | null,
+  skipNestSource?: SkipNestSourceOverrides,
 ): string {
   const savedByUserId = typeof author?.id === "string" && author.id.trim() ? author.id.trim().slice(0, 120) : undefined;
   const savedByUserName = typeof author?.name === "string" && author.name.trim() ? author.name.trim().slice(0, 80) : undefined;
@@ -1755,6 +1801,7 @@ export function projectJson(
       grain,
       rotation,
       skipNest,
+      ...(skipNestSource && Object.keys(skipNestSource).length > 0 ? { skipNestSource } : {}),
       sizeOverride,
       cutListOverrides,
       manualSheetPlacements,
@@ -1797,6 +1844,7 @@ export async function readProjectFile(file: File): Promise<ProjectFileData> {
       // cut-list overrides are part of the saved project — dropping them made
       // skipped parts re-appear in nesting and size edits vanish on reopen
       skipNest: data.skipNest && typeof data.skipNest === "object" ? data.skipNest : {},
+      skipNestSource: data.skipNestSource && typeof data.skipNestSource === "object" ? data.skipNestSource : {},
       sizeOverride: data.sizeOverride && typeof data.sizeOverride === "object" ? data.sizeOverride : {},
       cutListOverrides: data.cutListOverrides && typeof data.cutListOverrides === "object" ? data.cutListOverrides : {},
       manualSheetPlacements:

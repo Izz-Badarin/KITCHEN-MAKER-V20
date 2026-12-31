@@ -9,7 +9,7 @@ import type {
   Part,
   Settings,
 } from "../types";
-import { partToggleId, type SkipNestOverrides } from "./model";
+import { partToggleId, type SkipNestOverrides, type SkipNestSourceOverrides } from "./model";
 import { canonicalNestableParts, isSpareToeKickPart, type NestGroup, type PlacedPart, type Sheet, type UnplacedPart, usableSheetSize } from "./nesting";
 
 export function sheetKeyOf(groupKey: string, sheetIndex: number): string {
@@ -970,6 +970,7 @@ export function resolveUnplacedSourcePart(u: UnplacedPart, fallbackParts: Part[]
 export interface DeferUnplacedResult {
   nextGroups: NestGroup[];
   nextSkipNest: SkipNestOverrides;
+  nextSkipNestSource: SkipNestSourceOverrides;
   nextSkipSig: string;
   nextManualPlacements: ManualSheetPlacementMap;
   manualChanged: boolean;
@@ -980,8 +981,8 @@ export interface DeferUnplacedResult {
 }
 
 /**
- * Move unplaced part(s) into Cut List -> Cut (via `skipNest`) so they are excluded
- * from nesting, DXF, and NC export without blocking remaining nested sheets or
+ * Move unplaced part(s) into Cut List -> Removed from NC (via `skipNest` + `skipNestSource: "nc-removed"`)
+ * so they are excluded from nesting, DXF, and NC export without blocking remaining nested sheets or
  * triggering a full re-nest that scrambles already-arranged boards.
  */
 export function deferUnplacedPartsFromGroups(params: {
@@ -989,6 +990,7 @@ export function deferUnplacedPartsFromGroups(params: {
   targetGroupKey?: string;
   singleIndex?: number;
   skipNest: SkipNestOverrides;
+  skipNestSource?: SkipNestSourceOverrides;
   manualSheetPlacements: ManualSheetPlacementMap;
   fallbackParts: Part[];
 }): DeferUnplacedResult {
@@ -997,11 +999,13 @@ export function deferUnplacedPartsFromGroups(params: {
     targetGroupKey,
     singleIndex,
     skipNest,
+    skipNestSource = {},
     manualSheetPlacements,
     fallbackParts,
   } = params;
 
   const nextSkipNest: SkipNestOverrides = { ...skipNest };
+  const nextSkipNestSource: SkipNestSourceOverrides = { ...skipNestSource };
   const movedToggleIds = new Set<string>();
   const clearedInstanceKeys = new Set<string>();
   const removedIndexByGroup = new Map<string, Set<number>>();
@@ -1021,6 +1025,7 @@ export function deferUnplacedPartsFromGroups(params: {
       }
       const id = partToggleId(src);
       nextSkipNest[id] = true;
+      nextSkipNestSource[id] = "nc-removed";
       movedToggleIds.add(id);
       if (u.instanceKey) clearedInstanceKeys.add(u.instanceKey);
       let set = removedIndexByGroup.get(g.key);
@@ -1102,6 +1107,7 @@ export function deferUnplacedPartsFromGroups(params: {
   return {
     nextGroups,
     nextSkipNest,
+    nextSkipNestSource,
     nextSkipSig: skipNestSignature(nextSkipNest),
     nextManualPlacements,
     manualChanged,

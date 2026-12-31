@@ -52,6 +52,24 @@ export { doorHingeCount } from "./defaults";
 /** per-part override map: canonicalPartId -> true means "exclude from nesting + DXF" (persisted per user) */
 export type SkipNestOverrides = Record<string, boolean>;
 
+/** Why a part is in skipNest: marked cut by hand, or deferred/removed from NC Output / deleted sheet. */
+export type SkipNestSource = "manual" | "nc-removed";
+
+/** Companion origin map keyed identically to SkipNestOverrides (missing entry defaults to "manual"). */
+export type SkipNestSourceOverrides = Record<string, SkipNestSource>;
+
+/** Single source of truth for classifying a part as remaining, manually cut, or removed from NC. */
+export function getPartCutOrigin(
+  part: Part,
+  skipNestSource: SkipNestSourceOverrides | undefined | null,
+  skipNest?: SkipNestOverrides | undefined | null,
+): "remaining" | SkipNestSource {
+  const id = partToggleId(part);
+  const isSkipped = Boolean(part.skipNest ?? skipNest?.[id]);
+  if (!isSkipped) return "remaining";
+  return skipNestSource?.[id] === "nc-removed" ? "nc-removed" : "manual";
+}
+
 /** nest-only size overrides from the cut list: canonicalPartId -> sheet Length/Width (persisted per user) */
 export type SizeOverrides = Record<string, { w: number; h: number }>;
 /** cut-list line number and quantity overrides keyed by canonical part id */

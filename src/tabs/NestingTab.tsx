@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, CircleStop, Download, FileSpreadsheet, FlipHorizontal2, FlipVertical2, Info, Lock, Magnet, Maximize2, Minus, Move, Package, PackageOpen, PanelLeftClose, PanelLeftOpen, Play, Plus, Printer, Recycle, Redo2, RefreshCw, RotateCcw, RotateCw, Search, SlidersHorizontal, StickyNote, TriangleAlert, Trash2, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
 import type { Cabinet, ManualSheetPlacementMap, OffcutStockItem, PanelItem, PartMaterial, ProjectInfo, Settings } from "../types";
 import { HOLE_COLOR, MATERIAL_LABEL } from "../types";
-import { allProjectPartsMerged, partToggleId, type CutListOverrides, type GrainOverrides, type RotationOverrides, type SizeOverrides, type SkipNestOverrides } from "../lib/model";
+import { allProjectPartsMerged, partToggleId, type CutListOverrides, type GrainOverrides, type RotationOverrides, type SizeOverrides, type SkipNestOverrides, type SkipNestSourceOverrides } from "../lib/model";
 import { gapForCutBit, partMatName, plyMaterialById, uid } from "../lib/defaults";
 import { isQarnawiProfile, qarnawiClampPilotDepthForMaterial, resolveJobTooling } from "../lib/atcTools";
 import {
@@ -64,6 +64,8 @@ export function NestingTab({
   rotation = {},
   skipNest = {},
   setSkipNest,
+  skipNestSource = {},
+  setSkipNestSource,
   sizeOverride = {},
   cutListOverrides = {},
   manualSheetPlacements = {},
@@ -86,6 +88,8 @@ export function NestingTab({
   rotation?: RotationOverrides;
   skipNest?: SkipNestOverrides;
   setSkipNest?: (fn: (s: SkipNestOverrides) => SkipNestOverrides) => void;
+  skipNestSource?: SkipNestSourceOverrides;
+  setSkipNestSource?: (fn: (s: SkipNestSourceOverrides) => SkipNestSourceOverrides) => void;
   sizeOverride?: SizeOverrides;
   cutListOverrides?: CutListOverrides;
   manualSheetPlacements?: ManualSheetPlacementMap;
@@ -203,6 +207,11 @@ export function NestingTab({
       delete next[id];
       return next;
     });
+    setSkipNestSource?.((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
     emitToast(`Restored “${part.name}” (${part.qty} pcs) to To Cut & nesting`, "ok", { actionLabel: "Undo", undoGlobal: true });
   };
   const handleRestoreExcludedMany = (list: typeof excludedParts, label: string) => {
@@ -213,12 +222,18 @@ export function NestingTab({
       for (const p of list) delete next[partToggleId(p)];
       return next;
     });
+    setSkipNestSource?.((prev) => {
+      const next = { ...prev };
+      for (const p of list) delete next[partToggleId(p)];
+      return next;
+    });
     emitToast(`Restored ${pcs} ${label} piece(s) to To Cut & nesting`, "ok", { actionLabel: "Undo", undoGlobal: true });
   };
   const handleRestoreExcludedAll = () => {
     if (!setSkipNest) return;
     const pcs = cutPartsCount;
     setSkipNest(() => ({}));
+    setSkipNestSource?.(() => ({}));
     emitToast(`Restored all ${pcs} cut-excluded piece(s) to To Cut & nesting`, "ok", { actionLabel: "Undo", undoGlobal: true });
   };
   const [deferredOpen, setDeferredOpen] = useState(false);
@@ -2399,6 +2414,7 @@ export function NestingTab({
       targetGroupKey,
       singleIndex,
       skipNest,
+      skipNestSource,
       manualSheetPlacements: safeManualPlacements,
       fallbackParts: nestableParts,
     });
@@ -2417,13 +2433,14 @@ export function NestingTab({
     );
     const nextPartsSig = nestingPartsSig(nextNestableParts);
     setSkipNest(() => res.nextSkipNest);
+    setSkipNestSource?.(() => res.nextSkipNestSource);
     if (setManualSheetPlacements && res.manualChanged) {
       setManualSheetPlacements(() => res.nextManualPlacements);
     }
     const detailBits: string[] = [];
     if (res.removedPlacedCopies > 0) detailBits.push(`${res.removedPlacedCopies} matching sheet copy removed`);
     if (res.unmatchedRows > 0) detailBits.push(`${res.unmatchedRows} unmatched`);
-    const summary = `Moved ${res.movedRows} unplaced part${res.movedRows === 1 ? "" : "s"} to Cut List (Cut) & excluded from NC export${detailBits.length ? ` · ${detailBits.join(" · ")}` : ""}.`;
+    const summary = `Moved ${res.movedRows} unplaced part${res.movedRows === 1 ? "" : "s"} to Removed from NC & excluded from NC export${detailBits.length ? ` · ${detailBits.join(" · ")}` : ""}.`;
     setProg((p) => ({
       ...p,
       groups: nextGroups,
@@ -4982,6 +4999,7 @@ export function NestingTab({
         open={excludedModalOpen}
         onClose={() => setExcludedModalOpen(false)}
         excludedParts={excludedParts}
+        skipNestSource={skipNestSource}
         settings={settings}
         initialGroupFilter={filterGroup}
         onRestoreSingle={setSkipNest ? handleRestoreExcludedSingle : undefined}

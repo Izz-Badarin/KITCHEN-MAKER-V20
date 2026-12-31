@@ -4,13 +4,14 @@ import type { Part, Settings } from "../types";
 import { MATERIAL_LABEL } from "../types";
 import { partMatName, plyMaterialById } from "../lib/defaults";
 import { formatPartCabLabel } from "../lib/cabinetGroups";
-import { partToggleId } from "../lib/model";
+import { getPartCutOrigin, partToggleId, type SkipNestSourceOverrides } from "../lib/model";
 import { Btn, Chip } from "./ui";
 
 interface CutExcludedPartsModalProps {
   open: boolean;
   onClose: () => void;
   excludedParts: Part[];
+  skipNestSource?: SkipNestSourceOverrides;
   settings: Settings;
   initialGroupFilter?: string;
   onRestoreSingle?: (part: Part) => void;
@@ -37,6 +38,7 @@ export function CutExcludedPartsModal({
   open,
   onClose,
   excludedParts,
+  skipNestSource = {},
   settings,
   initialGroupFilter = "all",
   onRestoreSingle,
@@ -44,6 +46,7 @@ export function CutExcludedPartsModal({
   onRestoreAll,
 }: CutExcludedPartsModalProps) {
   const [searchQuery, setSearchQuery] = useState("");
+  const [filterOrigin, setFilterOrigin] = useState<"all" | "manual" | "nc-removed">("all");
   const [filterGroup, setFilterGroup] = useState(initialGroupFilter);
   const [filterMat, setFilterMat] = useState("all");
   const [filterCab, setFilterCab] = useState("all");
@@ -51,6 +54,7 @@ export function CutExcludedPartsModal({
   useEffect(() => {
     if (!open) return;
     setSearchQuery("");
+    setFilterOrigin("all");
     setFilterGroup(initialGroupFilter);
     setFilterMat("all");
     setFilterCab("all");
@@ -106,6 +110,8 @@ export function CutExcludedPartsModal({
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return excludedParts.filter((p) => {
+      const origin = getPartCutOrigin({ ...p, skipNest: true }, skipNestSource);
+      if (filterOrigin !== "all" && origin !== filterOrigin) return false;
       if (filterGroup === "__ungrouped__" && p.groupId) return false;
       if (filterGroup !== "all" && filterGroup !== "__ungrouped__" && p.groupId !== filterGroup) return false;
       if (filterMat !== "all" && partMaterialKey(p) !== filterMat) return false;
@@ -117,23 +123,50 @@ export function CutExcludedPartsModal({
         .toLowerCase()
         .includes(q);
     });
-  }, [excludedParts, filterGroup, filterMat, filterCab, searchQuery]);
+  }, [excludedParts, skipNestSource, filterOrigin, filterGroup, filterMat, filterCab, searchQuery]);
 
-  const totalPieces = useMemo(
-    () => excludedParts.reduce((a, p) => a + p.qty, 0),
-    [excludedParts],
+  const manualFiltered = useMemo(
+    () => filtered.filter((p) => getPartCutOrigin({ ...p, skipNest: true }, skipNestSource) === "manual"),
+    [filtered, skipNestSource],
   );
+  const ncRemovedFiltered = useMemo(
+    () => filtered.filter((p) => getPartCutOrigin({ ...p, skipNest: true }, skipNestSource) === "nc-removed"),
+    [filtered, skipNestSource],
+  );
+  const manualTotalPieces = useMemo(
+    () =>
+      excludedParts.reduce(
+        (a, p) => a + (getPartCutOrigin({ ...p, skipNest: true }, skipNestSource) === "manual" ? p.qty : 0),
+        0,
+      ),
+    [excludedParts, skipNestSource],
+  );
+  const ncRemovedTotalPieces = useMemo(
+    () =>
+      excludedParts.reduce(
+        (a, p) => a + (getPartCutOrigin({ ...p, skipNest: true }, skipNestSource) === "nc-removed" ? p.qty : 0),
+        0,
+      ),
+    [excludedParts, skipNestSource],
+  );
+  const totalPieces = manualTotalPieces + ncRemovedTotalPieces;
   const visiblePieces = useMemo(
     () => filtered.reduce((a, p) => a + p.qty, 0),
     [filtered],
   );
-  const isFiltered = searchQuery.trim().length > 0 || filterGroup !== "all" || filterMat !== "all" || filterCab !== "all";
+  const isFiltered =
+    searchQuery.trim().length > 0 ||
+    filterOrigin !== "all" ||
+    filterGroup !== "all" ||
+    filterMat !== "all" ||
+    filterCab !== "all";
   const canRestore = Boolean(onRestoreSingle || onRestoreMany || onRestoreAll);
 
   if (!open) return null;
 
   const clearFilters = () => {
     setSearchQuery("");
+    setFilterOrigin("all");
     setFilterGroup("all");
     setFilterMat("all");
     setFilterCab("all");
@@ -159,7 +192,9 @@ export function CutExcludedPartsModal({
               <h2 className="font-display text-[14px] font-semibold text-ink-100">
                 Cut Excluded Parts
               </h2>
-              <Chip tone="green">{totalPieces} pcs</Chip>
+              {manualTotalPieces > 0 && <Chip tone="green">Cut by Hand: {manualTotalPieces} pcs</Chip>}
+              {ncRemovedTotalPieces > 0 && <Chip tone="amber">Removed from NC: {ncRemovedTotalPieces} pcs</Chip>}
+              {manualTotalPieces === 0 && ncRemovedTotalPieces === 0 && <Chip tone="green">0 pcs</Chip>}
               {excludedParts.length !== totalPieces && (
                 <span className="font-mono text-[11px] tabular-nums text-ink-400">
                   ({excludedParts.length} rows)
@@ -167,7 +202,7 @@ export function CutExcludedPartsModal({
               )}
             </div>
             <p className="text-[11.5px] text-ink-400">
-              These parts are marked Cut and excluded from nesting, DXF, and new cut exports until restored.
+              Grouped into Marked Cut by Hand and Removed from NC. All parts here are excluded from nesting, DXF, and new NC exports until restored to To Cut.
             </p>
           </div>
           <button
@@ -204,6 +239,16 @@ export function CutExcludedPartsModal({
                 </button>
               )}
             </label>
+            <select
+              value={filterOrigin}
+              onChange={(e) => setFilterOrigin(e.target.value as "all" | "manual" | "nc-removed")}
+              aria-label="Filter excluded parts by origin"
+              className="inp !w-auto !py-1.5 !px-2 text-[12px]"
+            >
+              <option value="all">All excluded</option>
+              <option value="manual">Cut by Hand ({manualTotalPieces} pcs)</option>
+              <option value="nc-removed">Removed from NC ({ncRemovedTotalPieces} pcs)</option>
+            </select>
             {groupOptions.length > 0 && (
               <select
                 value={filterGroup}
@@ -290,52 +335,99 @@ export function CutExcludedPartsModal({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/75 dark:divide-white/[0.06]">
-                {filtered.map((p, idx) => {
-                  const key = `${partToggleId(p)}-${idx}`;
-                  const cabLabel = formatPartCabLabel(p);
-                  return (
-                    <tr
-                      key={key}
-                      className="hover:bg-emerald-50/45 dark:hover:bg-emerald-500/[0.06] transition-colors"
-                    >
-                      <td className="px-4 py-2 align-middle">
-                        <div className="font-medium text-ink-100">{p.name}</div>
-                        {p.note && (
-                          <div className="truncate max-w-[260px] text-[10.5px] text-ink-400">
-                            {p.note}
+                {(() => {
+                  const colSpan = canRestore ? 6 : 5;
+                  const renderRow = (p: Part, idx: number, isNcRemoved: boolean) => {
+                    const key = `${isNcRemoved ? "ncr" : "man"}-${partToggleId(p)}-${idx}`;
+                    const cabLabel = formatPartCabLabel(p);
+                    return (
+                      <tr
+                        key={key}
+                        className={
+                          isNcRemoved
+                            ? "hover:bg-amber-50/55 dark:hover:bg-amber-500/[0.08] transition-colors"
+                            : "hover:bg-emerald-50/45 dark:hover:bg-emerald-500/[0.06] transition-colors"
+                        }
+                      >
+                        <td className="px-4 py-2 align-middle">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-ink-100">{p.name}</span>
+                            {isNcRemoved && (
+                              <span className="rounded border border-amber-500/50 bg-amber-100/80 px-1 py-0 text-[9.5px] font-semibold text-amber-900 dark:border-amber-400/40 dark:bg-amber-500/15 dark:text-amber-200 whitespace-nowrap">
+                                Removed from NC
+                              </span>
+                            )}
                           </div>
-                        )}
-                      </td>
-                      <td className="px-3 py-2 align-middle text-ink-200">
-                        <span className="inline-block max-w-[220px] truncate" title={cabLabel}>
-                          {cabLabel}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 align-middle text-[11.5px] text-ink-300">
-                        {partMaterialLabel(p, settings)}
-                      </td>
-                      <td className="px-3 py-2 align-middle text-right font-mono text-[11.5px] tabular-nums text-ink-200 whitespace-nowrap">
-                        {Math.round(p.w * 10) / 10} × {Math.round(p.h * 10) / 10}
-                      </td>
-                      <td className="px-3 py-2 align-middle text-right font-mono text-[12px] font-semibold tabular-nums text-ink-100">
-                        {p.qty}
-                      </td>
-                      {canRestore && onRestoreSingle && (
-                        <td className="px-4 py-2 align-middle text-right">
-                          <Btn
-                            size="sm"
-                            variant="ok"
-                            onClick={() => onRestoreSingle(p)}
-                            aria-label={`Restore ${p.name} from ${cabLabel} to nesting`}
-                            title="Restore this part back to To Cut & nesting"
-                          >
-                            <RotateCcw size={11} /> Restore
-                          </Btn>
+                          {p.note && (
+                            <div className="truncate max-w-[260px] text-[10.5px] text-ink-400">
+                              {p.note}
+                            </div>
+                          )}
                         </td>
+                        <td className="px-3 py-2 align-middle text-ink-200">
+                          <span className="inline-block max-w-[220px] truncate" title={cabLabel}>
+                            {cabLabel}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 align-middle text-[11.5px] text-ink-300">
+                          {partMaterialLabel(p, settings)}
+                        </td>
+                        <td className="px-3 py-2 align-middle text-right font-mono text-[11.5px] tabular-nums text-ink-200 whitespace-nowrap">
+                          {Math.round(p.w * 10) / 10} × {Math.round(p.h * 10) / 10}
+                        </td>
+                        <td className="px-3 py-2 align-middle text-right font-mono text-[12px] font-semibold tabular-nums text-ink-100">
+                          {p.qty}
+                        </td>
+                        {canRestore && onRestoreSingle && (
+                          <td className="px-4 py-2 align-middle text-right">
+                            <Btn
+                              size="sm"
+                              variant="ok"
+                              onClick={() => onRestoreSingle(p)}
+                              aria-label={`Restore ${p.name} from ${cabLabel} to nesting`}
+                              title="Restore this part back to To Cut & nesting"
+                            >
+                              <RotateCcw size={11} /> Restore
+                            </Btn>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  };
+                  const manualPcs = manualFiltered.reduce((a, p) => a + p.qty, 0);
+                  const ncPcs = ncRemovedFiltered.reduce((a, p) => a + p.qty, 0);
+                  return (
+                    <>
+                      {manualFiltered.length > 0 && (
+                        <tr className="bg-emerald-50/90 dark:bg-emerald-500/[0.1] border-y border-emerald-200 dark:border-emerald-500/30">
+                          <td colSpan={colSpan} className="px-4 py-1.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
+                            <span className="inline-flex items-center gap-2">
+                              <CheckCircle2 size={12} className="text-emerald-600 dark:text-emerald-400" />
+                              <span>Marked Cut by Hand</span>
+                              <span className="font-mono text-[10.5px] font-bold tabular-nums opacity-85">
+                                {manualPcs} pcs · {manualFiltered.length} rows
+                              </span>
+                            </span>
+                          </td>
+                        </tr>
                       )}
-                    </tr>
+                      {manualFiltered.map((p, idx) => renderRow(p, idx, false))}
+                      {ncRemovedFiltered.length > 0 && (
+                        <tr className="bg-amber-50/90 dark:bg-amber-500/[0.1] border-y border-amber-200 dark:border-amber-500/30">
+                          <td colSpan={colSpan} className="px-4 py-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                            <span className="inline-flex items-center gap-2">
+                              <span>Removed from NC</span>
+                              <span className="font-mono text-[10.5px] font-bold tabular-nums opacity-85">
+                                {ncPcs} pcs · {ncRemovedFiltered.length} rows
+                              </span>
+                            </span>
+                          </td>
+                        </tr>
+                      )}
+                      {ncRemovedFiltered.map((p, idx) => renderRow(p, idx, true))}
+                    </>
                   );
-                })}
+                })()}
               </tbody>
             </table>
           )}
