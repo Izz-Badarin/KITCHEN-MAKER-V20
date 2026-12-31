@@ -237,7 +237,7 @@ const legacyProfile = {
 const migratedLegacyProfile = migrateSettings({ machineProfiles: [legacyProfile] }).machineProfiles[0];
 assert.deepEqual(
   [migratedLegacyProfile.tools[2].diameter, migratedLegacyProfile.tools[2].maxStepDown, migratedLegacyProfile.tools[2].feedRate, migratedLegacyProfile.tools[2].plungeRate],
-  [12.7, 0, 9000, 9000],
+  [12.7, 0, 9000, 3600],
   "legacy profile values are replaced with source TDB geometry and updated process rates without inventing step-down",
 );
 assert.equal(migratedLegacyProfile.controller, "syntec-atc", "legacy profiles migrate to the only supported output format");
