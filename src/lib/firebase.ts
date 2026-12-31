@@ -230,7 +230,10 @@ export interface CloudProjectOverrides {
   sizeOverride?: SizeOverrides;
   cutListOverrides?: CutListOverrides;
   manualSheetPlacements?: ManualSheetPlacementMap;
+  savedNestingJson?: string;
 }
+
+export const MAX_CLOUD_SAVED_NESTING_BYTES = 650_000;
 
 export async function saveProjectToCloud(
   user: FirebaseUser,
@@ -266,7 +269,7 @@ export async function saveProjectToCloud(
       mutableProjectFields.room = cleanFirestoreValue(project.room);
     }
     if (overrides) {
-      mutableProjectFields.overrides = cleanFirestoreValue({
+      const nextOverrides: Record<string, unknown> = {
         grain: overrides.grain ?? {},
         rotation: overrides.rotation ?? {},
         skipNest: overrides.skipNest ?? {},
@@ -274,7 +277,15 @@ export async function saveProjectToCloud(
         sizeOverride: overrides.sizeOverride ?? {},
         cutListOverrides: overrides.cutListOverrides ?? {},
         manualSheetPlacements: overrides.manualSheetPlacements ?? {},
-      });
+      };
+      if (
+        typeof overrides.savedNestingJson === "string" &&
+        overrides.savedNestingJson.length > 0 &&
+        overrides.savedNestingJson.length <= MAX_CLOUD_SAVED_NESTING_BYTES
+      ) {
+        nextOverrides.savedNestingJson = overrides.savedNestingJson;
+      }
+      mutableProjectFields.overrides = cleanFirestoreValue(nextOverrides);
     }
 
     if (!projSnap.exists()) {
@@ -404,6 +415,9 @@ export async function loadProjectFromCloud(
         sizeOverride: rawOverrides.sizeOverride ?? {},
         cutListOverrides: rawOverrides.cutListOverrides ?? {},
         manualSheetPlacements: rawOverrides.manualSheetPlacements ?? {},
+        ...(typeof rawOverrides.savedNestingJson === "string" && rawOverrides.savedNestingJson.length > 0
+          ? { savedNestingJson: rawOverrides.savedNestingJson }
+          : {}),
       },
     };
   } catch (error) {

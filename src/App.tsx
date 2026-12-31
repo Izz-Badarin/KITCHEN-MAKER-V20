@@ -51,6 +51,7 @@ import {
 } from "lucide-react";
 import { onAuthStateChanged, type User as FirebaseUser } from "firebase/auth";
 import {
+  MAX_CLOUD_SAVED_NESTING_BYTES,
   auth,
   deleteCloudProject,
   ensureUserProfileDoc,
@@ -480,17 +481,10 @@ function loadPersistedForUser(userId: string, user?: User | null): PersistState 
     if (parsed) {
       const methodRes = applyUserLinkedMethod(parsed.settings, user, false);
       const nextSettings = applyUserMachineProfile(methodRes.settings, user, false);
-      let cabsChanged = false;
       const nextCabinets = isIzzatConstructionLocked(user, nextSettings)
-        ? parsed.cabinets.map((c) => {
-            const fixed = enforceIzzatCabinetRule(c);
-            if (fixed !== c) cabsChanged = true;
-            return fixed;
-          })
+        ? parsed.cabinets.map((c) => enforceIzzatCabinetRule(c))
         : parsed.cabinets;
-      if (methodRes.changed || cabsChanged) {
-        clearSavedNesting(lsKey);
-      }
+      // Never silently wipe saved nesting on reload migrations — outdated banner will alert the user.
       return {
         ...parsed,
         cabinets: nextCabinets,
@@ -1103,7 +1097,7 @@ export default function App() {
           const nextCabs = isIzzatConstructionLocked(curUser, nextSettings)
             ? parsed.cabinets.map(enforceIzzatCabinetRule)
             : parsed.cabinets;
-          if (methodRes.changed) clearSavedNesting(userLsKey);
+          // Never silently wipe saved nesting on offline recovery — outdated banner will alert the user.
           // Offline recovery is a load: history starts from the recovered state.
           resetGlobalHistory({
             settings: nextSettings,
@@ -2608,7 +2602,7 @@ export default function App() {
         ? data.savedNesting
         : null;
     let restoredSheets = 0;
-    if (embedded && (useFileSettings || !settingsDiffer)) {
+    if (embedded) {
       saveNestingSnapshot(userLsKey, embedded);
       restoredSheets = countSnapshotSheets(embedded);
       const totalSheets = restoredSheets;
@@ -2697,6 +2691,17 @@ export default function App() {
     }
     setCloudBusy(true);
     try {
+      const activeNestSnap = getSavedNesting(userLsKey) ?? (await hydrateSavedNesting(userLsKey));
+      let savedNestingJson: string | undefined;
+      let skippedCloudNest = false;
+      if (activeNestSnap && Array.isArray(activeNestSnap.groups) && activeNestSnap.groups.length > 0) {
+        const serializedNest = JSON.stringify(activeNestSnap);
+        if (serializedNest.length <= MAX_CLOUD_SAVED_NESTING_BYTES) {
+          savedNestingJson = serializedNest;
+        } else {
+          skippedCloudNest = true;
+        }
+      }
       await saveProjectToCloud(firebaseUser, project.name || "Untitled Project", project, cabinets, settings, {
         grain,
         rotation,
@@ -2705,18 +2710,24 @@ export default function App() {
         sizeOverride,
         cutListOverrides,
         manualSheetPlacements,
+        ...(savedNestingJson ? { savedNestingJson } : {}),
       });
       if (cloudProjectsOpen) {
         const refreshed = await listCloudProjects(firebaseUser);
         setCloudProjects(refreshed);
       }
-      showToast(`Saved "${project.name || "Untitled Project"}" to Cloud.`, "ok");
+      showToast(
+        skippedCloudNest
+          ? `Saved "${project.name || "Untitled Project"}" to Cloud (layout too large for Cloud — kept locally).`
+          : `Saved "${project.name || "Untitled Project"}" to Cloud.`,
+        skippedCloudNest ? "warn" : "ok",
+      );
     } catch (err) {
       showToast("Cloud save failed: " + (err instanceof Error ? err.message : String(err)), "err");
     } finally {
       setCloudBusy(false);
     }
-  }, [cabinets, cloudProjectsOpen, cutListOverrides, firebaseUser, grain, handleCloudSignIn, manualSheetPlacements, project, rotation, settings, showToast, sizeOverride, skipNest, skipNestSource]);
+  }, [cabinets, cloudProjectsOpen, cutListOverrides, firebaseUser, grain, handleCloudSignIn, manualSheetPlacements, project, rotation, settings, showToast, sizeOverride, skipNest, skipNestSource, userLsKey]);
 
   const handleOpenCloudProjects = useCallback(async () => {
     if (!firebaseUser) {
@@ -2761,7 +2772,29 @@ export default function App() {
           setSizeOverrideState(res.overrides?.sizeOverride ?? {});
           setCutListOverridesState(res.overrides?.cutListOverrides ?? {});
           setManualSheetPlacementsState(res.overrides?.manualSheetPlacements ?? {});
-          clearSavedNesting(userLsKey);
+          let restoredCloudNest: SavedNestingSnapshot | null = null;
+          if (res.overrides?.savedNestingJson) {
+            try {
+              const parsedNest = JSON.parse(res.overrides.savedNestingJson) as SavedNestingSnapshot;
+              if (parsedNest && Array.isArray(parsedNest.groups) && parsedNest.groups.length > 0) {
+                restoredCloudNest = parsedNest;
+              }
+            } catch {
+              restoredCloudNest = null;
+            }
+          }
+          if (restoredCloudNest) {
+            saveNestingSnapshot(userLsKey, restoredCloudNest);
+            const totalSheets = countSnapshotSheets(restoredCloudNest);
+            const avgUtil =
+              totalSheets > 0
+                ? restoredCloudNest.groups.reduce((s, g) => s + g.sheets.reduce((ss, sh) => ss + sh.util, 0), 0) / totalSheets
+                : 0;
+            setNestSummary({ sheets: totalSheets, avgUtil });
+          } else {
+            clearSavedNesting(userLsKey);
+            setNestSummary(null);
+          }
           setSelectedId(loadedCabs[0]?.id ?? null);
           setSelectedZone(null);
           setCloudProjectsOpen(false);
@@ -2776,7 +2809,7 @@ export default function App() {
         setCloudBusy(false);
       }
     },
-    [firebaseUser, resetGlobalHistory, showToast],
+    [firebaseUser, resetGlobalHistory, showToast, userLsKey],
   );
 
   const handleDeleteCloudProject = useCallback(
@@ -5028,6 +5061,13 @@ export default function App() {
               setSettings={setSettingsFromUi}
               project={project}
               setProject={setProjectState}
+              cabinets={cabinets}
+              panels={panels}
+              grain={grain}
+              rotation={rotation}
+              skipNest={skipNest}
+              sizeOverride={sizeOverride}
+              cutListOverrides={cutListOverrides}
               manualSheetPlacements={manualSheetPlacements}
               setManualSheetPlacements={setManualSheetPlacementsState}
               savedNestingScope={userLsKey}

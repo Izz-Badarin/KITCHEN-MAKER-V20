@@ -16,9 +16,9 @@ import {
 import { emitToast } from "../lib/toast";
 import type { UndoRedoControls } from "../lib/projectHistory";
 import { buildMergeSpareToeKicksUpdate, buildMovePartToSheetUpdate, buildSwapPlacementUpdate, consumeSavedRemnant, DEFAULT_REMNANT_MIN_H, DEFAULT_REMNANT_MIN_W, filterSavedRemnants, findSwapCandidate, mergeDetectedRemnants, remnantLabelsHtml, remnantQtyOf } from "../lib/workshopSpeed";
-import { NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, NEST_SHIFT_HEADROOM_MM, QARNAWI_SPARE_METHOD_ID, applyManualPlacementsToGroups, applyManualSheetCutBit, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, compareNestGroups, computeSafeWholeSheetShift, computeSheetShiftSlack, deleteSheetToUnplacedInGroup, effectiveMaxSheets, effectiveRotDeg, evaluateSheetPlacements, filterNestGroupsByMaterial, formatSheetBitReason, insertUnplacedPartsIntoGroup, isCncPlacementLocked, isNonRectPolygonPart, isSpareToeKickFillEnabled, isSpareToeKickPart, offsetPolygonOutward, planLargestPartBottomLeft, renestSingleSheetInGroup, resolveQarnawiGroupNestMode, resolveSheetCutParams, resolveSheetTargetSpacing, resolveSpareToeKickWidthMm, roundMm2, runNesting, nestingPartKey, nestingPartsSig, nestingSettingsSig, nestingMaterialGroupKey, nestingMaterialSortRank, partColor, placedDisplayOutline, placedFeaturePoint, grainAxisOnSheet, primeNestCache, solveManualMoveWithPush, verifyNestConservation, weightedGroupsAvgUtil, type NestGroup, type NestRunProgress, type PlacedPart, type PushedNeighborMove, type QarnawiGroupNestMode, type RotDeg, type Sheet } from "../lib/nesting";
+import { NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, NEST_SHIFT_HEADROOM_MM, QARNAWI_SPARE_METHOD_ID, applyManualPlacementsToGroups, applyManualSheetCutBit, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, compareNestGroups, computeSafeWholeSheetShift, computeSheetShiftSlack, deleteSheetToUnplacedInGroup, effectiveRotDeg, evaluateSheetPlacements, filterNestGroupsByMaterial, formatSheetBitReason, insertUnplacedPartsIntoGroup, isCncPlacementLocked, isNonRectPolygonPart, isSpareToeKickFillEnabled, isSpareToeKickPart, offsetPolygonOutward, planLargestPartBottomLeft, renestSingleSheetInGroup, resolveQarnawiGroupNestMode, resolveSheetCutParams, resolveSheetTargetSpacing, resolveSpareToeKickWidthMm, roundMm2, runNesting, nestingPartKey, nestingPartsSig, nestingSettingsSig, nestingMaterialGroupKey, nestingMaterialSortRank, partColor, placedDisplayOutline, placedFeaturePoint, grainAxisOnSheet, primeNestCache, solveManualMoveWithPush, verifyNestConservation, weightedGroupsAvgUtil, type NestGroup, type NestRunProgress, type PlacedPart, type PushedNeighborMove, type QarnawiGroupNestMode, type RotDeg, type Sheet } from "../lib/nesting";
 import { partCanonicalKey } from "../lib/camEngine";
-import { clearSavedNesting, getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, type SavedNestingSnapshot } from "../lib/savedNesting";
+import { getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, subscribeSavedNesting, type SavedNestingSnapshot } from "../lib/savedNesting";
 import { buildCabinetCutStatusSummaries, buildRenestPlan, computeCutSheetDiff, deferUnplacedPartsFromGroups, emptyCutSheetState, filterGroupsForExport, filterManualPlacementsForFrozenSheets, hasPendingCutStageChanges, isFrozenPlacedPartKey, isReplacementPart, isSheetFrozen, isSheetKeyCut, isSheetKeyFrozen, mergeFrozenWithUncutGroups, normalizeCutSheetState, sheetKeyOf, skipNestSignature, toggleStagedCutSheet } from "../lib/cutSheets";
 import NestWorker from "../lib/nesting.worker?worker&inline";
 import { buildDxf, buildDxfFromSheets, dxfFileDefs, plyGroupMatch } from "../lib/dxf";
@@ -142,19 +142,32 @@ export function NestingTab({
     return { running: false, phase: "Idle", done: 0, total: 0, groups: [] };
   });
   useEffect(() => {
-    if (savedSnap) return;
     let alive = true;
-    void hydrateSavedNesting(savedNestingScope).then((snap) => {
-      if (!alive || !snap || !snap.groups.length) return;
-      setSavedSnap((prev) => prev ?? snap);
-      setProg((prev) =>
-        prev.running || prev.groups.length > 0
-          ? prev
-          : { running: false, phase: "Saved layout", done: snap.groups.length, total: snap.groups.length, groups: snap.groups },
-      );
+    const unsub = subscribeSavedNesting(savedNestingScope, (snap) => {
+      if (!alive) return;
+      setSavedSnap(snap);
+      setProg((prev) => {
+        if (prev.running) return prev;
+        if (snap && snap.groups.length > 0) {
+          return { running: false, phase: "Saved layout", done: snap.groups.length, total: snap.groups.length, groups: snap.groups };
+        }
+        return { running: false, phase: "Idle", done: 0, total: 0, groups: [] };
+      });
     });
+    if (!savedSnap) {
+      void hydrateSavedNesting(savedNestingScope).then((snap) => {
+        if (!alive || !snap || !snap.groups.length) return;
+        setSavedSnap((prev) => prev ?? snap);
+        setProg((prev) =>
+          prev.running || prev.groups.length > 0
+            ? prev
+            : { running: false, phase: "Saved layout", done: snap.groups.length, total: snap.groups.length, groups: snap.groups },
+        );
+      });
+    }
     return () => {
       alive = false;
+      unsub();
     };
   }, [savedNestingScope, savedSnap]);
   const initialAutoRanRef = useRef(false);
@@ -720,92 +733,13 @@ export function NestingTab({
     }
   }, [savedNestingScope]);
 
-  // Automatically run nesting when entering with no saved layout, when
-  // cabinets/parts/settings change (without frozen sheets), OR whenever parts
-  // are marked Cut / Restored in Cut List (keeping frozen sheet records intact).
-  // Material dropdown filtering and plain tab switches never trigger a re-run.
-  const lastAutoSigRef = useRef<string>("");
-  const currentNestSig = `${savedNestingScope}::${partsSig}::${nestSettingsSig}::${currentSkipSig}`;
+  // NEVER auto re-nest or auto-clear saved layouts / manual placements.
+  // Tab switches, reloads, and edits elsewhere strictly preserve the saved
+  // layout and show the "Layout out of date" banner until the user explicitly
+  // clicks Re-nest, Re-nest Uncut, Nest + DXF, or a single-sheet Re-nest.
   useEffect(() => {
-    if (prog.running) {
-      // If inputs (especially skipNest) changed mid-run, cancel the stale worker immediately
-      if (lastAutoSigRef.current === currentNestSig) return;
-      stopRef.current = true;
-      if (workerRef.current) {
-        workerRef.current.terminate();
-        workerRef.current = null;
-      }
-    }
-    if (uncutNestableParts.length === 0) {
-      if (workerRef.current) {
-        workerRef.current.terminate();
-        workerRef.current = null;
-      }
-      if (timer.current) {
-        window.clearTimeout(timer.current);
-        timer.current = null;
-      }
-      if (cutState.frozenSheets.length > 0) {
-        const mergedOnly = mergeFrozenWithUncutGroups(cutState.frozenSheets, [], settings);
-        persistSnapshot(mergedOnly, partsSig, nestSettingsSig, "all", currentSkipSig);
-        setProg({
-          running: false,
-          phase: `All remaining parts marked cut (${cutState.frozenSheets.length} frozen sheet${cutState.frozenSheets.length === 1 ? "" : "s"} kept)`,
-          done: mergedOnly.length,
-          total: mergedOnly.length,
-          groups: mergedOnly,
-        });
-      } else {
-        clearSavedNesting(savedNestingScope);
-        setSavedSnap(null);
-        setProg({ running: false, phase: "All parts marked cut", done: 0, total: 0, groups: [] });
-      }
-      initialAutoRanRef.current = true;
-      lastAutoSigRef.current = currentNestSig;
-      return;
-    }
-    const existing = getSavedNesting(savedNestingScope);
-    const skipChanged = Boolean(
-      existing &&
-        (existing.skipNestSig !== undefined
-          ? existing.skipNestSig !== currentSkipSig
-          : currentSkipSig.length > 0),
-    );
-    const staleSheetLimit = Boolean(
-      existing &&
-        !Number.isFinite(effectiveMaxSheets(settings)) &&
-        existing.groups.some((g) => (g.unplacedParts ?? []).some((u) => /sheet limit/i.test(u.reason))),
-    );
-    const matchesSaved = Boolean(
-      existing &&
-        existing.groups.length > 0 &&
-        existing.partsSig === partsSig &&
-        existing.settingsSig === nestSettingsSig &&
-        !skipChanged &&
-        !staleSheetLimit,
-    );
-    if (matchesSaved) {
-      initialAutoRanRef.current = true;
-      lastAutoSigRef.current = currentNestSig;
-      return;
-    }
-    // Auto-update un-cut sheets whenever parts or Settings change, while strictly keeping
-    // cut/frozen sheets locked and untouched (never overwriting completed shop sheets).
-    if (lastAutoSigRef.current === currentNestSig) return;
-    const partsChanged = Boolean(existing && existing.partsSig !== partsSig);
-    const hasFrozenOrStaged = cutState.frozenSheets.length > 0 || cutState.stagedCutKeys.length > 0;
-    // Only clear manual placements when no sheets are frozen (otherwise keep valid frozen placements intact).
-    if (partsChanged && !hasFrozenOrStaged && setManualSheetPlacements && Object.keys(manualSheetPlacements).length > 0) {
-      setManualSheetPlacements(() => ({}));
-    }
     initialAutoRanRef.current = true;
-    lastAutoSigRef.current = currentNestSig;
-    stopRef.current = false;
-    if (timer.current) window.clearTimeout(timer.current);
-    const preserveFrozen = cutState.frozenSheets.length > 0;
-    timer.current = window.setTimeout(() => start("none", preserveFrozen, preserveFrozen), 180);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentNestSig, uncutNestableParts.length, cutState.frozenSheets.length, cutState.stagedCutKeys.length]);
+  }, [savedNestingScope, partsSig, nestSettingsSig, currentSkipSig]);
 
   useEffect(() => {
     return () => {
@@ -824,7 +758,7 @@ export function NestingTab({
       savedSnap.groups.length > 0 &&
       (savedSnap.partsSig !== partsSig ||
         savedSnap.settingsSig !== nestSettingsSig ||
-        savedSnap.matKey !== matSelEff ||
+        (savedSnap.matKey !== "all" && savedSnap.matKey !== matSelEff) ||
         (savedSnap.skipNestSig !== undefined
           ? savedSnap.skipNestSig !== currentSkipSig
           : currentSkipSig.length > 0)),
@@ -2175,7 +2109,13 @@ export function NestingTab({
       groups: nextRawGroups,
       phase: `Re-nested Sheet #${sheet.index + 1} (layout ${result.variantIndex + 1}/${result.variantCount}) — other sheets untouched.`,
     }));
-    persistSnapshot(nextRawGroups, partsSig, nestSettingsSig, matSelEff);
+    persistSnapshot(
+      nextRawGroups,
+      savedSnap?.partsSig ?? partsSig,
+      savedSnap?.settingsSig ?? nestSettingsSig,
+      savedSnap?.matKey ?? matSelEff,
+      savedSnap?.skipNestSig ?? currentSkipSig,
+    );
     emitToast(
       result.variantCount > 1
         ? `Re-nested Sheet #${sheet.index + 1} (option ${result.variantIndex + 1} of ${result.variantCount}) — other sheets untouched. Click again for another layout.`
@@ -2271,7 +2211,13 @@ export function NestingTab({
       groups: nextRawGroups,
       phase: `Deleted Sheet #${sheet.index + 1} — ${res.returnedCount} part(s) returned to Unplaced Parts.`,
     }));
-    persistSnapshot(nextRawGroups, partsSig, nestSettingsSig, matSelEff);
+    persistSnapshot(
+      nextRawGroups,
+      savedSnap?.partsSig ?? partsSig,
+      savedSnap?.settingsSig ?? nestSettingsSig,
+      savedSnap?.matKey ?? matSelEff,
+      savedSnap?.skipNestSig ?? currentSkipSig,
+    );
     emitToast(
       `Deleted Sheet #${sheet.index + 1} — returned ${res.returnedCount} part${res.returnedCount === 1 ? "" : "s"} to Unplaced Parts${res.droppedSpareCount > 0 ? ` (${res.droppedSpareCount} spare strip${res.droppedSpareCount === 1 ? "" : "s"} cleared)` : ""}. Click "Add to Nest" anytime to fit them back.`,
       "ok",
@@ -2396,7 +2342,13 @@ export function NestingTab({
       groups: nextRawGroups,
       phase: `${summary}${suffix}`,
     }));
-    persistSnapshot(nextRawGroups, partsSig, nestSettingsSig, matSelEff);
+    persistSnapshot(
+      nextRawGroups,
+      savedSnap?.partsSig ?? partsSig,
+      savedSnap?.settingsSig ?? nestSettingsSig,
+      savedSnap?.matKey ?? matSelEff,
+      savedSnap?.skipNestSig ?? currentSkipSig,
+    );
     emitToast(`${summary}${suffix}`, totalAdded > 0 ? "ok" : "warn");
   };
 

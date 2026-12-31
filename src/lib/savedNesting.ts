@@ -13,9 +13,57 @@ export interface SavedNestingSnapshot {
 const STORAGE_PREFIX = "ccd_saved_nesting_v1::";
 const memoryCache = new Map<string, SavedNestingSnapshot>();
 const idbHydrationInFlight = new Map<string, Promise<SavedNestingSnapshot | null>>();
+const mutationRev = new Map<string, number>();
+type SavedNestingListener = (snap: SavedNestingSnapshot | null) => void;
+const listenersByScope = new Map<string, Set<SavedNestingListener>>();
 
 function storageKey(scope: string): string {
   return `${STORAGE_PREFIX}${scope || "default"}`;
+}
+
+function bumpRev(key: string): number {
+  const next = (mutationRev.get(key) ?? 0) + 1;
+  mutationRev.set(key, next);
+  return next;
+}
+
+function notifyListeners(key: string, snap: SavedNestingSnapshot | null): void {
+  const set = listenersByScope.get(key);
+  if (!set || set.size === 0) return;
+  for (const fn of [...set]) {
+    try {
+      fn(snap);
+    } catch (err) {
+      console.warn("[savedNesting] listener error", err);
+    }
+  }
+}
+
+/**
+ * Subscribe to live saved-layout changes (save or clear) for a workspace scope.
+ * Keeps Nesting, Sheet Prep, and CNC Output synchronized without auto re-nesting.
+ */
+export function subscribeSavedNesting(
+  scope: string,
+  listener: SavedNestingListener,
+): () => void {
+  const key = scope || "default";
+  let set = listenersByScope.get(key);
+  if (!set) {
+    set = new Set();
+    listenersByScope.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    const cur = listenersByScope.get(key);
+    if (!cur) return;
+    cur.delete(listener);
+    if (cur.size === 0) listenersByScope.delete(key);
+  };
+}
+
+export function getSavedNestingRev(scope = "default"): number {
+  return mutationRev.get(scope || "default") ?? 0;
 }
 
 function normalizeSnapshot(raw: unknown): SavedNestingSnapshot | null {
@@ -57,6 +105,7 @@ export function getSavedNesting(scope = "default"): SavedNestingSnapshot | null 
 /**
  * Async hydration from IndexedDB (primary store for large 700+ part nestings).
  * Migrates legacy localStorage snapshots into IndexedDB on first read.
+ * Never overwrites a newer in-memory mutation that occurred while hydrating.
  */
 export function hydrateSavedNesting(scope = "default"): Promise<SavedNestingSnapshot | null> {
   const key = scope || "default";
@@ -65,10 +114,14 @@ export function hydrateSavedNesting(scope = "default"): Promise<SavedNestingSnap
   const existing = idbHydrationInFlight.get(key);
   if (existing) return existing;
 
+  const startRev = mutationRev.get(key) ?? 0;
   const task = (async () => {
     try {
       if (typeof indexedDB !== "undefined") {
         const raw = await idbGet(storageKey(key));
+        if ((mutationRev.get(key) ?? 0) !== startRev) {
+          return memoryCache.get(key) ?? null;
+        }
         if (raw) {
           const snap = normalizeSnapshot(JSON.parse(raw));
           if (snap) {
@@ -76,6 +129,9 @@ export function hydrateSavedNesting(scope = "default"): Promise<SavedNestingSnap
             return snap;
           }
         }
+      }
+      if ((mutationRev.get(key) ?? 0) !== startRev) {
+        return memoryCache.get(key) ?? null;
       }
       // Fallback: check legacy localStorage and migrate once into IndexedDB
       const legacy = getSavedNesting(key);
@@ -85,7 +141,7 @@ export function hydrateSavedNesting(scope = "default"): Promise<SavedNestingSnap
       return legacy;
     } catch (err) {
       console.warn("[savedNesting] failed hydrating IndexedDB snapshot", err);
-      return getSavedNesting(key);
+      return memoryCache.get(key) ?? getSavedNesting(key);
     } finally {
       idbHydrationInFlight.delete(key);
     }
@@ -105,6 +161,7 @@ export interface SaveNestingResult {
 export function saveNestingSnapshot(scope: string, snapshot: SavedNestingSnapshot): SaveNestingResult {
   const key = scope || "default";
   memoryCache.set(key, snapshot);
+  bumpRev(key);
 
   let serialized = "";
   try {
@@ -112,6 +169,7 @@ export function saveNestingSnapshot(scope: string, snapshot: SavedNestingSnapsho
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Failed to serialize nesting snapshot";
     console.warn("[savedNesting] serialize failed", err);
+    notifyListeners(key, snapshot);
     return { persisted: false, bytes: 0, storage: "memory", reason: msg };
   }
 
@@ -123,48 +181,60 @@ export function saveNestingSnapshot(scope: string, snapshot: SavedNestingSnapsho
     });
   }
 
+  let result: SaveNestingResult;
   // Fast synchronous path in localStorage only when under ~2 MB to avoid quota stalls
   if (typeof window !== "undefined" && window.localStorage && serialized.length <= 2_000_000) {
     try {
       window.localStorage.setItem(storageKey(key), serialized);
-      return { persisted: true, bytes: serialized.length, storage: "localStorage" };
+      result = { persisted: true, bytes: serialized.length, storage: "localStorage" };
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Storage quota exceeded";
-      if (hasIdb) {
-        return { persisted: true, bytes: serialized.length, storage: "indexedDB", reason: msg };
+      // Remove any older smaller localStorage entry so sync reads cannot pull back stale sheets
+      try {
+        window.localStorage.removeItem(storageKey(key));
+      } catch {
+        // ignore cleanup error
       }
-      return { persisted: false, bytes: serialized.length, storage: "memory", reason: msg };
+      if (hasIdb) {
+        result = { persisted: true, bytes: serialized.length, storage: "indexedDB", reason: msg };
+      } else {
+        result = { persisted: false, bytes: serialized.length, storage: "memory", reason: msg };
+      }
     }
-  }
-
-  if (hasIdb) {
+  } else if (hasIdb) {
     // Clear stale smaller localStorage entry so future sync reads don't show outdated sheets
     try {
       window.localStorage?.removeItem(storageKey(key));
     } catch {
       // ignore cleanup error
     }
-    return { persisted: true, bytes: serialized.length, storage: "indexedDB" };
+    result = { persisted: true, bytes: serialized.length, storage: "indexedDB" };
+  } else {
+    result = {
+      persisted: false,
+      bytes: serialized.length,
+      storage: "memory",
+      reason: "Snapshot too large for localStorage and IndexedDB is unavailable",
+    };
   }
 
-  return {
-    persisted: false,
-    bytes: serialized.length,
-    storage: "memory",
-    reason: "Snapshot too large for localStorage and IndexedDB is unavailable",
-  };
+  notifyListeners(key, snapshot);
+  return result;
 }
 
 export function clearSavedNesting(scope = "default"): void {
   const key = scope || "default";
   memoryCache.delete(key);
+  bumpRev(key);
   if (typeof indexedDB !== "undefined") {
     void idbRemove(storageKey(key));
   }
-  if (typeof window === "undefined" || !window.localStorage) return;
-  try {
-    window.localStorage.removeItem(storageKey(key));
-  } catch (err) {
-    console.warn("[savedNesting] failed clearing localStorage snapshot", err);
+  if (typeof window !== "undefined" && window.localStorage) {
+    try {
+      window.localStorage.removeItem(storageKey(key));
+    } catch (err) {
+      console.warn("[savedNesting] failed clearing localStorage snapshot", err);
+    }
   }
+  notifyListeners(key, null);
 }

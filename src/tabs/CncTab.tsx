@@ -108,7 +108,7 @@ import {
   buildSafeExactCenterMirrorPatch,
   resolveSheetSafeBounds,
 } from "../lib/sheetMirror";
-import { clearSavedNesting, getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, type SavedNestingSnapshot } from "../lib/savedNesting";
+import { clearSavedNesting, getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, subscribeSavedNesting, type SavedNestingSnapshot } from "../lib/savedNesting";
 import { getCabinetGroups } from "../lib/cabinetGroups";
 import {
   buildCabinetCutStatusSummaries,
@@ -593,19 +593,32 @@ export function CncTab({
     return EMPTY_NEST_PROGRESS;
   });
   useEffect(() => {
-    if (savedSnap) return;
     let alive = true;
-    void hydrateSavedNesting(savedNestingScope).then((snap) => {
-      if (!alive || !snap || !snap.groups.length) return;
-      setSavedSnap((prev) => prev ?? snap);
-      setNestProgress((prev) =>
-        prev.running || prev.groups.length > 0
-          ? prev
-          : { running: false, phase: "Saved layout", done: snap.groups.length, total: snap.groups.length, groups: snap.groups },
-      );
+    const unsub = subscribeSavedNesting(savedNestingScope, (snap) => {
+      if (!alive) return;
+      setSavedSnap(snap);
+      setNestProgress((prev) => {
+        if (prev.running) return prev;
+        if (snap && snap.groups.length > 0) {
+          return { running: false, phase: "Saved layout", done: snap.groups.length, total: snap.groups.length, groups: snap.groups };
+        }
+        return EMPTY_NEST_PROGRESS;
+      });
     });
+    if (!savedSnap) {
+      void hydrateSavedNesting(savedNestingScope).then((snap) => {
+        if (!alive || !snap || !snap.groups.length) return;
+        setSavedSnap((prev) => prev ?? snap);
+        setNestProgress((prev) =>
+          prev.running || prev.groups.length > 0
+            ? prev
+            : { running: false, phase: "Saved layout", done: snap.groups.length, total: snap.groups.length, groups: snap.groups },
+        );
+      });
+    }
     return () => {
       alive = false;
+      unsub();
     };
   }, [savedNestingScope, savedSnap]);
   const [nestError, setNestError] = useState<string | null>(null);
@@ -662,14 +675,13 @@ export function CncTab({
   const lastAutoSigRef = useRef<string>("");
   const currentCncNestSig = `${savedNestingScope}::${cncPartsSig}::${cncNestSettingsSig}::${cncSkipSig}`;
   useEffect(() => {
-    const existing = getSavedNesting(savedNestingScope);
     const isExplicitRenest = runId > 0 && runId !== lastCompletedRunIdRef.current;
-    const skipChanged = Boolean(
-      existing &&
-        (existing.skipNestSig !== undefined
-          ? existing.skipNestSig !== cncSkipSig
-          : cncSkipSig.length > 0),
-    );
+    // Strictly NEVER auto re-nest or auto-clear saved layouts on mount, tab switch,
+    // or input/settings changes. Only run when the user explicitly clicks Re-nest.
+    if (!isExplicitRenest) {
+      lastAutoSigRef.current = currentCncNestSig;
+      return;
+    }
     const allCurrentParts = partsForNestingRef.current;
     const uncutCurrentParts = allCurrentParts.filter((p) => !p.skipNest);
     const activeCut = cutStateRef.current;
@@ -696,30 +708,14 @@ export function CncTab({
         setSavedSnap(null);
         setNestProgress({ running: false, phase: allCurrentParts.length ? "All parts marked cut" : "No parts selected", done: 0, total: 0, groups: [] });
       }
+      lastCompletedRunIdRef.current = runId;
       lastAutoSigRef.current = currentCncNestSig;
-      return;
-    }
-    const isStale = Boolean(
-      existing &&
-        existing.groups.length > 0 &&
-        (existing.partsSig !== cncPartsSig || existing.settingsSig !== cncNestSettingsSig || skipChanged),
-    );
-    const matchesSaved = Boolean(existing && existing.groups.length > 0 && !isStale);
-    if (!isExplicitRenest && matchesSaved) {
-      lastAutoSigRef.current = currentCncNestSig;
-      return;
-    }
-    // Auto-update un-cut sheets whenever parts or Settings change, while strictly
-    // keeping frozen/cut sheets locked and untouched.
-    if (!isExplicitRenest && lastAutoSigRef.current === currentCncNestSig) {
       return;
     }
     lastAutoSigRef.current = currentCncNestSig;
-    const preserveFrozenOnly = !isExplicitRenest && activeCut.frozenSheets.length > 0;
-    const useCutPlan = preserveFrozenOnly || (isExplicitRenest && (activeCut.stagedCutKeys.length > 0 || activeCut.frozenSheets.length > 0));
-    const effectiveCutState = preserveFrozenOnly
-      ? { ...activeCut, stagedCutKeys: activeCut.frozenSheets.map((s) => s.sheetKey) }
-      : activeCut;
+    const preserveFrozenOnly = false;
+    const useCutPlan = activeCut.stagedCutKeys.length > 0 || activeCut.frozenSheets.length > 0;
+    const effectiveCutState = activeCut;
     const currentDisplayGroups = applyManualPlacementsToGroups(nestProgress.groups, safeManualPlacements, currentSettings);
     const cutPlan = useCutPlan
       ? buildRenestPlan({

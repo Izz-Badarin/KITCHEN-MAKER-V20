@@ -31,8 +31,16 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { ManualSheetPlacementMap, PartMaterial, ProjectInfo, Settings } from "../types";
+import type { Cabinet, ManualSheetPlacementMap, PanelItem, PartMaterial, ProjectInfo, Settings } from "../types";
 import { MATERIAL_LABEL } from "../types";
+import {
+  allProjectPartsMerged,
+  type CutListOverrides,
+  type GrainOverrides,
+  type RotationOverrides,
+  type SizeOverrides,
+  type SkipNestOverrides,
+} from "../lib/model";
 import {
   clampPilotDepthForProfile,
   isIzzatProfile,
@@ -40,11 +48,13 @@ import {
 } from "../lib/atcTools";
 import { partCanonicalKey } from "../lib/camEngine";
 import {
+  filterManualPlacementsForFrozenSheets,
   isFrozenPlacedPartKey,
   isSheetFrozen,
   isSheetKeyCut,
   normalizeCutSheetState,
   sheetKeyOf,
+  skipNestSignature,
   toggleStagedCutSheet,
 } from "../lib/cutSheets";
 import { buildDrawerGrooveFixPatch, findMisorientedDrawerGroovesOnSheet } from "../lib/drawerGrooveOrientation";
@@ -64,6 +74,7 @@ import {
   applyManualPlacementsToGroups,
   applyManualSheetCutBit,
   autoSpaceSheetPlacements,
+  canonicalNestableParts,
   compareNestGroups,
   computeSafeWholeSheetShift,
   computeSheetShiftSlack,
@@ -76,6 +87,8 @@ import {
   isSpareToeKickPart,
   minCutBitSpacing,
   nestSheetEdgeMargins,
+  nestingPartsSig,
+  nestingSettingsSig,
   planLargestPartBottomLeft,
   renestSingleSheetInGroup,
   resolveSheetCutParams,
@@ -98,7 +111,7 @@ import {
   visualArrowToCanonDelta,
   type NestStepMode,
 } from "../lib/sheetMirror";
-import { getSavedNesting, hydrateSavedNesting, saveNestingSnapshot } from "../lib/savedNesting";
+import { getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, subscribeSavedNesting, type SavedNestingSnapshot } from "../lib/savedNesting";
 import { useUiTheme } from "../lib/theme";
 import { Btn } from "../components/ui";
 import { CncSheetActionBar } from "../components/cnc/CncSheetActionBar";
@@ -169,6 +182,13 @@ export function ClampHolesTab({
   setSettings,
   project,
   setProject,
+  cabinets,
+  panels,
+  grain,
+  rotation,
+  skipNest,
+  sizeOverride,
+  cutListOverrides,
   manualSheetPlacements,
   setManualSheetPlacements,
   savedNestingScope,
@@ -180,6 +200,13 @@ export function ClampHolesTab({
   setSettings?: (s: Settings) => void;
   project?: ProjectInfo | null;
   setProject?: (p: ProjectInfo) => void;
+  cabinets?: Cabinet[];
+  panels?: PanelItem[];
+  grain?: GrainOverrides;
+  rotation?: RotationOverrides;
+  skipNest?: SkipNestOverrides;
+  sizeOverride?: SizeOverrides;
+  cutListOverrides?: CutListOverrides;
   manualSheetPlacements: ManualSheetPlacementMap;
   setManualSheetPlacements?: Dispatch<SetStateAction<ManualSheetPlacementMap>>;
   savedNestingScope: string;
@@ -191,7 +218,8 @@ export function ClampHolesTab({
   const theme = useUiTheme();
   const isDark = theme === "dark";
 
-  const [rawGroups, setRawGroups] = useState<NestGroup[]>(() => getSavedNesting(savedNestingScope)?.groups ?? []);
+  const [savedSnap, setSavedSnap] = useState<SavedNestingSnapshot | null>(() => getSavedNesting(savedNestingScope));
+  const rawGroups = savedSnap?.groups ?? [];
   const [viewLayout, setViewLayout] = useState<ViewLayout>("sheet");
   const [editorMode, setEditorMode] = useState<EditorMode>("clamps");
   const [activeFlatIndex, setActiveFlatIndex] = useState<number>(0);
@@ -259,18 +287,19 @@ export function ClampHolesTab({
 
   const persistRawGroups = useCallback(
     (nextGroups: NestGroup[]) => {
-      setRawGroups(nextGroups);
-      const prevSnap = getSavedNesting(savedNestingScope);
-      saveNestingSnapshot(savedNestingScope, {
+      const prevSnap = getSavedNesting(savedNestingScope) ?? savedSnap;
+      const nextSnap: SavedNestingSnapshot = {
         groups: nextGroups,
         partsSig: prevSnap?.partsSig ?? "",
         settingsSig: prevSnap?.settingsSig ?? "",
         matKey: prevSnap?.matKey ?? "all",
         ...(prevSnap?.skipNestSig !== undefined ? { skipNestSig: prevSnap.skipNestSig } : {}),
         savedAt: Date.now(),
-      });
+      };
+      setSavedSnap(nextSnap);
+      saveNestingSnapshot(savedNestingScope, nextSnap);
     },
-    [savedNestingScope],
+    [savedNestingScope, savedSnap],
   );
 
   const toastTimerRef = useRef<number | null>(null);
@@ -288,16 +317,49 @@ export function ClampHolesTab({
 
   useEffect(() => {
     let alive = true;
-    const sync = getSavedNesting(savedNestingScope)?.groups ?? [];
-    setRawGroups(sync);
-    hydrateSavedNesting(savedNestingScope).then((snap) => {
-      if (!alive || !snap?.groups?.length) return;
-      setRawGroups(snap.groups);
+    const sync = getSavedNesting(savedNestingScope);
+    setSavedSnap(sync);
+    const unsub = subscribeSavedNesting(savedNestingScope, (snap) => {
+      if (!alive) return;
+      setSavedSnap(snap);
     });
+    if (!sync) {
+      void hydrateSavedNesting(savedNestingScope).then((snap) => {
+        if (!alive || !snap?.groups?.length) return;
+        setSavedSnap((prev) => prev ?? snap);
+      });
+    }
     return () => {
       alive = false;
+      unsub();
     };
   }, [savedNestingScope]);
+
+  const isNestOutOfDate = useMemo(() => {
+    if (!savedSnap || !savedSnap.groups.length || !cabinets) return false;
+    const mergedParts = allProjectPartsMerged(
+      cabinets,
+      settings,
+      project ?? null,
+      grain ?? {},
+      panels ?? [],
+      rotation ?? {},
+      skipNest ?? {},
+      sizeOverride ?? {},
+      cutListOverrides ?? {},
+    );
+    const nestable = canonicalNestableParts(mergedParts);
+    const currentPartsSig = nestingPartsSig(nestable);
+    const currentSettingsSig = nestingSettingsSig(settings);
+    const currentSkipSig = skipNestSignature(skipNest ?? {});
+    return (
+      savedSnap.partsSig !== currentPartsSig ||
+      savedSnap.settingsSig !== currentSettingsSig ||
+      (savedSnap.skipNestSig !== undefined
+        ? savedSnap.skipNestSig !== currentSkipSig
+        : currentSkipSig.length > 0)
+    );
+  }, [savedSnap, cabinets, settings, project, grain, panels, rotation, skipNest, sizeOverride, cutListOverrides]);
 
   const activeMachineProfile = useMemo(
     () =>
@@ -314,13 +376,17 @@ export function ClampHolesTab({
   const origin = settings.cncSimulation?.origin ?? "bottom-left";
   const canEditParts = Boolean(setManualSheetPlacements);
 
+  const cutState = useMemo(() => normalizeCutSheetState(project?.cutSheets), [project?.cutSheets]);
+  const safeManualPlacements = useMemo(
+    () => filterManualPlacementsForFrozenSheets(manualSheetPlacements, cutState.frozenSheets),
+    [manualSheetPlacements, cutState.frozenSheets],
+  );
+
   const liveGroups = useMemo(() => {
     if (!rawGroups.length) return [];
-    const applied = applyManualPlacementsToGroups(rawGroups, manualSheetPlacements, settings);
+    const applied = applyManualPlacementsToGroups(rawGroups, safeManualPlacements, settings);
     return [...applied].sort(compareNestGroups);
-  }, [rawGroups, manualSheetPlacements, settings]);
-
-  const cutState = useMemo(() => normalizeCutSheetState(project?.cutSheets), [project?.cutSheets]);
+  }, [rawGroups, safeManualPlacements, settings]);
   const cncLockedPlacements = project?.cncState?.lockedPlacements;
   const cncLockedInstanceKeys = useMemo(() => {
     const set = new Set<string>();
@@ -2062,6 +2128,16 @@ export function ClampHolesTab({
 
           <span className="mx-0.5 h-5 w-px bg-slate-200 dark:bg-white/[0.12] hidden sm:inline-block" />
 
+          {isNestOutOfDate && (
+            <button
+              type="button"
+              onClick={onGoToNesting}
+              title="Parts or nesting settings changed since this layout was saved — open Nesting to explicitly Re-nest (never auto re-nests)"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-amber-400/50 bg-amber-500/10 px-2 py-1 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 whitespace-nowrap cursor-pointer"
+            >
+              <AlertTriangle size={11} /> Layout out of date
+            </button>
+          )}
           <Btn size="sm" variant="default" onClick={onGoToNesting} className="whitespace-nowrap">
             <ArrowLeft size={12} /> Nesting
           </Btn>
