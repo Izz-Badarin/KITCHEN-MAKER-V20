@@ -846,21 +846,9 @@ export function SettingsTab({
                     </label>
                   </Field>
                   <Field label="Toe kick in nesting">
-                    <label className="flex items-center gap-2 inp !py-2 cursor-pointer text-[13px] text-ink-200">
+                    <label className="flex items-center gap-2 inp !py-2 cursor-pointer text-[13px] text-ink-200" title="Cabinet parts nest first to lock sheet count; toe kicks only fill gaps on those same sheets (extras listed in Skipped Toe Kicks).">
                       <input type="checkbox" className="chk" checked={settings.kickInNesting !== false} onChange={(e) => setSettings({ ...settings, kickInNesting: e.target.checked })} />
-                      Include toe kick parts
-                    </label>
-                  </Field>
-                  <Field label="Fit toe kicks on existing sheets">
-                    <label className={`flex items-center gap-2 inp !py-2 text-[13px] ${settings.kickInNesting === false ? "opacity-50 cursor-not-allowed text-ink-400" : "cursor-pointer text-ink-200"}`}>
-                      <input
-                        type="checkbox"
-                        className="chk"
-                        disabled={settings.kickInNesting === false}
-                        checked={settings.kickFitExistingSheets !== false}
-                        onChange={(e) => setSettings({ ...settings, kickFitExistingSheets: e.target.checked })}
-                      />
-                      Never open extra sheets or shorten margin (skip extras)
+                      Fill sheet gaps only (never opens extra sheets)
                     </label>
                   </Field>
                   <Field label="Spare toe kicks (remnant fill)">

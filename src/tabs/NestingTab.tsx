@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, CircleStop, Download, FileSpreadsheet, FlipHorizontal2, FlipVertical2, Info, Lock, Magnet, Maximize2, Minus, Move, Package, PackageOpen, PanelLeftClose, PanelLeftOpen, Play, Plus, Printer, Recycle, Redo2, RotateCcw, RotateCw, Search, SlidersHorizontal, StickyNote, TriangleAlert, Trash2, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, CircleStop, Download, FileSpreadsheet, FlipHorizontal2, FlipVertical2, Info, Lock, Magnet, Maximize2, Minus, Move, Package, PackageOpen, PanelLeftClose, PanelLeftOpen, Play, Plus, Printer, Recycle, Redo2, RefreshCw, RotateCcw, RotateCw, Search, SlidersHorizontal, StickyNote, TriangleAlert, Trash2, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
 import type { Cabinet, ManualSheetPlacementMap, OffcutStockItem, PanelItem, PartMaterial, ProjectInfo, Settings } from "../types";
 import { HOLE_COLOR, MATERIAL_LABEL } from "../types";
 import { allProjectPartsMerged, partToggleId, type CutListOverrides, type GrainOverrides, type RotationOverrides, type SizeOverrides, type SkipNestOverrides } from "../lib/model";
@@ -16,7 +16,7 @@ import {
 import { emitToast } from "../lib/toast";
 import type { UndoRedoControls } from "../lib/projectHistory";
 import { buildMergeSpareToeKicksUpdate, buildMovePartToSheetUpdate, buildSwapPlacementUpdate, consumeSavedRemnant, DEFAULT_REMNANT_MIN_H, DEFAULT_REMNANT_MIN_W, filterSavedRemnants, findSwapCandidate, mergeDetectedRemnants, remnantLabelsHtml, remnantQtyOf } from "../lib/workshopSpeed";
-import { NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, NEST_SHIFT_HEADROOM_MM, QARNAWI_SPARE_METHOD_ID, applyManualPlacementsToGroups, applyManualSheetCutBit, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, compareNestGroups, computeSafeWholeSheetShift, computeSheetShiftSlack, effectiveMaxSheets, effectiveRotDeg, evaluateSheetPlacements, filterNestGroupsByMaterial, formatSheetBitReason, isCncPlacementLocked, isNonRectPolygonPart, isSpareToeKickFillEnabled, isSpareToeKickPart, offsetPolygonOutward, planLargestPartBottomLeft, resolveQarnawiGroupNestMode, resolveSheetCutParams, resolveSheetTargetSpacing, resolveSpareToeKickWidthMm, roundMm2, runNesting, nestingPartKey, nestingPartsSig, nestingSettingsSig, nestingMaterialGroupKey, nestingMaterialSortRank, partColor, placedDisplayOutline, placedFeaturePoint, grainAxisOnSheet, primeNestCache, solveManualMoveWithPush, verifyNestConservation, weightedGroupsAvgUtil, type NestGroup, type NestRunProgress, type PlacedPart, type PushedNeighborMove, type QarnawiGroupNestMode, type RotDeg, type Sheet } from "../lib/nesting";
+import { NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, NEST_SHIFT_HEADROOM_MM, QARNAWI_SPARE_METHOD_ID, applyManualPlacementsToGroups, applyManualSheetCutBit, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, compareNestGroups, computeSafeWholeSheetShift, computeSheetShiftSlack, deleteSheetToUnplacedInGroup, effectiveMaxSheets, effectiveRotDeg, evaluateSheetPlacements, filterNestGroupsByMaterial, formatSheetBitReason, insertUnplacedPartsIntoGroup, isCncPlacementLocked, isNonRectPolygonPart, isSpareToeKickFillEnabled, isSpareToeKickPart, offsetPolygonOutward, planLargestPartBottomLeft, renestSingleSheetInGroup, resolveQarnawiGroupNestMode, resolveSheetCutParams, resolveSheetTargetSpacing, resolveSpareToeKickWidthMm, roundMm2, runNesting, nestingPartKey, nestingPartsSig, nestingSettingsSig, nestingMaterialGroupKey, nestingMaterialSortRank, partColor, placedDisplayOutline, placedFeaturePoint, grainAxisOnSheet, primeNestCache, solveManualMoveWithPush, verifyNestConservation, weightedGroupsAvgUtil, type NestGroup, type NestRunProgress, type PlacedPart, type PushedNeighborMove, type QarnawiGroupNestMode, type RotDeg, type Sheet } from "../lib/nesting";
 import { partCanonicalKey } from "../lib/camEngine";
 import { clearSavedNesting, getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, type SavedNestingSnapshot } from "../lib/savedNesting";
 import { buildCabinetCutStatusSummaries, buildRenestPlan, computeCutSheetDiff, emptyCutSheetState, filterGroupsForExport, filterManualPlacementsForFrozenSheets, hasPendingCutStageChanges, isFrozenPlacedPartKey, isReplacementPart, isSheetFrozen, isSheetKeyCut, isSheetKeyFrozen, mergeFrozenWithUncutGroups, normalizeCutSheetState, sheetKeyOf, skipNestSignature, toggleStagedCutSheet } from "../lib/cutSheets";
@@ -291,6 +291,7 @@ export function NestingTab({
   const [selectedSpareKeys, setSelectedSpareKeys] = useState<Set<string>>(() => new Set());
   const [swapArmedKey, setSwapArmedKey] = useState<string | null>(null);
   const [zoomSheetKey, setZoomSheetKey] = useState<string | null>(null);
+  const sheetVariantSeedRef = useRef<Record<string, number>>({});
   const [editHolesMode, setEditHolesMode] = useState(false);
   const [manualUndoStack, setManualUndoStack] = useState<ManualSheetPlacementMap[]>([]);
   const [manualRedoStack, setManualRedoStack] = useState<ManualSheetPlacementMap[]>([]);
@@ -2047,6 +2048,343 @@ export function NestingTab({
     emitToast(`Reset ${clearedCount} manual edit${clearedCount === 1 ? "" : "s"} on Sheet #${sheet.index + 1}.`, "ok");
   };
 
+  const resolveGroupKeyForSheet = (sheet: Sheet): string | undefined => {
+    const exact = groups.find((g) => g.key === sheet.key);
+    if (exact) return exact.key;
+    const byRef = groups.find((g) => g.sheets.includes(sheet));
+    if (byRef) return byRef.key;
+    if (sheet.key && sheet.key.includes("#")) {
+      return sheet.key.slice(0, sheet.key.indexOf("#"));
+    }
+    return sheet.key;
+  };
+
+  const handleRenestSingleSheet = (sheet: Sheet) => {
+    const groupKey = resolveGroupKeyForSheet(sheet);
+    if (!groupKey) return;
+    if (sheet.placed.some((p) => isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey)) || isSheetFrozen(cutState, groupKey, sheet.index)) {
+      emitToast("This board is marked Cut (Frozen) — unmark and click Re-nest Uncut Parts to unlock.", "warn");
+      return;
+    }
+    const rawGroup = prog.groups.find((g) => g.key === groupKey);
+    const liveGroup = groups.find((g) => g.key === groupKey);
+    if (!rawGroup || !liveGroup || !liveGroup.sheets[sheet.index]) return;
+    const realCount = liveGroup.sheets[sheet.index].placed.filter((p) => !isSpareToeKickPart(p.part)).length;
+    if (realCount === 0) {
+      emitToast(`Sheet #${sheet.index + 1} has no project parts to re-nest.`, "warn");
+      return;
+    }
+    const seedKey = `${groupKey}#${sheet.index}`;
+    const nextSeed = sheetVariantSeedRef.current[seedKey] ?? 0;
+    sheetVariantSeedRef.current[seedKey] = nextSeed + 1;
+
+    const result = renestSingleSheetInGroup(liveGroup, sheet.index, settings, nextSeed);
+    if (result.variantCount === 0) {
+      emitToast(`Sheet #${sheet.index + 1} could not find an alternative 1-sheet layout with the current clearance.`, "warn");
+      return;
+    }
+    const updatedSheet = result.group.sheets[sheet.index];
+    const isOverflowSheet = sheet.index >= rawGroup.sheets.length;
+    const renestedKeys = new Set(
+      liveGroup.sheets[sheet.index].placed
+        .map((p) => p.instanceKey)
+        .filter((k): k is string => Boolean(k)),
+    );
+
+    if (isOverflowSheet) {
+      if (setManualSheetPlacements) {
+        pushUndoSnapshot();
+        setManualSheetPlacements((prev) => {
+          const next: ManualSheetPlacementMap = { ...prev };
+          for (const pp of updatedSheet.placed) {
+            if (!pp.instanceKey || cncLockedInstanceKeys.has(pp.instanceKey)) continue;
+            next[pp.instanceKey] = {
+              x: pp.x,
+              y: pp.y,
+              rotated: pp.rotated,
+              sheetIndex: sheet.index,
+            };
+          }
+          return next;
+        });
+      }
+      setProg((p) => ({
+        ...p,
+        phase: `Re-nested Sheet #${sheet.index + 1} (layout ${result.variantIndex + 1}/${result.variantCount}) — other sheets untouched.`,
+      }));
+      emitToast(
+        result.variantCount > 1
+          ? `Re-nested Sheet #${sheet.index + 1} (option ${result.variantIndex + 1} of ${result.variantCount}) — other sheets untouched. Click again for another layout.`
+          : `Sheet #${sheet.index + 1} re-packed (only 1 valid layout fits on this sheet).`,
+        "ok",
+      );
+      return;
+    }
+
+    const nextRawGroups = prog.groups.map((g) => {
+      if (g.key !== groupKey) return g;
+      const nextSheets = g.sheets.map((s, idx) => {
+        if (idx === sheet.index) return { ...updatedSheet, index: idx, key: g.key };
+        const filteredPlaced = s.placed.filter((p) => !p.instanceKey || !renestedKeys.has(p.instanceKey));
+        if (filteredPlaced.length === s.placed.length) return s;
+        const usedArea = filteredPlaced.reduce((sum, p) => sum + p.w * p.h, 0);
+        return {
+          ...s,
+          placed: filteredPlaced,
+          usedArea,
+          util: usedArea / Math.max(1, s.sheetW * s.sheetH),
+        };
+      });
+      const totalArea = nextSheets.reduce((sum, s) => sum + s.placed.reduce((sa, p) => sa + p.w * p.h, 0), 0);
+      const partCount = nextSheets.reduce((sum, s) => sum + s.placed.length, 0);
+      const avgUtil = nextSheets.length
+        ? nextSheets.reduce((sum, s) => sum + s.util, 0) / nextSheets.length
+        : 0;
+      return { ...g, sheets: nextSheets, totalArea, partCount, avgUtil };
+    });
+
+    if (setManualSheetPlacements && renestedKeys.size > 0) {
+      pushUndoSnapshot();
+      setManualSheetPlacements((prev) => {
+        const next: ManualSheetPlacementMap = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (renestedKeys.has(k) && !cncLockedInstanceKeys.has(k)) continue;
+          next[k] = v;
+        }
+        return next;
+      });
+    }
+
+    setProg((p) => ({
+      ...p,
+      groups: nextRawGroups,
+      phase: `Re-nested Sheet #${sheet.index + 1} (layout ${result.variantIndex + 1}/${result.variantCount}) — other sheets untouched.`,
+    }));
+    persistSnapshot(nextRawGroups, partsSig, nestSettingsSig, matSelEff);
+    emitToast(
+      result.variantCount > 1
+        ? `Re-nested Sheet #${sheet.index + 1} (option ${result.variantIndex + 1} of ${result.variantCount}) — other sheets untouched. Click again for another layout.`
+        : `Sheet #${sheet.index + 1} re-packed (only 1 valid layout fits on this sheet).`,
+      "ok",
+    );
+  };
+
+  const handleDeleteSheetToUnplaced = (sheet: Sheet) => {
+    const groupKey = resolveGroupKeyForSheet(sheet);
+    if (!groupKey) return;
+    if (sheet.placed.some((p) => isFrozenPlacedPartKey(cutState.frozenSheets, p.instanceKey)) || isSheetFrozen(cutState, groupKey, sheet.index)) {
+      emitToast("This board is marked Cut (Frozen) — unmark to unlock before deleting.", "warn");
+      return;
+    }
+    const rawGroup = prog.groups.find((g) => g.key === groupKey);
+    const liveGroup = groups.find((g) => g.key === groupKey);
+    if (!rawGroup || !liveGroup || !liveGroup.sheets[sheet.index]) return;
+
+    const deletedSheetKey = sheetKey(liveGroup, sheet);
+    const deletedKeys = new Set(
+      liveGroup.sheets[sheet.index].placed
+        .map((p) => p.instanceKey)
+        .filter((k): k is string => Boolean(k)),
+    );
+    const remainingKeys = new Set(
+      liveGroup.sheets
+        .filter((_, idx) => idx !== sheet.index)
+        .flatMap((s) => s.placed.map((p) => p.instanceKey))
+        .filter((k): k is string => Boolean(k)),
+    );
+
+    const res = deleteSheetToUnplacedInGroup(liveGroup, sheet.index);
+    const nextRawGroups = prog.groups.map((g) => {
+      if (g.key !== groupKey) return g;
+      const nextRawSheets = g.sheets
+        .filter((_, idx) => idx !== sheet.index)
+        .map((s, idx) => {
+          const filteredPlaced = s.placed.filter((p) => !p.instanceKey || !deletedKeys.has(p.instanceKey));
+          if (filteredPlaced.length === s.placed.length) return { ...s, index: idx, key: g.key };
+          const usedArea = filteredPlaced.reduce((sum, p) => sum + p.w * p.h, 0);
+          return {
+            ...s,
+            index: idx,
+            key: g.key,
+            placed: filteredPlaced,
+            usedArea,
+            util: usedArea / Math.max(1, s.sheetW * s.sheetH),
+          };
+        });
+      const totalArea = nextRawSheets.reduce((sum, s) => sum + s.placed.reduce((sa, p) => sa + p.w * p.h, 0), 0);
+      const partCount = nextRawSheets.reduce((sum, s) => sum + s.placed.length, 0);
+      const avgUtil = nextRawSheets.length
+        ? nextRawSheets.reduce((sum, s) => sum + s.util, 0) / nextRawSheets.length
+        : 0;
+      return {
+        ...g,
+        sheets: nextRawSheets,
+        totalArea,
+        partCount,
+        avgUtil,
+        unplacedParts: res.group.unplacedParts,
+        unplaced: res.group.unplacedParts.length,
+      };
+    });
+
+    if (setManualSheetPlacements) {
+      pushUndoSnapshot();
+      setManualSheetPlacements((prev) => {
+        const next: ManualSheetPlacementMap = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (deletedKeys.has(k) && !cncLockedInstanceKeys.has(k)) continue;
+          if (remainingKeys.has(k) && typeof v.sheetIndex === "number" && v.sheetIndex > sheet.index) {
+            next[k] = { ...v, sheetIndex: v.sheetIndex - 1 };
+          } else {
+            next[k] = v;
+          }
+        }
+        return next;
+      });
+    }
+
+    if (selectedPlacedKey && deletedKeys.has(selectedPlacedKey)) setSelectedPlacedKey(null);
+    if (zoomSheetKey === deletedSheetKey) setZoomSheetKey(null);
+    setSelSheets((prev) => {
+      const next = new Set(prev);
+      next.delete(deletedSheetKey);
+      return next;
+    });
+
+    setProg((p) => ({
+      ...p,
+      groups: nextRawGroups,
+      phase: `Deleted Sheet #${sheet.index + 1} — ${res.returnedCount} part(s) returned to Unplaced Parts.`,
+    }));
+    persistSnapshot(nextRawGroups, partsSig, nestSettingsSig, matSelEff);
+    emitToast(
+      `Deleted Sheet #${sheet.index + 1} — returned ${res.returnedCount} part${res.returnedCount === 1 ? "" : "s"} to Unplaced Parts${res.droppedSpareCount > 0 ? ` (${res.droppedSpareCount} spare strip${res.droppedSpareCount === 1 ? "" : "s"} cleared)` : ""}. Click "Add to Nest" anytime to fit them back.`,
+      "ok",
+    );
+  };
+
+  const handleInsertUnplacedIntoNest = (targetGroupKey?: string, singleIndex?: number) => {
+    let totalFitted = 0;
+    let totalNewPlaced = 0;
+    let totalNewSheets = 0;
+    let totalStillUnplaced = 0;
+    let totalDeferredKicks = 0;
+    let totalBlockedKicks = 0;
+    const clearedKeys = new Set<string>();
+
+    const nextRawGroups = prog.groups.map((rawG) => {
+      if (targetGroupKey && rawG.key !== targetGroupKey) return rawG;
+      const liveG = groups.find((g) => g.key === rawG.key) ?? rawG;
+      const hasActionable = liveG.unplacedParts.some((u, idx) =>
+        Boolean(u.part) && (singleIndex === undefined || idx === singleIndex),
+      );
+      if (!hasActionable) return rawG;
+
+      const beforeCounts = liveG.sheets.map((s) => s.placed.length);
+      const res = insertUnplacedPartsIntoGroup(
+        liveG,
+        settings,
+        singleIndex !== undefined ? [singleIndex] : undefined,
+      );
+      totalFitted += res.fittedExistingCount;
+      totalNewPlaced += res.placedNewSheetCount;
+      totalNewSheets += res.newSheetsAdded;
+      totalStillUnplaced += res.stillUnplacedCount;
+      totalDeferredKicks += res.deferredKickCount ?? 0;
+      totalBlockedKicks += res.blockedKickCount ?? 0;
+
+      const mergedSheets: Sheet[] = [];
+      for (let si = 0; si < rawG.sheets.length; si++) {
+        const resSheet = res.group.sheets[si];
+        const rawSheet = rawG.sheets[si];
+        if (!resSheet) {
+          mergedSheets.push(rawSheet);
+          continue;
+        }
+        const added = resSheet.placed.slice(beforeCounts[si] ?? 0);
+        if (added.length === 0) {
+          mergedSheets.push(rawSheet);
+          continue;
+        }
+        for (const a of added) {
+          if (a.instanceKey) clearedKeys.add(a.instanceKey);
+        }
+        const placed = [...rawSheet.placed, ...added];
+        const usedArea = placed.reduce((sum, p) => sum + p.w * p.h, 0);
+        mergedSheets.push({
+          ...rawSheet,
+          placed,
+          offcuts: resSheet.offcuts,
+          usedArea,
+          util: usedArea / Math.max(1, rawSheet.sheetW * rawSheet.sheetH),
+          recommendedCutBitMm: resSheet.recommendedCutBitMm ?? rawSheet.recommendedCutBitMm,
+          effectiveGapMm: resSheet.effectiveGapMm ?? rawSheet.effectiveGapMm,
+          effectiveMarginMm: resSheet.effectiveMarginMm ?? rawSheet.effectiveMarginMm,
+          bitDecisionReason: resSheet.bitDecisionReason ?? rawSheet.bitDecisionReason,
+        });
+      }
+      for (let si = rawG.sheets.length; si < res.group.sheets.length; si++) {
+        const ns = res.group.sheets[si];
+        for (const pp of ns.placed) {
+          if (pp.instanceKey) clearedKeys.add(pp.instanceKey);
+        }
+        mergedSheets.push({ ...ns, index: mergedSheets.length, key: rawG.key });
+      }
+      const totalArea = mergedSheets.reduce((sum, s) => sum + s.usedArea, 0);
+      const partCount = mergedSheets.reduce((sum, s) => sum + s.placed.length, 0);
+      const avgUtil = mergedSheets.length
+        ? mergedSheets.reduce((sum, s) => sum + s.util, 0) / mergedSheets.length
+        : 0;
+      return {
+        ...rawG,
+        sheets: mergedSheets,
+        totalArea,
+        partCount,
+        avgUtil,
+        unplacedParts: res.group.unplacedParts,
+        unplaced: res.group.unplacedParts.length,
+        deferredParts: res.group.deferredParts,
+        kickCapSheetsSaved: res.group.kickCapSheetsSaved,
+      };
+    });
+
+    if (totalFitted + totalNewPlaced === 0 && totalStillUnplaced === 0 && totalDeferredKicks === 0 && totalBlockedKicks === 0) {
+      emitToast("No returned unplaced parts available to insert.", "warn");
+      return;
+    }
+
+    if (setManualSheetPlacements && clearedKeys.size > 0) {
+      pushUndoSnapshot();
+      setManualSheetPlacements((prev) => {
+        const next: ManualSheetPlacementMap = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (clearedKeys.has(k) && !cncLockedInstanceKeys.has(k)) continue;
+          next[k] = v;
+        }
+        return next;
+      });
+    }
+
+    const totalAdded = totalFitted + totalNewPlaced;
+    const summaryBits: string[] = [];
+    if (totalFitted > 0) summaryBits.push(`${totalFitted} into open space on existing sheets`);
+    if (totalNewPlaced > 0) summaryBits.push(`${totalNewPlaced} onto ${totalNewSheets} new sheet${totalNewSheets === 1 ? "" : "s"}`);
+    const summary = summaryBits.length > 0 ? `Added ${summaryBits.join(", ")}` : "Could not insert unplaced parts";
+    const extraBits: string[] = [];
+    if (totalDeferredKicks > 0) extraBits.push(`${totalDeferredKicks} toe kick${totalDeferredKicks === 1 ? "" : "s"} moved to Skipped Toe Kicks (no extra sheet)`);
+    if (totalBlockedKicks > 0) extraBits.push(`${totalBlockedKicks} toe kick${totalBlockedKicks === 1 ? "" : "s"} skipped because Toe Kicks is OFF`);
+    if (totalStillUnplaced > 0) extraBits.push(`${totalStillUnplaced} still unplaced`);
+    const suffix = extraBits.length > 0 ? ` · ${extraBits.join(" · ")}.` : " — existing sheets kept unchanged.";
+
+    setProg((p) => ({
+      ...p,
+      groups: nextRawGroups,
+      phase: `${summary}${suffix}`,
+    }));
+    persistSnapshot(nextRawGroups, partsSig, nestSettingsSig, matSelEff);
+    emitToast(`${summary}${suffix}`, totalAdded > 0 ? "ok" : "warn");
+  };
+
   const handleResetAllSheets = () => {
     if (!setManualSheetPlacements || movedManualCount === 0) return;
     pushUndoSnapshot();
@@ -2737,11 +3075,14 @@ export function NestingTab({
                   ) : null}
                 </label>
 
-                <label className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-[11.5px] transition-colors ${
-                  settings.kickInNesting !== false
-                    ? "border-sky-500/45 bg-sky-50 text-sky-900 dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-100 font-medium"
-                    : "border-slate-200 dark:border-white/[0.08] bg-white dark:bg-ink-900/60 text-ink-300"
-                }`}>
+                <label
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-[11.5px] transition-colors ${
+                    settings.kickInNesting !== false
+                      ? "border-sky-500/45 bg-sky-50 text-sky-900 dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-100 font-medium"
+                      : "border-slate-200 dark:border-white/[0.08] bg-white dark:bg-ink-900/60 text-ink-300"
+                  }`}
+                  title="Cabinet parts nest first to lock sheet count — toe kicks only fill gaps inside those same sheets (never opens a new sheet; extras appear in Skipped Toe Kicks). Disable to exclude all toe kicks."
+                >
                   <input
                     type="checkbox"
                     className="chk !h-3.5 !w-3.5"
@@ -2749,35 +3090,6 @@ export function NestingTab({
                     onChange={(e) => setSettings({ ...settings, kickInNesting: e.target.checked })}
                   />
                   Toe Kicks
-                </label>
-
-                <label
-                  className={`inline-flex items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-[11.5px] transition-colors ${
-                    settings.kickInNesting === false
-                      ? "cursor-not-allowed opacity-50 border-slate-200 dark:border-white/[0.08] bg-white dark:bg-ink-900/40 text-ink-400"
-                      : settings.kickFitExistingSheets !== false
-                        ? "cursor-pointer border-amber-500/45 bg-amber-50 text-amber-900 dark:border-amber-400/35 dark:bg-amber-400/12 dark:text-amber-100 font-medium"
-                        : "cursor-pointer border-slate-200 dark:border-white/[0.08] bg-white dark:bg-ink-900/60 text-ink-300"
-                  }`}
-                  title="Cabinet parts nest first — toe kicks only fit existing sheets at full margin (never opens a new sheet or shortens margins; extras shown in Skipped Toe Kicks)"
-                >
-                  <input
-                    type="checkbox"
-                    className="chk !h-3.5 !w-3.5"
-                    disabled={settings.kickInNesting === false}
-                    checked={settings.kickFitExistingSheets !== false}
-                    onChange={(e) => {
-                      const next = e.target.checked;
-                      setSettings({ ...settings, kickFitExistingSheets: next });
-                      emitToast(
-                        next
-                          ? "Fit Toe Kicks ON — toe kicks never open a new sheet or shorten margins (extras shown in Skipped Toe Kicks)."
-                          : "Fit Toe Kicks OFF — all toe kicks will nest even if an extra sheet is needed.",
-                        "ok",
-                      );
-                    }}
-                  />
-                  Fit Toe Kicks
                 </label>
 
                 {(() => {
@@ -4305,11 +4617,25 @@ export function NestingTab({
             </div>
           )}
 
-          {unplaced > 0 && (
+          {unplaced > 0 && (() => {
+            const hasInsertable = visibleGroups.some((g) => g.unplacedParts.some((u) => Boolean(u.part)));
+            return (
             <div className="p-2.5 bg-red-50/70 dark:bg-red-400/[0.06]" aria-label="Unplaced parts">
-              <div className="flex items-center gap-1.5 mb-2">
-                <TriangleAlert size={14} className="text-red-600 dark:text-red-300 shrink-0" />
-                <span className="text-[12px] font-semibold text-red-800 dark:text-red-200">Unplaced Parts ({unplaced})</span>
+              <div className="flex items-center justify-between gap-1.5 mb-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <TriangleAlert size={14} className="text-red-600 dark:text-red-300 shrink-0" />
+                  <span className="text-[12px] font-semibold text-red-800 dark:text-red-200">Unplaced Parts ({unplaced})</span>
+                </div>
+                {hasInsertable && (
+                  <Btn
+                    size="sm"
+                    variant="primary"
+                    onClick={() => handleInsertUnplacedIntoNest()}
+                    title="Fit returned parts into open pockets on existing sheets (or a new sheet at the end) without re-nesting from scratch"
+                  >
+                    Add to Nest
+                  </Btn>
+                )}
               </div>
               <div className="overflow-x-auto rounded-[4px] border border-red-200 dark:border-white/[0.08]">
                 <table className="tbl w-full">
@@ -4318,21 +4644,39 @@ export function NestingTab({
                       <th>Part</th>
                       <th className="!text-right">Size</th>
                       <th>Reason</th>
+                      {hasInsertable && <th className="!text-right">Action</th>}
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleGroups.flatMap((g) => g.unplacedParts.map((u) => ({ ...u, matId: g.matId }))).map((u, i) => (
+                    {visibleGroups.flatMap((g) => g.unplacedParts.map((u, idx) => ({ ...u, groupKey: g.key, indexInGroup: idx, matId: g.matId }))).map((u, i) => (
                       <tr key={i}>
                         <td className="!text-[11px]">{u.cabName} · {u.name}</td>
                         <td className="!text-right font-mono !text-[11px]">{u.w}×{u.h}</td>
                         <td className="!text-[10.5px] text-red-700 dark:text-red-200/90">{u.reason}</td>
+                        {hasInsertable && (
+                          <td className="!text-right whitespace-nowrap">
+                            {u.part ? (
+                              <button
+                                type="button"
+                                onClick={() => handleInsertUnplacedIntoNest(u.groupKey, u.indexInGroup)}
+                                className="rounded-[3px] border border-sky-500/40 bg-sky-50 dark:bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-500/25 cursor-pointer"
+                                title="Insert this part into existing open space or append a new sheet"
+                              >
+                                Add
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-ink-500">—</span>
+                            )}
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
             </div>
-          )}
+            );
+          })()}
         </aside>
         )}
 
@@ -4425,6 +4769,8 @@ export function NestingTab({
                 setSettings({ ...settings, qarnawiManualClampHolesBySheet: nextMap });
               } : undefined}
               onResetSheet={setManualSheetPlacements ? handleResetSheet : undefined}
+              onRenestSheet={prog.running || Boolean(singleMatRunning) ? undefined : handleRenestSingleSheet}
+              onDeleteSheetToUnplaced={prog.running || Boolean(singleMatRunning) ? undefined : handleDeleteSheetToUnplaced}
               onResetAllManual={setManualSheetPlacements ? handleResetAllSheets : undefined}
               totalMovedManualCount={movedManualCount}
               onUndoManual={setManualSheetPlacements ? undoManualPlacement : undefined}
@@ -4575,6 +4921,8 @@ export function NestingTab({
         groups={visibleGroups}
         settings={settings}
         onOpenCutList={onOpenCutList}
+        onInsertUnplaced={(gk) => handleInsertUnplacedIntoNest(gk)}
+        onInsertSingleUnplaced={(gk, idx) => handleInsertUnplacedIntoNest(gk, idx)}
         onSetUnlimitedAndRenest={() => {
           const nextSettings = settings.maxSheets === 0 ? settings : { ...settings, maxSheets: 0 };
           if (setSettings && settings.maxSheets !== 0) setSettings(nextSettings);
@@ -4664,6 +5012,8 @@ function GroupView({
   onPullSheetInside,
   onUpdateManualClampHoles,
   onResetSheet,
+  onRenestSheet,
+  onDeleteSheetToUnplaced,
   onResetAllManual,
   totalMovedManualCount = 0,
   onUndoManual,
@@ -4734,6 +5084,8 @@ function GroupView({
   onPullSheetInside?: (sheet: Sheet) => void;
   onUpdateManualClampHoles?: (clampKey: string, holes: Array<{ x: number; y: number; side?: "bottom" | "left" }> | null) => void;
   onResetSheet?: (sheet: Sheet) => void;
+  onRenestSheet?: (sheet: Sheet) => void;
+  onDeleteSheetToUnplaced?: (sheet: Sheet) => void;
   onResetAllManual?: () => void;
   totalMovedManualCount?: number;
   onUndoManual?: () => void;
@@ -4878,6 +5230,8 @@ function GroupView({
               onPullSheetInside={onPullSheetInside}
               onUpdateManualClampHoles={onUpdateManualClampHoles}
               onResetSheet={onResetSheet}
+              onRenestSheet={onRenestSheet}
+              onDeleteSheetToUnplaced={onDeleteSheetToUnplaced}
               onResetAllManual={onResetAllManual}
               totalMovedManualCount={totalMovedManualCount}
               onUndoManual={onUndoManual}
@@ -5048,6 +5402,8 @@ const SheetView = memo(function SheetView({
   onPullSheetInside,
   onUpdateManualClampHoles,
   onResetSheet,
+  onRenestSheet,
+  onDeleteSheetToUnplaced,
   onResetAllManual,
   totalMovedManualCount = 0,
   onUndoManual,
@@ -5118,6 +5474,8 @@ const SheetView = memo(function SheetView({
   onPullSheetInside?: (sheet: Sheet) => void;
   onUpdateManualClampHoles?: (clampKey: string, holes: Array<{ x: number; y: number; side?: "bottom" | "left" }> | null) => void;
   onResetSheet?: (sheet: Sheet) => void;
+  onRenestSheet?: (sheet: Sheet) => void;
+  onDeleteSheetToUnplaced?: (sheet: Sheet) => void;
   onResetAllManual?: () => void;
   totalMovedManualCount?: number;
   onUndoManual?: () => void;
@@ -7155,6 +7513,28 @@ const SheetView = memo(function SheetView({
               onSelect: () => onResetSheet(sheet),
             });
           }
+          if (onRenestSheet) {
+            items.push({
+              id: `sheet-renest-${sheet.index}`,
+              label: "Re-nest This Sheet Only (Next Layout)",
+              icon: <RefreshCw size={13} />,
+              disabled: isFrozen,
+              locked: isFrozen,
+              disabledReason: "Frozen cut sheet is locked",
+              onSelect: () => onRenestSheet(sheet),
+            });
+          }
+          if (onDeleteSheetToUnplaced) {
+            items.push({
+              id: `sheet-delete-unplaced-${sheet.index}`,
+              label: "Delete Sheet → Return Parts to Unplaced",
+              icon: <Trash2 size={13} />,
+              disabled: isFrozen,
+              locked: isFrozen,
+              disabledReason: "Frozen cut sheet is locked",
+              onSelect: () => onDeleteSheetToUnplaced(sheet),
+            });
+          }
           if (onShiftSheet) {
             items.push({
               id: `sheet-shift-${sheet.index}`,
@@ -7448,6 +7828,30 @@ const SheetView = memo(function SheetView({
               >
                 <RotateCcw size={11} />
                 <span className="tabular-nums">Reset ({sheetManualCount})</span>
+              </button>
+            )}
+            {onRenestSheet && !isFrozen && (
+              <button
+                type="button"
+                onClick={() => onRenestSheet(sheet)}
+                className="flex h-7 items-center gap-1 rounded-[4px] border border-slate-300 dark:border-white/20 bg-slate-50 dark:bg-white/[0.05] px-2 text-[10.5px] font-medium text-slate-700 dark:text-ink-200 hover:border-sky-500 dark:hover:border-sky-400 hover:text-sky-700 dark:hover:text-sky-200 cursor-pointer"
+                aria-label={`Re-nest sheet ${sheet.index + 1} only`}
+                title={`Re-nest only Sheet #${sheet.index + 1} (cycles alternative layouts) without affecting any other sheet`}
+              >
+                <RefreshCw size={11} />
+                <span>Re-nest</span>
+              </button>
+            )}
+            {onDeleteSheetToUnplaced && !isFrozen && (
+              <button
+                type="button"
+                onClick={() => onDeleteSheetToUnplaced(sheet)}
+                className="flex h-7 items-center gap-1 rounded-[4px] border border-slate-300 dark:border-white/20 bg-slate-50 dark:bg-white/[0.05] px-2 text-[10.5px] font-medium text-slate-700 dark:text-ink-200 hover:border-rose-500 hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
+                aria-label={`Delete sheet ${sheet.index + 1} and return parts to unplaced`}
+                title={`Delete Sheet #${sheet.index + 1} and return its parts to Unplaced Parts (keeps all other sheets untouched)`}
+              >
+                <Trash2 size={11} />
+                <span>Delete</span>
               </button>
             )}
             {onShiftSheet && !isFrozen && (
@@ -7997,6 +8401,25 @@ const SheetView = memo(function SheetView({
                   title="Reset manual edits on this sheet only (keeps all other sheets untouched)"
                 >
                   <RotateCcw size={11} /> Reset This Sheet{sheetManualCount > 0 ? ` (${sheetManualCount})` : ""}
+                </Btn>
+              )}
+              {onRenestSheet && !isFrozen && (
+                <Btn
+                  size="sm"
+                  onClick={() => onRenestSheet(sheet)}
+                  title="Re-nest only this sheet (click again for another layout) — keeps all other sheets untouched"
+                >
+                  <RefreshCw size={11} /> Re-nest Sheet
+                </Btn>
+              )}
+              {onDeleteSheetToUnplaced && !isFrozen && (
+                <Btn
+                  size="sm"
+                  variant="danger"
+                  onClick={() => onDeleteSheetToUnplaced(sheet)}
+                  title="Delete this sheet and return its parts to Unplaced Parts without touching other sheets"
+                >
+                  <Trash2 size={11} /> Delete → Unplaced
                 </Btn>
               )}
               {onResetAllManual && totalMovedManualCount > 0 && (

@@ -219,7 +219,7 @@ export function nestingSettingsSig(S: Settings): string {
     ms?.mdf ? `${ms.mdf.w}x${ms.mdf.h}` : "",
     S.defaultPlyId,
     S.kickInNesting !== false ? 1 : 0,
-    S.kickFitExistingSheets !== false ? 1 : 0,
+    1,
     isSpareToeKickFillEnabled(S) ? 1 : 0,
     resolveSpareToeKickWidthMm(S),
     S.activeMethodId ?? "",
@@ -682,6 +682,10 @@ export interface UnplacedPart {
   material: PartMaterial;
   thickness: number;
   reason: string;
+  /** Full source part geometry preserved when returned from a deleted sheet so it can be re-inserted without re-nesting from scratch. */
+  part?: Part;
+  /** Original placement instanceKey preserved when returned from a deleted sheet. */
+  instanceKey?: string;
 }
 
 export function isToeKickPart(part: Pick<Part, "cabId" | "name">): boolean {
@@ -3613,9 +3617,12 @@ function nestGroupSync(items: Item[], key: string, S: Settings): NestGroup {
 
 function groupParts(parts: Part[], S?: Settings): Map<string, Part[]> {
   const groups = new Map<string, Part[]>();
-  // drop parts the user unchecked in the cut list ("In nesting") - they stay in
-  // the cut list/BOM but skip sheet packing (covers sync + Web-Worker paths)
-  const pool = parts.filter((p) => p.skipNest !== true);
+  // drop parts the user unchecked in the cut list ("In nesting") — and drop ALL
+  // cabinet/project toe kicks when Toe Kicks is disabled (covers imported, room,
+  // and returned toe kicks across sync + Web-Worker paths).
+  const pool = parts.filter(
+    (p) => p.skipNest !== true && (S?.kickInNesting !== false || !isToeKickPart(p)),
+  );
   // MDF "auto" usable areas (a part that fits NEITHER board stays in the base
   // group so it is reported unplaced with a reason instead of vanishing)
   const mdfBaseDims = S ? sheetDimsFor("mdf", S) : { w: 1220, h: 2440 };
@@ -4080,6 +4087,7 @@ function fitBestToeKicksIntoMainSheets(
   dims: { w: number; h: number },
   targetSheetCount: number,
   origS: Settings,
+  allowJointRepack = true,
 ): { group: NestGroup; packedKickArea: number; packedKickCount: number; deferredCount: number } | null {
   if (!mainGroup.sheets.length || targetSheetCount <= 0 || !kickItems.length) return null;
   const started = Date.now();
@@ -4126,15 +4134,19 @@ function fitBestToeKicksIntoMainSheets(
     consider(pocketFillOrdered(rawMainSheets, shuffled, SW, SH, packW, packH, clr, allowRot, S2.minOffcut, minFreeSide, `kick-rand/${seed}`));
   }
 
-  // 4. Joint repack check inside targetSheetCount sheets when any toe kicks remain deferred
-  if (best && (best as KickFitCandidate).deferredKicks.length > 0 && Date.now() - started < 400) {
+  // 4. Full joint repack strictly locked to targetSheetCount sheets when any toe kicks remain deferred.
+  // Allows main cabinet parts to rearrange inside the same N sheets to open gaps for toe kicks
+  // without ever opening sheet N+1 or dropping a single main cabinet part.
+  if (allowJointRepack && best && (best as KickFitCandidate).deferredKicks.length > 0 && Date.now() - started < 650) {
     const mainSet = new Set(mainItems);
     const mainSorted = [...mainItems].sort(SORTS.area_desc);
+    const kickSet = new Set(kickItems);
     const jointOrders = [orders[0], orders[2], orders[1]];
     for (const order of jointOrders) {
-      if (Date.now() - started >= 450) break;
+      if (Date.now() - started >= 750) break;
       const customOrder = [...mainSorted, ...order.items];
-      for (const heur of ["CP", "BSSF"] as const) {
+      for (const heur of ["CP", "BSSF", "BL", "BAF"] as const) {
+        if (Date.now() - started >= 750) break;
         const res = maxRectsPack(customOrder, packW, packH, "area_desc", heur, allowRot, clr, targetSheetCount, S2.minOffcut, 0, minFreeSide, {
           sheetFirst: true,
           customOrder,
@@ -4148,14 +4160,41 @@ function fitBestToeKicksIntoMainSheets(
       }
     }
 
-    // Also try adding each deferred kick into a joint Best-Pair repack on top of the current best subset
+    // 4b. Mixed joint re-nest: sort main cabinet parts AND toe kicks together, strictly capped at N sheets.
+    // Still rejects any candidate that drops even one main cabinet part or exceeds N sheets.
+    const curAfterMainFirst = best as KickFitCandidate;
+    if (curAfterMainFirst.deferredKicks.length > 0 && Date.now() - started < 850) {
+      const allJoint = [...mainItems, ...kickItems];
+      const mixSorts = ["area_desc", "max_side", "height_desc", "perimeter", "strip_w"] as const;
+      const mixHeurs = ["CP", "BSSF", "BAF", "BL", "BLSF", "WSSF"] as const;
+      for (const sortKey of mixSorts) {
+        if (Date.now() - started >= 880) break;
+        for (const heur of mixHeurs) {
+          if (Date.now() - started >= 880) break;
+          const res = maxRectsPack(allJoint, packW, packH, sortKey, heur, allowRot, clr, targetSheetCount, S2.minOffcut, 0, minFreeSide, {
+            sheetFirst: true,
+            rotFirst: heur === "BLSF" || heur === "WSSF",
+          });
+          if (res.sheets.length > targetSheetCount) continue;
+          const unplacedSet = new Set(res.unplaced);
+          if (mainItems.some((m) => unplacedSet.has(m))) continue;
+          const packedKicks = kickItems.filter((k) => kickSet.has(k) && !unplacedSet.has(k));
+          const deferredKicks = kickItems.filter((k) => kickSet.has(k) && unplacedSet.has(k));
+          consider(finalizeKickFitCandidate(res.sheets, res.freeFinal, packedKicks, deferredKicks, SW, SH, clr, S2.minOffcut, `kick-mix/${sortKey}/${heur}`));
+          if (deferredKicks.length === 0) break;
+        }
+        if ((best as KickFitCandidate).deferredKicks.length === 0) break;
+      }
+    }
+
+    // 4c. Also try adding each deferred kick into a joint Best-Pair repack on top of the current best subset
     const curBest = best as KickFitCandidate;
-    if (curBest.deferredKicks.length > 0 && Date.now() - started < 450) {
+    if (curBest.deferredKicks.length > 0 && Date.now() - started < 900) {
       const sortedDeferred = [...curBest.deferredKicks].sort((a, b) => b.w * b.h - a.w * a.h);
       let trialPacked = [...curBest.packedKicks];
       let trialDeferred = [...sortedDeferred];
       for (const candidateKick of sortedDeferred) {
-        if (Date.now() - started >= 550) break;
+        if (Date.now() - started >= 950) break;
         const pool = [...mainItems, ...trialPacked, candidateKick];
         let fitRes: { sheets: Sheet[]; freeFinal: FreeRect[][]; strategy: string } | null = null;
         for (const mode of ["TIGHT", "EXACT", "AREA"] as const) {
@@ -4287,6 +4326,7 @@ function attachToeKicksToLockedMainGroup(
   dims: { w: number; h: number },
   S: Settings,
   baseMargin: number,
+  allowJointRepack = true,
 ): NestGroup {
   if (!kickPlist.length) return mainGroup;
   const fallbackKickClr = S.partClearance || S.bitDiameter * 1.05;
@@ -4367,6 +4407,7 @@ function attachToeKicksToLockedMainGroup(
       dims,
       baseSheetCount,
       Sfit,
+      allowJointRepack,
     );
   } finally {
     activeMinEdgeFloor = prevEdgeFloor;
@@ -4712,7 +4753,7 @@ function finalizeSequentialWaveGroup(
 ): { pulledCount: number; updatedFuture: Item[][] | null } {
   const modeTag = allowCrossGroupFill ? "grp-seq" : "grp-only";
   let optimizedWave = waveGroup;
-  if (optimizedWave.sheets.length > 0 && S2.kickFitExistingSheets === false) {
+  if (optimizedWave.sheets.length > 0) {
     optimizedWave = tryMinimizeSheetCountWithFloor(optimizedWave, curItems, key, dims, S2, S2.sheetMargin);
   }
   if (optimizedWave.unplacedParts.length > 0) {
@@ -4959,15 +5000,15 @@ export function nestParts(parts: Part[], S: Settings): NestGroup[] {
     const { offcutSheets } = prepackSavedOffcuts(rawItems, key, S, direction);
     const baseMargin = Math.max(0, Number(S.sheetMargin ?? NEST_OTHER_EDGE_CLEARANCE));
     const auto6mmEnabled = shouldAutoOptimize6mm(S);
-    const canCapKicks = S.kickInNesting !== false && S.kickFitExistingSheets !== false;
+    const canCapKicks = S.kickInNesting !== false;
     const mainPlist = canCapKicks ? plist.filter((p) => !isToeKickPart(p)) : plist;
     const kickPlist = canCapKicks ? plist.filter((p) => isToeKickPart(p)) : [];
-    const useCabinetFirstKickCap = canCapKicks && mainPlist.length > 0 && kickPlist.length > 0 && offcutSheets.length === 0;
+    const useCabinetFirstKickCap = canCapKicks && mainPlist.length > 0 && kickPlist.length > 0;
     const activePlist = useCabinetFirstKickCap ? mainPlist : plist;
     const activeRawItems = useCabinetFirstKickCap ? padItemsForSlideGroove(expand(activePlist, S), clr) : rawItems;
 
     let g: NestGroup;
-    if (canCapKicks && mainPlist.length === 0 && kickPlist.length > 0 && offcutSheets.length === 0) {
+    if (canCapKicks && mainPlist.length === 0 && kickPlist.length > 0) {
       const [mat, thk, mid] = key.split("@");
       g = {
         key,
@@ -5067,7 +5108,7 @@ export function nestParts(parts: Part[], S: Settings): NestGroup[] {
     }
     g = tryZeroMarginBackPairFallback(g, activeRawItems, key, dims, S, baseMargin);
     if (useCabinetFirstKickCap) {
-      g = attachToeKicksToLockedMainGroup(g, kickPlist, mainPlist, dims, S, baseMargin);
+      g = attachToeKicksToLockedMainGroup(g, kickPlist, mainPlist, dims, S, baseMargin, offcutSheets.length === 0);
     }
     optimizeGroupPolygonInterlock(g, S);
     g = fillQarnawiSpareToeKicks(g, S);
@@ -5446,8 +5487,9 @@ export function resolveSpareKickMaterials(
 export function fillQarnawiSpareToeKicks(group: NestGroup, S: Settings): NestGroup {
   if (!isSpareToeKickFillEnabled(S)) return group;
   if (!resolveSpareKickMaterials(S).includes(group.material) || !group.sheets.length) return group;
-  // Never fill optional spare strips when real cabinet parts are unplaced or deferred.
-  if (group.unplaced > 0 || (group.deferredParts?.length ?? 0) > 0) return group;
+  // Never fill optional spare strips when real main cabinet parts are unplaced.
+  // Skipped optional cabinet toe kicks (deferredParts) do NOT block spare strips from using smaller leftover pockets.
+  if (group.unplaced > 0) return group;
 
   const baseClr = Math.max(0, S.partClearance || (S.bitDiameter ? S.bitDiameter * 1.05 : 4.01));
   const origin = S.cncSimulation?.origin ?? "bottom-left";
@@ -8618,11 +8660,11 @@ function packGroupSyncCore(
     };
   } else {
     const altDir: Settings["nestDirection"] = direction === "X" ? "Y" : "X";
-    const canCapKicks = SRun.kickInNesting !== false && SRun.kickFitExistingSheets !== false;
+    const canCapKicks = SRun.kickInNesting !== false;
     const mainOriented = canCapKicks ? remainingOriented.filter((it) => !isToeKickPart(it.part)) : [];
     const kickOriented = canCapKicks ? remainingOriented.filter((it) => isToeKickPart(it.part)) : [];
 
-    if (canCapKicks && mainOriented.length === 0 && kickOriented.length > 0 && offcutSheets.length === 0) {
+    if (canCapKicks && mainOriented.length === 0 && kickOriented.length > 0) {
       // Never open a new sheet for a toe-kick-only material group; list them as skipped toe kicks.
       const [mat, thk, mid] = key.split("@");
       g = {
@@ -8674,6 +8716,7 @@ function packGroupSyncCore(
           dims,
           mainRaw.group.sheets.length,
           SRun,
+          offcutSheets.length === 0,
         );
         if (!capped) continue;
         const betterCap =
@@ -8782,7 +8825,6 @@ function finalize46Selection(
   // Never relax outer margin down to 2.5mm solely to fit toe-kick parts.
   const groupHasCappedKicks =
     S.kickInNesting !== false &&
-    S.kickFitExistingSheets !== false &&
     plist.some((p) => isToeKickPart(p));
   if (!groupHasCappedKicks && group6ToolValid && best4.sheets.length > 0 && (!best6 || !tiesOrBeats(best6, best4))) {
     const relaxedMargins: number[] = [];
@@ -8914,7 +8956,6 @@ function tryMinimizeSheetCountWithFloor(
 
   const groupHasCappedKicks =
     S.kickInNesting !== false &&
-    S.kickFitExistingSheets !== false &&
     rawItems.some((it) => isToeKickPart(it.part));
   if (!groupHasCappedKicks && shouldTryMinEdgeMarginFallback(g, rawItems, dims, S)) {
     const prevFloor = activeMinEdgeFloor;
@@ -9093,11 +9134,11 @@ export async function runNesting(
       };
     } else {
       const altDir: Settings["nestDirection"] = direction === "X" ? "Y" : "X";
-      const canCapKicks = runS.kickInNesting !== false && runS.kickFitExistingSheets !== false;
+      const canCapKicks = runS.kickInNesting !== false;
       const mainOriented = canCapKicks ? remainingOriented.filter((it) => !isToeKickPart(it.part)) : [];
       const kickOriented = canCapKicks ? remainingOriented.filter((it) => isToeKickPart(it.part)) : [];
 
-      if (canCapKicks && mainOriented.length === 0 && kickOriented.length > 0 && offcutSheets.length === 0) {
+      if (canCapKicks && mainOriented.length === 0 && kickOriented.length > 0) {
         // Never open a new sheet for a toe-kick-only material group; list them as skipped toe kicks.
         const [mat, thk, mid] = key.split("@");
         g = {
@@ -9161,6 +9202,7 @@ export async function runNesting(
             dims,
             mainRaw.group.sheets.length,
             runS,
+            offcutSheets.length === 0,
           );
           if (!capped) continue;
           const betterCap =
@@ -9213,7 +9255,7 @@ export async function runNesting(
     onProgress({ running: true, phase: `Optimizing ${key} …`, done, total, groups: [...groups] });
     await yield0();
 
-    const canCapKicks = S.kickInNesting !== false && S.kickFitExistingSheets !== false;
+    const canCapKicks = S.kickInNesting !== false;
     const mainPlist = canCapKicks ? plist.filter((p) => !isToeKickPart(p)) : plist;
     const kickPlist = canCapKicks ? plist.filter((p) => isToeKickPart(p)) : [];
     const dimsForKey = dimsForGroup(key, S);
@@ -9222,12 +9264,12 @@ export async function runNesting(
     const orientForKey = orientItemsForSheet(rawItemsForKey, dimsForKey, S);
     const dirForKey = chooseNestDirection(orientForKey, dimsForKey, S);
     const { offcutSheets: offcutsForKey } = prepackSavedOffcuts(rawItemsForKey, key, S, dirForKey);
-    const useCabinetFirstKickCap = canCapKicks && mainPlist.length > 0 && kickPlist.length > 0 && offcutsForKey.length === 0;
+    const useCabinetFirstKickCap = canCapKicks && mainPlist.length > 0 && kickPlist.length > 0;
     const activePlist = useCabinetFirstKickCap ? mainPlist : plist;
 
     let chosenPack: { group: NestGroup; rawItems: Item[]; offcutSheets: Sheet[] };
 
-    if (canCapKicks && mainPlist.length === 0 && kickPlist.length > 0 && offcutsForKey.length === 0) {
+    if (canCapKicks && mainPlist.length === 0 && kickPlist.length > 0) {
       const [mat, thk, mid] = key.split("@");
       chosenPack = {
         group: {
@@ -9419,9 +9461,9 @@ export async function runNesting(
     let g = chosenPack!.group;
     g = tryZeroMarginBackPairFallback(g, chosenPack!.rawItems, key, dimsForKey, S, baseMargin);
     if (useCabinetFirstKickCap) {
-      onProgress({ running: true, phase: `Fitting toe kicks into ${g.sheets.length} cabinet sheet(s) (${key})`, done, total, groups: [...groups] });
+      onProgress({ running: true, phase: `Re-nesting & fitting toe kicks inside ${g.sheets.length} sheet(s) (${key})`, done, total, groups: [...groups] });
       await yield0();
-      g = attachToeKicksToLockedMainGroup(g, kickPlist, mainPlist, dimsForKey, S, baseMargin);
+      g = attachToeKicksToLockedMainGroup(g, kickPlist, mainPlist, dimsForKey, S, baseMargin, chosenPack!.offcutSheets.length === 0);
     }
     optimizeGroupPolygonInterlock(g, S);
     g = fillQarnawiSpareToeKicks(g, S);
@@ -12036,6 +12078,599 @@ export function applyLargestPartBottomLeftInPlace(
     flipX: plan.flipX,
     flipY: plan.flipY,
     targetName: plan.targetPart?.part.name ?? null,
+  };
+}
+
+/* ================= single-sheet re-nest / delete-to-unplaced / append-only insert ================= */
+
+export interface RenestSingleSheetResult {
+  group: NestGroup;
+  variantIndex: number;
+  variantCount: number;
+}
+
+export interface DeleteSheetResult {
+  group: NestGroup;
+  returnedCount: number;
+  droppedSpareCount: number;
+}
+
+export interface InsertUnplacedResult {
+  group: NestGroup;
+  fittedExistingCount: number;
+  placedNewSheetCount: number;
+  newSheetsAdded: number;
+  stillUnplacedCount: number;
+  deferredKickCount?: number;
+  blockedKickCount?: number;
+}
+
+function computePlacedLayoutSignature(placed: PlacedPart[]): string {
+  return [...placed]
+    .map((p) => {
+      const id = p.instanceKey ?? `${p.part.cabId}|${p.part.name}`;
+      return `${id}:${Math.round(p.x * 10)}:${Math.round(p.y * 10)}:${Math.round(p.w * 10)}:${Math.round(p.h * 10)}:${p.rotated ? 1 : 0}`;
+    })
+    .sort()
+    .join("|");
+}
+
+function recalcGroupSummary(group: NestGroup, sheets: Sheet[], unplacedParts: UnplacedPart[]): NestGroup {
+  const totalArea = sheets.reduce(
+    (sum, s) => sum + s.placed.reduce((sa, p) => sa + p.w * p.h, 0),
+    0,
+  );
+  const partCount = sheets.reduce((sum, s) => sum + s.placed.length, 0);
+  const avgUtil = sheets.length
+    ? sheets.reduce((sum, s) => sum + s.util, 0) / sheets.length
+    : 0;
+  return {
+    ...group,
+    sheets,
+    totalArea,
+    partCount,
+    avgUtil,
+    unplacedParts,
+    unplaced: unplacedParts.length,
+  };
+}
+
+function buildFreeRectsFromSheetPlaced(
+  placed: PlacedPart[],
+  useW: number,
+  useH: number,
+  clr: number,
+  minSide = 30,
+): FreeRect[] {
+  const free: FreeRect[] = [{ x: 0, y: 0, w: useW, h: useH }];
+  const pad = Math.max(0, clr);
+  for (const p of placed) {
+    const rx = Math.max(0, p.x - pad);
+    const ry = Math.max(0, p.y - pad);
+    const rx2 = Math.min(useW, p.x + p.w + pad);
+    const ry2 = Math.min(useH, p.y + p.h + pad);
+    const rw = rx2 - rx;
+    const rh = ry2 - ry;
+    if (rw <= 0 || rh <= 0) continue;
+    splitFreeRects(free, rw, rh, { x: rx, y: ry, w: rw, h: rh }, minSide);
+  }
+  return free;
+}
+
+function buildSingleSheetItem(pp: PlacedPart, S: Settings): Item {
+  const expanded = expand([pp.part], S)[0];
+  if (expanded) {
+    return {
+      ...expanded,
+      part: pp.part,
+      w: pp.part.w,
+      h: pp.part.h,
+      canRotate: S.grainLock ? !(pp.part.grain || pp.part.noRotate) : !pp.part.noRotate,
+    };
+  }
+  return {
+    part: pp.part,
+    w: pp.part.w,
+    h: pp.part.h,
+    canRotate: S.grainLock ? !(pp.part.grain || pp.part.noRotate) : !pp.part.noRotate,
+  };
+}
+
+function finalizeSingleSheetCandidate(
+  baseSheet: Sheet,
+  placedRaw: PlacedPart[],
+  freeFinal: FreeRect[],
+  S: Settings,
+): Sheet {
+  const placed: PlacedPart[] = placedRaw.map((p) => ({ ...p }));
+  const usedArea = placed.reduce((sum, p) => sum + p.w * p.h, 0);
+  const sheetW = baseSheet.sheetW;
+  const sheetH = baseSheet.sheetH;
+  const offcuts = freeFinal
+    .filter((r) => r.w >= (S.minOffcut ?? 0) && r.h >= (S.minOffcut ?? 0))
+    .map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h, area: r.w * r.h }))
+    .sort((a, b) => b.area - a.area);
+  const sheet: Sheet = {
+    ...baseSheet,
+    placed,
+    offcuts,
+    usedArea,
+    util: usedArea / Math.max(1, sheetW * sheetH),
+    spareKickCount: placed.filter((p) => isSpareToeKickPart(p.part)).length,
+  };
+  reverifySheetBitAfterPostPasses(sheet, S);
+  ensureSheetBitMeta(sheet, S);
+  return sheet;
+}
+
+/**
+ * Re-packs only `group.sheets[sheetIndex]` into alternative valid 1-sheet layouts
+ * (cycling across distinct layouts via `variantSeed`) without modifying any other sheet.
+ */
+export function renestSingleSheetInGroup(
+  group: NestGroup,
+  sheetIndex: number,
+  S: Settings,
+  variantSeed = 0,
+): RenestSingleSheetResult {
+  const srcSheet = group.sheets[sheetIndex];
+  if (!srcSheet) return { group, variantIndex: 0, variantCount: 0 };
+
+  const realPlaced = srcSheet.placed.filter((p) => !isSpareToeKickPart(p.part));
+  if (realPlaced.length === 0) return { group, variantIndex: 0, variantCount: 0 };
+
+  const cut = resolveSheetCutParams(srcSheet, S);
+  const margin = Math.max(0, cut.marginMm);
+  const clr = Math.max(0, cut.gapMm);
+  const sheetW = srcSheet.sheetW || S.sheetW;
+  const sheetH = srcSheet.sheetH || S.sheetH;
+  const useW = Math.max(1, sheetW - 2 * margin);
+  const useH = Math.max(1, sheetH - 2 * margin);
+
+  const items = realPlaced.map((pp) => buildSingleSheetItem(pp, S));
+  const keysByPartRef = new Map<Part, string[]>();
+  for (const pp of realPlaced) {
+    if (!pp.instanceKey) continue;
+    const list = keysByPartRef.get(pp.part) ?? [];
+    list.push(pp.instanceKey);
+    keysByPartRef.set(pp.part, list);
+  }
+  const paddedItems = padItemsForSlideGroove(items, clr);
+
+  const currentSig = computePlacedLayoutSignature(realPlaced);
+  const seenSigs = new Set<string>();
+  const variants: Sheet[] = [];
+
+  const heurs: (typeof MR_HEUR)[number][] = ["CP", "BL", "BAF", "BSSF", "BLSF", "WSSF"];
+  const sortKeys: string[] = [
+    "area_desc",
+    "max_side",
+    "width_desc",
+    "height_width",
+    "perimeter",
+    "min_side",
+    "diff_desc",
+    "strip_w",
+  ];
+  const allowRot = true;
+
+  for (const heur of heurs) {
+    for (const sortKey of sortKeys) {
+      const pack = maxRectsPack(paddedItems, useW, useH, sortKey, heur, allowRot, clr, 1, S.minOffcut ?? 0, 0, 30, {
+        sheetFirst: true,
+        rotFirst: heur === "BLSF" || heur === "WSSF",
+      });
+      if (pack.unplaced.length > 0 || pack.sheets.length !== 1) continue;
+      if (!layoutHasClearance(pack.sheets, useW, useH, clr)) continue;
+
+      const consumed = new Map<Part, number>();
+      const placedRestored: PlacedPart[] = pack.sheets[0].placed.map((p) => {
+        const keyList = keysByPartRef.get(p.part);
+        const idx = consumed.get(p.part) ?? 0;
+        if (keyList && idx < keyList.length) consumed.set(p.part, idx + 1);
+        const assignedKey = keyList && idx < keyList.length ? keyList[idx] : p.instanceKey;
+        return {
+          ...p,
+          w: p.rotated ? p.part.h : p.part.w,
+          h: p.rotated ? p.part.w : p.part.h,
+          instanceKey: assignedKey,
+        };
+      });
+
+      const sig = computePlacedLayoutSignature(placedRestored);
+      if (seenSigs.has(sig)) continue;
+      seenSigs.add(sig);
+
+      const candidateSheet = finalizeSingleSheetCandidate(
+        srcSheet,
+        placedRestored,
+        pack.freeFinal[0] ?? [],
+        S,
+      );
+      variants.push(candidateSheet);
+    }
+  }
+
+  // Also try a few seeded shuffles so tight sheets still uncover fresh distinct alternatives.
+  if (variants.length < 6) {
+    for (let seed = 1; seed <= 12; seed++) {
+      const pack = maxRectsPack(paddedItems, useW, useH, "area_desc", "BSSF", allowRot, clr, 1, S.minOffcut ?? 0, seed * 37 + 11, 30, {
+        sheetFirst: true,
+        rotFirst: seed % 2 === 1,
+      });
+      if (pack.unplaced.length > 0 || pack.sheets.length !== 1) continue;
+      if (!layoutHasClearance(pack.sheets, useW, useH, clr)) continue;
+      const consumed = new Map<Part, number>();
+      const placedRestored: PlacedPart[] = pack.sheets[0].placed.map((p) => {
+        const keyList = keysByPartRef.get(p.part);
+        const idx = consumed.get(p.part) ?? 0;
+        if (keyList && idx < keyList.length) consumed.set(p.part, idx + 1);
+        const assignedKey = keyList && idx < keyList.length ? keyList[idx] : p.instanceKey;
+        return {
+          ...p,
+          w: p.rotated ? p.part.h : p.part.w,
+          h: p.rotated ? p.part.w : p.part.h,
+          instanceKey: assignedKey,
+        };
+      });
+      const sig = computePlacedLayoutSignature(placedRestored);
+      if (seenSigs.has(sig)) continue;
+      seenSigs.add(sig);
+      variants.push(finalizeSingleSheetCandidate(srcSheet, placedRestored, pack.freeFinal[0] ?? [], S));
+      if (variants.length >= 10) break;
+    }
+  }
+
+  if (variants.length === 0) {
+    return { group, variantIndex: 0, variantCount: 0 };
+  }
+
+  // Move the current layout to the end when alternatives exist so the first click yields a fresh layout.
+  const ordered = variants.length > 1
+    ? [
+        ...variants.filter((v) => computePlacedLayoutSignature(v.placed) !== currentSig),
+        ...variants.filter((v) => computePlacedLayoutSignature(v.placed) === currentSig),
+      ]
+    : variants;
+
+  const variantIndex = Math.abs(Math.trunc(variantSeed)) % ordered.length;
+  const chosen = ordered[variantIndex];
+
+  const nextSheets = group.sheets.map((s, idx) => (idx === sheetIndex ? chosen : s));
+  return {
+    group: recalcGroupSummary(group, nextSheets, group.unplacedParts),
+    variantIndex,
+    variantCount: ordered.length,
+  };
+}
+
+/**
+ * Deletes `group.sheets[sheetIndex]` without altering any coordinate on other sheets.
+ * Non-spare parts are returned to `group.unplacedParts` with full geometry + instanceKey;
+ * auto-generated spare toe-kick strips are cleanly dropped.
+ */
+export function deleteSheetToUnplacedInGroup(
+  group: NestGroup,
+  sheetIndex: number,
+): DeleteSheetResult {
+  const target = group.sheets[sheetIndex];
+  if (!target) {
+    return { group, returnedCount: 0, droppedSpareCount: 0 };
+  }
+  const returned: UnplacedPart[] = [];
+  let droppedSpareCount = 0;
+
+  for (const pp of target.placed) {
+    if (isSpareToeKickPart(pp.part)) {
+      droppedSpareCount += 1;
+      continue;
+    }
+    returned.push({
+      name: pp.part.name,
+      cabName: pp.part.cabName,
+      w: pp.part.w,
+      h: pp.part.h,
+      material: pp.part.material,
+      thickness: pp.part.thickness,
+      reason: `Removed from Sheet #${sheetIndex + 1}`,
+      part: pp.part,
+      instanceKey: pp.instanceKey,
+    });
+  }
+
+  const nextSheets = group.sheets
+    .filter((_, idx) => idx !== sheetIndex)
+    .map((s, idx) => ({ ...s, index: idx, key: group.key }));
+  const nextUnplaced = [...group.unplacedParts, ...returned];
+
+  return {
+    group: recalcGroupSummary(group, nextSheets, nextUnplaced),
+    returnedCount: returned.length,
+    droppedSpareCount,
+  };
+}
+
+/**
+ * Appends unplaced parts into free pockets on existing sheets WITHOUT moving any
+ * already-placed part. Any remaining parts are packed onto new sheet(s) appended
+ * at the end of the group.
+ */
+export function insertUnplacedPartsIntoGroup(
+  group: NestGroup,
+  S: Settings,
+  targetIndices?: number[],
+): InsertUnplacedResult {
+  const targetSet = targetIndices ? new Set(targetIndices) : null;
+  const toInsert: UnplacedPart[] = [];
+  const untouchedUnplaced: UnplacedPart[] = [];
+  const kicksEnabled = S.kickInNesting !== false;
+  let blockedKickCount = 0;
+
+  group.unplacedParts.forEach((u, idx) => {
+    const selected = !targetSet || targetSet.has(idx);
+    if (selected && u.part) {
+      if (!kicksEnabled && isToeKickPart(u.part)) {
+        untouchedUnplaced.push(u);
+        blockedKickCount += 1;
+      } else {
+        toInsert.push(u);
+      }
+    } else {
+      untouchedUnplaced.push(u);
+    }
+  });
+
+  if (toInsert.length === 0) {
+    return {
+      group,
+      fittedExistingCount: 0,
+      placedNewSheetCount: 0,
+      newSheetsAdded: 0,
+      stillUnplacedCount: 0,
+      deferredKickCount: 0,
+      blockedKickCount,
+    };
+  }
+
+  // Main cabinet parts first so they claim best pockets on existing sheets before toe kicks.
+  const orderedToInsert = [...toInsert].sort((a, b) => {
+    const aKick = a.part && isToeKickPart(a.part) ? 1 : 0;
+    const bKick = b.part && isToeKickPart(b.part) ? 1 : 0;
+    if (aKick !== bKick) return aKick - bKick;
+    return b.w * b.h - a.w * a.h;
+  });
+  const nextSheets: Sheet[] = group.sheets.map((s) => ({
+    ...s,
+    placed: [...s.placed],
+    offcuts: [...s.offcuts],
+  }));
+
+  const remaining: UnplacedPart[] = [];
+  let fittedExistingCount = 0;
+
+  // Phase 1: Try inserting into free pockets on existing sheets (strictly append-only).
+  for (const u of orderedToInsert) {
+    const srcPart = u.part!;
+    const canRot = S.grainLock ? !(srcPart.grain || srcPart.noRotate) : !srcPart.noRotate;
+    const rotOpts = canRot && Math.abs(srcPart.w - srcPart.h) > 1e-3 ? [false, true] : [false];
+
+    let best: {
+      si: number;
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      rot: boolean;
+      score: number;
+      useW: number;
+      useH: number;
+      clr: number;
+    } | null = null;
+
+    for (let si = 0; si < nextSheets.length; si++) {
+      const sheet = nextSheets[si];
+      const cut = resolveSheetCutParams(sheet, S);
+      const margin = Math.max(0, cut.marginMm);
+      const clr = Math.max(0, cut.gapMm);
+      const sheetW = sheet.sheetW || S.sheetW;
+      const sheetH = sheet.sheetH || S.sheetH;
+      const useW = Math.max(1, sheetW - 2 * margin);
+      const useH = Math.max(1, sheetH - 2 * margin);
+      const freeRects = buildFreeRectsFromSheetPlaced(sheet.placed, useW, useH, clr, 1);
+
+      for (const fr of freeRects) {
+        for (const rot of rotOpts) {
+          const pw = rot ? srcPart.h : srcPart.w;
+          const ph = rot ? srcPart.w : srcPart.h;
+          if (pw > fr.w + 1e-3 || ph > fr.h + 1e-3) continue;
+          const x = fr.x;
+          const y = fr.y;
+          if (x < -1e-3 || y < -1e-3 || x + pw > useW + 1e-3 || y + ph > useH + 1e-3) continue;
+          const candidateBox = { x, y, w: pw, h: ph };
+          if (sheet.placed.some((existing) => rectsOverlapWithGap(candidateBox, existing, clr))) continue;
+          // Prefer tightest leftover fit (BSSF), then earlier sheets.
+          const shortSide = Math.min(fr.w - pw, fr.h - ph);
+          const score = shortSide * 10000 + (fr.w * fr.h - pw * ph) * 0.01 + si * 10;
+          if (!best || score < best.score) {
+            best = { si, x, y, w: pw, h: ph, rot, score, useW, useH, clr };
+          }
+        }
+      }
+    }
+
+    if (best) {
+      const sheet = nextSheets[best.si];
+      sheet.placed.push({
+        part: srcPart,
+        x: best.x,
+        y: best.y,
+        w: best.w,
+        h: best.h,
+        rotated: best.rot,
+        instanceKey: u.instanceKey,
+      });
+      const usedArea = sheet.placed.reduce((sum, p) => sum + p.w * p.h, 0);
+      sheet.usedArea = usedArea;
+      sheet.util = usedArea / Math.max(1, (sheet.sheetW || S.sheetW) * (sheet.sheetH || S.sheetH));
+      const updatedFree = buildFreeRectsFromSheetPlaced(sheet.placed, best.useW, best.useH, best.clr, S.minOffcut ?? 0);
+      sheet.offcuts = updatedFree
+        .filter((r) => r.w >= (S.minOffcut ?? 0) && r.h >= (S.minOffcut ?? 0))
+        .map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h, area: r.w * r.h }))
+        .sort((a, b) => b.area - a.area);
+      ensureSheetBitMeta(sheet, S);
+      fittedExistingCount += 1;
+    } else {
+      remaining.push(u);
+    }
+  }
+
+  // Split leftovers: toe kicks NEVER open a new sheet (always moved to Skipped Toe Kicks).
+  const remainingMain: UnplacedPart[] = [];
+  const remainingKicks: UnplacedPart[] = [];
+  for (const u of remaining) {
+    if (u.part && isToeKickPart(u.part)) {
+      remainingKicks.push({
+        ...u,
+        reason: u.reason && u.reason !== "returned" ? u.reason : "skipped toe kick — no gap on existing sheets",
+      });
+    } else {
+      remainingMain.push(u);
+    }
+  }
+
+  // Phase 2: Pack leftover main cabinet parts onto new sheet(s) appended at the end.
+  let placedNewSheetCount = 0;
+  let newSheetsAdded = 0;
+  const stillUnplaced: UnplacedPart[] = [];
+
+  if (remainingMain.length > 0) {
+    const dims = dimsForGroup(group.key, S);
+    const items: Item[] = [];
+    const keyPool = new Map<Part, string[]>();
+    for (const u of remainingMain) {
+      const srcPart = u.part!;
+      const exp = expand([srcPart], S)[0];
+      items.push(
+        exp
+          ? { ...exp, part: srcPart, w: srcPart.w, h: srcPart.h }
+          : {
+              part: srcPart,
+              w: srcPart.w,
+              h: srcPart.h,
+              canRotate: S.grainLock ? !(srcPart.grain || srcPart.noRotate) : !srcPart.noRotate,
+            },
+      );
+      if (u.instanceKey) {
+        const list = keyPool.get(srcPart) ?? [];
+        list.push(u.instanceKey);
+        keyPool.set(srcPart, list);
+      }
+    }
+
+    const packSettings: Settings = {
+      ...S,
+      maxSheets: 0,
+      kickFitExistingSheets: true,
+      spareKickFillEnabled: false,
+    };
+    const packedNew = packGroupSyncCore(items, group.key, dims, packSettings, []);
+    for (const s of packedNew.sheets) {
+      if (s.placed.length === 0) continue;
+      const placed = s.placed.map((pp) => {
+        const list = keyPool.get(pp.part);
+        const restoredKey = list && list.length > 0 ? list.shift() : pp.instanceKey;
+        return { ...pp, instanceKey: restoredKey };
+      });
+      placedNewSheetCount += placed.length;
+      const usedArea = placed.reduce((sum, p) => sum + p.w * p.h, 0);
+      const appended: Sheet = {
+        ...s,
+        index: nextSheets.length,
+        key: group.key,
+        placed,
+        usedArea,
+        util: usedArea / Math.max(1, (s.sheetW || dims.w) * (s.sheetH || dims.h)),
+      };
+      ensureSheetBitMeta(appended, S);
+      nextSheets.push(appended);
+      newSheetsAdded += 1;
+    }
+    for (const u of packedNew.unplacedParts) {
+      const orig = remainingMain.find(
+        (r) => r.name === u.name && r.cabName === u.cabName && Math.abs(r.w - u.w) < 0.01 && Math.abs(r.h - u.h) < 0.01,
+      );
+      stillUnplaced.push({
+        ...u,
+        part: orig?.part ?? u.part,
+        instanceKey: orig?.instanceKey ?? u.instanceKey,
+      });
+    }
+  }
+
+  // If adding main parts created new sheet(s), try once more to tuck deferred toe kicks into those new open gaps.
+  const finalDeferredKicks: UnplacedPart[] = [];
+  if (remainingKicks.length > 0 && newSheetsAdded > 0) {
+    const newSheetStart = nextSheets.length - newSheetsAdded;
+    for (const u of remainingKicks) {
+      const srcPart = u.part!;
+      const canRot = S.grainLock ? !(srcPart.grain || srcPart.noRotate) : !srcPart.noRotate;
+      const rotOpts = canRot && Math.abs(srcPart.w - srcPart.h) > 1e-3 ? [false, true] : [false];
+      let best: { si: number; x: number; y: number; w: number; h: number; rot: boolean; score: number; useW: number; useH: number; clr: number } | null = null;
+      for (let si = newSheetStart; si < nextSheets.length; si++) {
+        const sheet = nextSheets[si];
+        const cut = resolveSheetCutParams(sheet, S);
+        const margin = Math.max(0, cut.marginMm);
+        const clr = Math.max(0, cut.gapMm);
+        const useW = Math.max(1, (sheet.sheetW || S.sheetW) - 2 * margin);
+        const useH = Math.max(1, (sheet.sheetH || S.sheetH) - 2 * margin);
+        const freeRects = buildFreeRectsFromSheetPlaced(sheet.placed, useW, useH, clr, 1);
+        for (const fr of freeRects) {
+          for (const rot of rotOpts) {
+            const pw = rot ? srcPart.h : srcPart.w;
+            const ph = rot ? srcPart.w : srcPart.h;
+            if (pw > fr.w + 1e-3 || ph > fr.h + 1e-3) continue;
+            const candidateBox = { x: fr.x, y: fr.y, w: pw, h: ph };
+            if (sheet.placed.some((existing) => rectsOverlapWithGap(candidateBox, existing, clr))) continue;
+            const score = Math.min(fr.w - pw, fr.h - ph) * 10000 + (fr.w * fr.h - pw * ph) * 0.01 + si * 10;
+            if (!best || score < best.score) best = { si, x: fr.x, y: fr.y, w: pw, h: ph, rot, score, useW, useH, clr };
+          }
+        }
+      }
+      if (best) {
+        const sheet = nextSheets[best.si];
+        sheet.placed.push({ part: srcPart, x: best.x, y: best.y, w: best.w, h: best.h, rotated: best.rot, instanceKey: u.instanceKey });
+        const usedArea = sheet.placed.reduce((sum, p) => sum + p.w * p.h, 0);
+        sheet.usedArea = usedArea;
+        sheet.util = usedArea / Math.max(1, (sheet.sheetW || S.sheetW) * (sheet.sheetH || S.sheetH));
+        sheet.offcuts = buildFreeRectsFromSheetPlaced(sheet.placed, best.useW, best.useH, best.clr, S.minOffcut ?? 0)
+          .filter((r) => r.w >= (S.minOffcut ?? 0) && r.h >= (S.minOffcut ?? 0))
+          .map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h, area: r.w * r.h }))
+          .sort((a, b) => b.area - a.area);
+        ensureSheetBitMeta(sheet, S);
+        placedNewSheetCount += 1;
+      } else {
+        finalDeferredKicks.push(u);
+      }
+    }
+  } else {
+    finalDeferredKicks.push(...remainingKicks);
+  }
+
+  const nextUnplaced = [...untouchedUnplaced, ...stillUnplaced];
+  const nextDeferred = [...(group.deferredParts ?? []), ...finalDeferredKicks];
+  const nextGroup = recalcGroupSummary(group, nextSheets, nextUnplaced);
+  nextGroup.deferredParts = nextDeferred;
+  if (finalDeferredKicks.length > 0) {
+    nextGroup.kickCapSheetsSaved = Math.max(group.kickCapSheetsSaved ?? 0, 1);
+  }
+  return {
+    group: nextGroup,
+    fittedExistingCount,
+    placedNewSheetCount,
+    newSheetsAdded,
+    stillUnplacedCount: stillUnplaced.length,
+    deferredKickCount: finalDeferredKicks.length,
+    blockedKickCount,
   };
 }
 

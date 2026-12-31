@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS, defaultPlyId, makeCabinet, migrateSettings } from "../src/lib/defaults";
 import { nestingCsv } from "../src/lib/export";
 import { generateCabinetParts, generatePanelParts } from "../src/lib/model";
-import { applyLargestPartBottomLeftInPlace, grainAxisOnSheet, isToeKickPart, layoutIsValid, nestingPartKey, nestingMaterialGroupKey, nestingSettingsSig, nestParts, nestSheetEdgeMargins, NEST_BOTTOM_LEFT_TARGET_MARGIN, NEST_MIN_EDGE_MARGIN_MM, NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, placedFeaturePoint, QARNAWI_SPARE_METHOD_ID, resolveQarnawiGroupNestMode, runNesting, type NestRunProgress } from "../src/lib/nesting";
+import { applyLargestPartBottomLeftInPlace, deleteSheetToUnplacedInGroup, grainAxisOnSheet, insertUnplacedPartsIntoGroup, isToeKickPart, layoutIsValid, nestingPartKey, nestingMaterialGroupKey, nestingSettingsSig, nestParts, nestSheetEdgeMargins, NEST_BOTTOM_LEFT_TARGET_MARGIN, NEST_MIN_EDGE_MARGIN_MM, NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, placedFeaturePoint, QARNAWI_SPARE_METHOD_ID, renestSingleSheetInGroup, resolveQarnawiGroupNestMode, runNesting, type NestRunProgress } from "../src/lib/nesting";
 import type { Part, Settings } from "../src/types";
 
 const settings: Settings = {
@@ -597,11 +597,15 @@ void runNesting(lockedParts, { ...settings, maxSheets: 1 }, () => {}, () => fals
         const capPlinth: Part = { ...part("Continuous Plinth Fascia (run-1)", 1150, 180), cabId: "room:plinth:run-1", cabName: "Room Elements" };
         const capPool = [capMain, capKickA, capKickB, capKickC, capPlinth];
 
-        // With Fit Toe Kicks OFF, all pieces must nest (2 sheets)
-        const uncappedGroup = nestParts(capPool, { ...capSettings, kickFitExistingSheets: false })[0];
-        assert.equal(uncappedGroup.sheets.length, 2, "turning Fit Toe Kicks OFF allows opening an extra sheet for toe kicks");
-        assert.equal(uncappedGroup.deferredParts?.length ?? 0, 0, "no parts are deferred when Fit Toe Kicks is OFF");
-        assert.equal(uncappedGroup.unplaced, 0, "all parts nest when Fit Toe Kicks is OFF");
+        // Baseline (no toe kicks) establishes the locked sheet count N = 1
+        const baselineNoKickGroup = nestParts([capMain], { ...capSettings, kickInNesting: false })[0];
+        assert.equal(baselineNoKickGroup.sheets.length, 1, "baseline no-toe-kick nest uses 1 sheet");
+
+        // Even with legacy kickFitExistingSheets: false, toe kicks NEVER open a new sheet (stays locked at N = 1)
+        const legacyFalseGroup = nestParts(capPool, { ...capSettings, kickFitExistingSheets: false })[0];
+        assert.equal(legacyFalseGroup.sheets.length, baselineNoKickGroup.sheets.length, "legacy kickFitExistingSheets: false must still lock to baseline sheet count");
+        assert.ok((legacyFalseGroup.deferredParts?.length ?? 0) > 0, "leftover toe kicks are listed in deferredParts even with legacy kickFitExistingSheets: false");
+        assert.equal(legacyFalseGroup.unplaced, 0, "deferred toe kicks are never reported as blocking unplaced errors");
 
         // With Fit Toe Kicks ON (and omitted/default undefined), cap to 1 sheet, maximize packed toe-kick area, defer leftovers
         const cappedGroup = nestParts(capPool, { ...capSettings, kickFitExistingSheets: true })[0];
@@ -831,7 +835,280 @@ void runNesting(lockedParts, { ...settings, maxSheets: 1 }, () => {}, () => fals
             const kickOnAny = strictGroups[0].sheets.some((s) => s.placed.some((p) => isToeKickPart(p.part)));
             assert.ok(kickOnAny, "strict mode still allows toe kicks to fit on any sheet");
           }
-          console.log("PASS nesting: smart toe-kick sheet cap (sync & async, continuous plinths, best-area subset, deferred list, override OFF, kick-only safety), adaptive 10mm bottom-left margin without extra sheets, seven-sheet solid-board packing, Sheet 29 large-panel bottom-left anchoring, long-panel edge clearance, background-throttled search, per-material sheet sizes, saved offcut pre-pack, origin clearances, cutter clearance, rotation locks, grain-axis mapping, live strategy progress, and Mohammad 3-mode group nesting");
+
+          // Verify single-sheet re-nest, delete-to-unplaced, and append-only insert without re-nesting from scratch
+          {
+            const opSettings: Settings = {
+              ...settings,
+              sheetW: 2440,
+              sheetH: 1220,
+              sheetMargin: 10,
+              partClearance: 6,
+              bitDiameter: 6,
+              maxSheets: 0,
+              grainLock: false,
+              spareKickFillEnabled: false,
+              kickInNesting: true,
+              kickFitExistingSheets: true,
+            };
+            const spareKick: Part = {
+              ...part("Spare Toe Kick", 400, 100),
+              cabId: "spare:qarnawi-kick-115",
+              note: "spare toe kick",
+            };
+            const opParts: Part[] = [
+              part("S0-BigA", 1100, 900),
+              part("S0-SmallB", 450, 350),
+              part("S0-SmallC", 420, 300),
+              part("S1-BigD", 1400, 1000),
+              part("S1-MedE", 800, 500),
+              part("S1-MedF", 700, 450),
+              part("S2-BigG", 1500, 1000),
+              part("S2-SmallH", 400, 300),
+              spareKick,
+            ];
+
+            const baseGroups = nestParts(opParts, opSettings);
+            assert.equal(baseGroups.length, 1);
+            const g0 = baseGroups[0];
+            assert.ok(g0.sheets.length >= 2, `expected multi-sheet group, got ${g0.sheets.length}`);
+
+            const snapshotCoords = (sheetIdx: number, grp = g0) =>
+              grp.sheets[sheetIdx].placed.map((p) => ({
+                name: p.part.name,
+                x: p.x,
+                y: p.y,
+                w: p.w,
+                h: p.h,
+                rotated: p.rotated,
+              }));
+
+            // 1) Re-nest single sheet without touching any other sheet
+            const targetIdx = 0;
+            const otherBefore = g0.sheets.map((_, idx) => (idx === targetIdx ? null : snapshotCoords(idx)));
+            const rn0 = renestSingleSheetInGroup(g0, targetIdx, opSettings, 0);
+            assert.ok(rn0.variantCount >= 1, "re-nest finds at least 1 valid layout");
+            for (let idx = 0; idx < g0.sheets.length; idx++) {
+              if (idx === targetIdx) continue;
+              assert.deepEqual(
+                snapshotCoords(idx, rn0.group),
+                otherBefore[idx],
+                `re-nest must not modify sheet #${idx + 1}`,
+              );
+            }
+            const realBefore = g0.sheets[targetIdx].placed.filter((p) => p.part.cabId !== "spare:qarnawi-kick-115").length;
+            assert.equal(rn0.group.sheets[targetIdx].placed.length, realBefore, "re-nest keeps exact project part count");
+            if (rn0.variantCount > 1) {
+              const rn1 = renestSingleSheetInGroup(g0, targetIdx, opSettings, 1);
+              assert.notDeepEqual(
+                snapshotCoords(targetIdx, rn0.group),
+                snapshotCoords(targetIdx, rn1.group),
+                "re-nest cycles to a distinct layout on next seed",
+              );
+            }
+
+            // 2) Delete a sheet -> non-spare parts move to unplacedParts with full Part & instanceKey, spare strips dropped, other sheets untouched
+            const sheetWithSpare = g0.sheets.findIndex((s) => s.placed.some((p) => p.part.cabId === "spare:qarnawi-kick-115"));
+            const delIdx = sheetWithSpare >= 0 ? sheetWithSpare : g0.sheets.length - 1;
+            const g0Keyed = {
+              ...g0,
+              sheets: g0.sheets.map((s, si) => ({
+                ...s,
+                placed: s.placed.map((p, pi) => ({ ...p, instanceKey: p.instanceKey ?? `k-${si}-${pi}` })),
+              })),
+            };
+            const expectedReturned = g0Keyed.sheets[delIdx].placed.filter((p) => p.part.cabId !== "spare:qarnawi-kick-115").length;
+            const keptBefore = g0Keyed.sheets
+              .map((_, idx) => idx)
+              .filter((idx) => idx !== delIdx)
+              .map((idx) => snapshotCoords(idx, g0Keyed));
+
+            const delRes = deleteSheetToUnplacedInGroup(g0Keyed, delIdx);
+            assert.equal(delRes.returnedCount, expectedReturned, "delete returns all non-spare parts");
+            assert.equal(delRes.group.sheets.length, g0Keyed.sheets.length - 1, "delete removes exactly 1 sheet");
+            if (sheetWithSpare >= 0) {
+              assert.ok(delRes.droppedSpareCount >= 1, "delete drops spare toe-kick strips instead of returning them");
+            }
+            for (let i = 0; i < delRes.group.sheets.length; i++) {
+              assert.equal(delRes.group.sheets[i].index, i, "remaining sheets are re-indexed cleanly");
+              assert.deepEqual(
+                snapshotCoords(i, delRes.group),
+                keptBefore[i],
+                `delete must not shift coordinates on kept sheet #${i + 1}`,
+              );
+            }
+            assert.ok(
+              delRes.group.unplacedParts.every((u) => Boolean(u.part) && Boolean(u.instanceKey)),
+              "returned unplaced parts retain full geometry and instanceKey",
+            );
+
+            // 3) Single-index insert leaves other unplaced parts untouched and keeps existing sheets untouched
+            if (delRes.group.unplacedParts.length >= 2) {
+              const singleIns = insertUnplacedPartsIntoGroup(delRes.group, opSettings, [0]);
+              assert.equal(
+                singleIns.group.unplacedParts.length,
+                delRes.group.unplacedParts.length - 1,
+                "single-index insert only removes the chosen unplaced part",
+              );
+              for (let i = 0; i < delRes.group.sheets.length; i++) {
+                assert.deepEqual(
+                  singleIns.group.sheets[i].placed.slice(0, keptBefore[i].length).map((p) => ({
+                    name: p.part.name,
+                    x: p.x,
+                    y: p.y,
+                    w: p.w,
+                    h: p.h,
+                    rotated: p.rotated,
+                  })),
+                  keptBefore[i],
+                  `single-index insert keeps existing placements intact on sheet #${i + 1}`,
+                );
+              }
+            }
+
+            // 4) Insert unplaced parts back into existing nest (append-only): small part fits existing pocket, big part appends new sheet
+            const tinyPocketPart = part("Tiny-Return", 200, 150);
+            const hugeReturnPart = part("Huge-Return", 2000, 1000);
+            const seededGroup = {
+              ...delRes.group,
+              unplacedParts: [
+                ...delRes.group.unplacedParts,
+                { name: tinyPocketPart.name, cabName: tinyPocketPart.cabName, w: tinyPocketPart.w, h: tinyPocketPart.h, material: tinyPocketPart.material, thickness: tinyPocketPart.thickness, reason: "returned", part: tinyPocketPart, instanceKey: "tiny-return#0" },
+                { name: hugeReturnPart.name, cabName: hugeReturnPart.cabName, w: hugeReturnPart.w, h: hugeReturnPart.h, material: hugeReturnPart.material, thickness: hugeReturnPart.thickness, reason: "returned", part: hugeReturnPart, instanceKey: "huge-return#0" },
+              ],
+            };
+            seededGroup.unplaced = seededGroup.unplacedParts.length;
+            const insRes = insertUnplacedPartsIntoGroup(seededGroup, opSettings);
+            assert.equal(insRes.stillUnplacedCount, 0, "all valid returned parts are re-inserted");
+            assert.ok(insRes.fittedExistingCount >= 1, "small returned part fits into an existing sheet pocket");
+            assert.ok(insRes.newSheetsAdded >= 1, "oversized-for-pockets part appends onto a new sheet");
+            for (let i = 0; i < delRes.group.sheets.length; i++) {
+              assert.deepEqual(
+                insRes.group.sheets[i].placed.slice(0, keptBefore[i].length).map((p) => ({
+                  name: p.part.name,
+                  x: p.x,
+                  y: p.y,
+                  w: p.w,
+                  h: p.h,
+                  rotated: p.rotated,
+                })),
+                keptBefore[i],
+                `insert preserves every pre-existing placement coordinate on sheet #${i + 1}`,
+              );
+            }
+          }
+
+          // ── Toe-Kick Policy Regression Suite (gap-fill-only, independent spares, Add-to-Nest) ──
+          {
+            const tkSettings: Settings = {
+              ...DEFAULT_SETTINGS,
+              sheetW: 1220,
+              sheetH: 2440,
+              sheetMargin: 4.1,
+              partClearance: 6.01,
+              bitDiameter: 6,
+              maxSheets: 10,
+              kickInNesting: true,
+              spareKickFillEnabled: false,
+            };
+
+            // A) Toe Kicks OFF excludes imported/room-plinth toe kicks while Spare Toe Kicks works independently
+            const tkMain = part("TK-Main-Panel", 1100, 1700);
+            const tkCabKick: Part = { ...part("Toe kick front", 900, 100), cabId: "cab-tk", cabName: "B1" };
+            const tkPlinth: Part = { ...part("Continuous Plinth Fascia (run-2)", 1000, 100), cabId: "room:plinth:run-2", cabName: "Room Elements" };
+            const offWithSpareGroup = nestParts([tkMain, tkCabKick, tkPlinth], {
+              ...tkSettings,
+              kickInNesting: false,
+              spareKickFillEnabled: true,
+              spareKickWidthMm: 100,
+              qarnawiSpareKick115Fill: true,
+            })[0];
+            assert.equal(offWithSpareGroup.sheets.length, 1, "Toe Kicks OFF stays on 1 sheet");
+            assert.equal(
+              offWithSpareGroup.sheets[0].placed.some((p) => isToeKickPart(p.part) && !(p.part as { isSpareToeKick?: boolean }).isSpareToeKick && !p.part.name.startsWith("Spare")),
+              false,
+              "Toe Kicks OFF removes all project & room-plinth toe kicks",
+            );
+            assert.ok(
+              (offWithSpareGroup.spareKickCount ?? 0) > 0,
+              "Spare Toe Kicks remain independent and still fill leftover space when Toe Kicks is OFF",
+            );
+
+            // B) Skipped oversized cabinet toe kick does NOT block smaller spare toe-kick strips
+            const bigMain = part("Big-Main", 1150, 2150); // leaves ~1211 x 275mm pocket
+            const oversizedKick: Part = { ...part("Continuous Plinth Fascia (too-long)", 1500, 150), cabId: "room:plinth:huge", cabName: "Room Elements" };
+            const skippedPlusSpare = nestParts([bigMain, oversizedKick], {
+              ...tkSettings,
+              kickInNesting: true,
+              spareKickFillEnabled: true,
+              spareKickWidthMm: 100,
+              qarnawiSpareKick115Fill: true,
+            })[0];
+            assert.equal(skippedPlusSpare.sheets.length, 1, "oversized toe kick must never open sheet 2");
+            assert.equal(skippedPlusSpare.unplaced, 0, "skipped toe kick is not an unplaced error");
+            assert.ok((skippedPlusSpare.deferredParts?.length ?? 0) === 1, "oversized toe kick is listed in Skipped Toe Kicks");
+            assert.ok(
+              (skippedPlusSpare.spareKickCount ?? 0) > 0,
+              "skipped optional cabinet toe kick must NOT block spare toe-kick strips from filling smaller pockets",
+            );
+
+            // C) Joint re-nest strictly preserves baseline sheet count N and packs toe kick when space exists
+            const jrMainA = part("JR-Panel-A", 600, 1200);
+            const jrMainB = part("JR-Panel-B", 600, 1100);
+            const jrKick: Part = { ...part("Toe kick front", 1150, 100), cabId: "cab-jr", cabName: "JR1" };
+            const jrBase = nestParts([jrMainA, jrMainB], { ...tkSettings, kickInNesting: false })[0];
+            const jrWithKick = nestParts([jrMainA, jrMainB, jrKick], { ...tkSettings, kickInNesting: true, kickFitExistingSheets: false })[0];
+            assert.equal(jrWithKick.sheets.length, jrBase.sheets.length, "joint re-nest stays strictly at baseline sheet count N");
+            assert.ok(jrWithKick.sheets[0].placed.some((p) => p.part.name === "JR-Panel-A"), "keeps JR-Panel-A placed");
+            assert.ok(jrWithKick.sheets[0].placed.some((p) => p.part.name === "JR-Panel-B"), "keeps JR-Panel-B placed");
+            assert.ok(jrWithKick.sheets[0].placed.some((p) => p.part.name === "Toe kick front"), "fits toe kick within baseline sheet count");
+
+            // D) Saved offcuts: toe-kick-only group never opens an extra full stock sheet
+            const offcutKickOnly = nestParts([tkCabKick, tkPlinth], {
+              ...tkSettings,
+              kickInNesting: true,
+              offcuts: [{ id: "oc-tk-1", material: "plywood", matId: null, thickness: 18, w: 600, h: 300, qty: 1 }],
+            })[0];
+            assert.equal(
+              offcutKickOnly.sheets.filter((s) => !s.isOffcut).length,
+              0,
+              "toe-kick-only group with saved offcuts must never open a full stock sheet",
+            );
+            assert.equal(offcutKickOnly.unplaced, 0, "toe-kick-only offcut group reports zero unplaced errors");
+
+            // E) Add to Nest (insertUnplacedPartsIntoGroup): never opens a new sheet for toe kicks; blocks when Toe Kicks OFF
+            const baseForInsert = nestParts([part("Full-Block", 1200, 2380)], { ...tkSettings, kickInNesting: true })[0];
+            const unplacedKick: Part = { ...part("Toe kick front", 1100, 120), cabId: "cab-ins", cabName: "INS1" };
+            const seededKickGroup = {
+              ...baseForInsert,
+              unplacedParts: [
+                {
+                  name: unplacedKick.name,
+                  cabName: unplacedKick.cabName,
+                  w: unplacedKick.w,
+                  h: unplacedKick.h,
+                  material: unplacedKick.material,
+                  thickness: unplacedKick.thickness,
+                  reason: "returned",
+                  part: unplacedKick,
+                  instanceKey: "returned-kick#0",
+                },
+              ],
+              unplaced: 1,
+            };
+            const insKickOn = insertUnplacedPartsIntoGroup(seededKickGroup, { ...tkSettings, kickInNesting: true });
+            assert.equal(insKickOn.newSheetsAdded, 0, "Add to Nest must NEVER open a new sheet for a toe kick");
+            assert.equal(insKickOn.group.sheets.length, 1, "sheet count stays at 1 after Add to Nest with oversized toe kick");
+            assert.equal(insKickOn.deferredKickCount, 1, "unfitted toe kick is routed to Skipped Toe Kicks");
+            assert.equal(insKickOn.group.deferredParts?.length ?? 0, 1, "deferredParts contains the skipped toe kick");
+
+            const insKickOff = insertUnplacedPartsIntoGroup(seededKickGroup, { ...tkSettings, kickInNesting: false });
+            assert.equal(insKickOff.newSheetsAdded, 0, "Add to Nest with Toe Kicks OFF never opens a sheet");
+            assert.equal(insKickOff.fittedExistingCount, 0, "Add to Nest with Toe Kicks OFF does not place toe kick");
+            assert.equal(insKickOff.blockedKickCount, 1, "Add to Nest with Toe Kicks OFF reports blocked toe kick");
+          }
+
+          console.log("PASS nesting: smart toe-kick sheet cap (sync & async, continuous plinths, best-area subset, deferred list, legacy override ignored, baseline lock, independent spares, skipped kick allows spares, saved-offcut safety, kick-only safety), adaptive 10mm bottom-left margin without extra sheets, seven-sheet solid-board packing, Sheet 29 large-panel bottom-left anchoring, long-panel edge clearance, background-throttled search, per-material sheet sizes, saved offcut pre-pack, origin clearances, cutter clearance, rotation locks, grain-axis mapping, live strategy progress, Mohammad 3-mode group nesting, and single-sheet re-nest / delete-to-unplaced / append-only insert");
         });
       });
   })

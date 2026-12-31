@@ -9,6 +9,7 @@ import { Btn, Chip } from "./ui";
 export interface UnplacedRow extends UnplacedPart {
   groupKey: string;
   matId: string | null;
+  indexInGroup: number;
 }
 
 interface UnplacedPartsModalProps {
@@ -18,6 +19,8 @@ interface UnplacedPartsModalProps {
   settings: Settings;
   onOpenCutList?: () => void;
   onSetUnlimitedAndRenest?: () => void;
+  onInsertUnplaced?: (groupKey?: string) => void;
+  onInsertSingleUnplaced?: (groupKey: string, indexInGroup: number) => void;
 }
 
 function unplacedMatLabel(row: UnplacedRow, settings: Settings): string {
@@ -38,6 +41,8 @@ export function UnplacedPartsModal({
   settings,
   onOpenCutList,
   onSetUnlimitedAndRenest,
+  onInsertUnplaced,
+  onInsertSingleUnplaced,
 }: UnplacedPartsModalProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [filterMat, setFilterMat] = useState("all");
@@ -63,9 +68,9 @@ export function UnplacedPartsModal({
   const rows = useMemo<UnplacedRow[]>(() => {
     const out: UnplacedRow[] = [];
     for (const g of groups) {
-      for (const u of g.unplacedParts ?? []) {
-        out.push({ ...u, groupKey: g.key, matId: g.matId });
-      }
+      (g.unplacedParts ?? []).forEach((u, indexInGroup) => {
+        out.push({ ...u, groupKey: g.key, matId: g.matId, indexInGroup });
+      });
     }
     return out;
   }, [groups]);
@@ -95,6 +100,11 @@ export function UnplacedPartsModal({
     [rows],
   );
 
+  const insertableCount = useMemo(
+    () => (filterMat === "all" ? rows : filtered).filter((r) => Boolean(r.part)).length,
+    [rows, filtered, filterMat],
+  );
+
   if (!open) return null;
 
   return (
@@ -119,7 +129,9 @@ export function UnplacedPartsModal({
               <Chip tone="red">{rows.length} pcs</Chip>
             </div>
             <p className="text-[11.5px] text-ink-400">
-              These parts could not fit onto any sheet. Review the reason for each part (oversized, grain-locked, or sheet cap).
+              {insertableCount > 0
+                ? "Add returned parts back into open space on existing sheets (or a new sheet at the end) without re-nesting your other sheets."
+                : "These parts could not fit onto any sheet. Review the reason for each part (oversized, grain-locked, or sheet cap)."}
             </p>
           </div>
           <button
@@ -190,6 +202,7 @@ export function UnplacedPartsModal({
                   <th className="px-3 py-2">Material</th>
                   <th className="px-3 py-2 text-right">Size (mm)</th>
                   <th className="px-4 py-2">Reason</th>
+                  {onInsertSingleUnplaced && <th className="px-3 py-2 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/75 dark:divide-white/[0.06]">
@@ -202,6 +215,22 @@ export function UnplacedPartsModal({
                       {Math.round(r.w * 10) / 10} × {Math.round(r.h * 10) / 10}
                     </td>
                     <td className="px-4 py-2 text-[11.5px] text-rose-700 dark:text-rose-300">{r.reason}</td>
+                    {onInsertSingleUnplaced && (
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        {r.part ? (
+                          <Btn
+                            size="sm"
+                            variant="default"
+                            onClick={() => onInsertSingleUnplaced(r.groupKey, r.indexInGroup)}
+                            title="Add this part into existing open space (or append a new sheet) without moving other parts"
+                          >
+                            Add to Nest
+                          </Btn>
+                        ) : (
+                          <span className="text-[10.5px] text-ink-500">—</span>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -214,6 +243,16 @@ export function UnplacedPartsModal({
             Showing {filtered.length} of {rows.length} unplaced part{rows.length === 1 ? "" : "s"}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
+            {insertableCount > 0 && onInsertUnplaced && (
+              <Btn
+                size="sm"
+                variant="primary"
+                onClick={() => onInsertUnplaced(filterMat === "all" ? undefined : filterMat)}
+                title="Insert returned parts into existing open pockets first, adding new sheet(s) at the end only for leftovers"
+              >
+                Add {filterMat === "all" ? "All" : "Filtered"} to Nest ({insertableCount})
+              </Btn>
+            )}
             {hasSheetLimitRow && onSetUnlimitedAndRenest && (
               <Btn
                 size="sm"
