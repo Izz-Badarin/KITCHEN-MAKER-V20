@@ -22,6 +22,7 @@ import {
   PackageMinus,
   Plus,
   Redo2,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Snowflake,
@@ -56,13 +57,16 @@ import {
 import {
   applyManualPlacementsToGroups,
   compareNestGroups,
+  deleteSheetToUnplacedInGroup,
   effectiveRotDeg,
   evaluateSheetPlacements,
   findFirstClearPlacementOnSheet,
+  insertUnplacedPartsIntoGroup,
   isCncPlacementLocked,
   isSpareToeKickPart,
   minCutBitSpacing,
   nestSheetEdgeMargins,
+  renestSingleSheetInGroup,
   resolveSheetCutParams,
   rotatedDims,
   roundMm2,
@@ -70,6 +74,7 @@ import {
   type PlacedPart,
   type RotDeg,
   type Sheet,
+  type UnplacedPart,
 } from "../lib/nesting";
 import {
   buildGroupAlignPatch,
@@ -82,7 +87,7 @@ import {
   visualArrowToCanonDelta,
   type NestStepMode,
 } from "../lib/sheetMirror";
-import { getSavedNesting, hydrateSavedNesting } from "../lib/savedNesting";
+import { getSavedNesting, hydrateSavedNesting, saveNestingSnapshot } from "../lib/savedNesting";
 import { useUiTheme } from "../lib/theme";
 import { Btn } from "../components/ui";
 
@@ -234,6 +239,23 @@ export function ClampHolesTab({
   } | null>(null);
   const [marqueeBox, setMarqueeBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const frozenStageRef = useRef<{ minVx: number; minVy: number; vw: number; vh: number; dispW: number; dispH: number } | null>(null);
+  const sheetVariantSeedRef = useRef<Map<string, number>>(new Map());
+
+  const persistRawGroups = useCallback(
+    (nextGroups: NestGroup[]) => {
+      setRawGroups(nextGroups);
+      const prevSnap = getSavedNesting(savedNestingScope);
+      saveNestingSnapshot(savedNestingScope, {
+        groups: nextGroups,
+        partsSig: prevSnap?.partsSig ?? "",
+        settingsSig: prevSnap?.settingsSig ?? "",
+        matKey: prevSnap?.matKey ?? "all",
+        ...(prevSnap?.skipNestSig !== undefined ? { skipNestSig: prevSnap.skipNestSig } : {}),
+        savedAt: Date.now(),
+      });
+    },
+    [savedNestingScope],
+  );
 
   const toastTimerRef = useRef<number | null>(null);
   const showNotice = useCallback((text: string, tone: "ok" | "warn" | "err" = "ok") => {
@@ -1181,6 +1203,287 @@ export function ClampHolesTab({
     showNotice(`Restored ${unplacedItems.length} part${unplacedItems.length === 1 ? "" : "s"} to original sheets.`, "ok");
   }, [unplacedItems, canEditParts, commitPlacementsWithUndo, showNotice]);
 
+  const groupUnplacedItems = useMemo(() => {
+    const out: Array<{ groupKey: string; matTitle: string; thickness: number; indexInGroup: number; item: UnplacedPart }> = [];
+    for (const g of rawGroups) {
+      const matTitle = MATERIAL_LABEL[g.material] ?? g.material;
+      (g.unplacedParts ?? []).forEach((u, idx) => {
+        out.push({ groupKey: g.key, matTitle, thickness: g.thickness, indexInGroup: idx, item: u });
+      });
+    }
+    return out;
+  }, [rawGroups]);
+
+  const totalUnplacedCount = unplacedItems.length + groupUnplacedItems.length;
+
+  const handleRenestSingleSheet = useCallback(
+    (entry: SheetEntry) => {
+      if (!canEditParts) return;
+      if (isSheetFrozen(cutState, entry.group.key, entry.sheet.index)) {
+        showNotice(`Sheet #${entry.sheet.index + 1} is frozen and cannot be re-nested.`, "warn");
+        return;
+      }
+      const rawG = rawGroups.find((g) => g.key === entry.group.key);
+      if (!rawG) return;
+      const seedKey = `${entry.group.key}#${entry.sheet.index}`;
+      const nextSeed = (sheetVariantSeedRef.current.get(seedKey) ?? 0) + 1;
+      sheetVariantSeedRef.current.set(seedKey, nextSeed);
+
+      const res = renestSingleSheetInGroup(entry.group, entry.sheet.index, settings, nextSeed);
+      const clearedKeys = new Set<string>();
+      for (const sh of res.group.sheets) {
+        if (sh.index === entry.sheet.index || sh.index >= rawG.sheets.length) {
+          for (const pp of sh.placed) {
+            if (pp.instanceKey && !cncLockedInstanceKeys.has(pp.instanceKey)) clearedKeys.add(pp.instanceKey);
+          }
+        }
+      }
+      // Also clear stale manual moves for parts that used to live on this sheet
+      for (const pp of entry.sheet.placed) {
+        if (pp.instanceKey && !cncLockedInstanceKeys.has(pp.instanceKey)) clearedKeys.add(pp.instanceKey);
+      }
+
+      const nextRawGroups = rawGroups.map((g) => {
+        if (g.key !== entry.group.key) return g;
+        const mergedSheets = [...g.sheets];
+        const targetSheet = res.group.sheets[entry.sheet.index];
+        if (targetSheet) {
+          mergedSheets[entry.sheet.index] = { ...targetSheet, index: entry.sheet.index, key: g.key };
+        }
+        for (let si = g.sheets.length; si < res.group.sheets.length; si++) {
+          mergedSheets.push({ ...res.group.sheets[si], index: mergedSheets.length, key: g.key });
+        }
+        const totalArea = mergedSheets.reduce((sum, s) => sum + s.usedArea, 0);
+        const partCount = mergedSheets.reduce((sum, s) => sum + s.placed.length, 0);
+        const avgUtil = mergedSheets.length ? mergedSheets.reduce((sum, s) => sum + s.util, 0) / mergedSheets.length : 0;
+        return {
+          ...g,
+          sheets: mergedSheets,
+          totalArea,
+          partCount,
+          avgUtil,
+          unplacedParts: res.group.unplacedParts,
+          unplaced: res.group.unplacedParts.length,
+        };
+      });
+
+      if (clearedKeys.size > 0) {
+        commitPlacementsWithUndo((prev) => {
+          const next: ManualSheetPlacementMap = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (clearedKeys.has(k)) continue;
+            next[k] = v;
+          }
+          return next;
+        });
+      }
+      persistRawGroups(nextRawGroups);
+      clearPartSelection();
+      const overflowAdded = Math.max(0, res.group.sheets.length - rawG.sheets.length);
+      showNotice(
+        `Re-nested Sheet #${entry.sheet.index + 1} (layout ${res.variantIndex + 1}/${res.variantCount}) — all other sheets kept unchanged.${overflowAdded > 0 ? ` Added ${overflowAdded} overflow sheet${overflowAdded === 1 ? "" : "s"}.` : ""}`,
+        overflowAdded > 0 ? "warn" : "ok",
+      );
+    },
+    [canEditParts, cutState, rawGroups, settings, cncLockedInstanceKeys, commitPlacementsWithUndo, persistRawGroups, clearPartSelection, showNotice],
+  );
+
+  const handleDeleteSheetToUnplaced = useCallback(
+    (entry: SheetEntry) => {
+      if (!canEditParts) return;
+      if (isSheetFrozen(cutState, entry.group.key, entry.sheet.index)) {
+        showNotice(`Sheet #${entry.sheet.index + 1} is frozen and cannot be deleted.`, "warn");
+        return;
+      }
+      const res = deleteSheetToUnplacedInGroup(entry.group, entry.sheet.index);
+      const deletedKeys = new Set<string>();
+      for (const pp of entry.sheet.placed) {
+        if (pp.instanceKey) deletedKeys.add(pp.instanceKey);
+      }
+      const remainingKeys = new Set<string>();
+      for (const sh of res.group.sheets) {
+        for (const pp of sh.placed) {
+          if (pp.instanceKey) remainingKeys.add(pp.instanceKey);
+        }
+      }
+
+      const nextRawGroups = rawGroups.map((g) => {
+        if (g.key !== entry.group.key) return g;
+        const nextRawSheets = g.sheets
+          .filter((_, idx) => idx !== entry.sheet.index)
+          .map((s, idx) => {
+            const filteredPlaced = s.placed.filter((p) => !p.instanceKey || !deletedKeys.has(p.instanceKey));
+            if (filteredPlaced.length === s.placed.length) return { ...s, index: idx, key: g.key };
+            const usedArea = filteredPlaced.reduce((sum, p) => sum + p.w * p.h, 0);
+            return {
+              ...s,
+              index: idx,
+              key: g.key,
+              placed: filteredPlaced,
+              usedArea,
+              util: usedArea / Math.max(1, s.sheetW * s.sheetH),
+            };
+          });
+        const totalArea = nextRawSheets.reduce((sum, s) => sum + s.placed.reduce((sa, p) => sa + p.w * p.h, 0), 0);
+        const partCount = nextRawSheets.reduce((sum, s) => sum + s.placed.length, 0);
+        const avgUtil = nextRawSheets.length ? nextRawSheets.reduce((sum, s) => sum + s.util, 0) / nextRawSheets.length : 0;
+        return {
+          ...g,
+          sheets: nextRawSheets,
+          totalArea,
+          partCount,
+          avgUtil,
+          unplacedParts: res.group.unplacedParts,
+          unplaced: res.group.unplacedParts.length,
+        };
+      });
+
+      commitPlacementsWithUndo((prev) => {
+        let changed = false;
+        const next: ManualSheetPlacementMap = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (deletedKeys.has(k) && !cncLockedInstanceKeys.has(k)) {
+            changed = true;
+            continue;
+          }
+          if (remainingKeys.has(k) && typeof v.sheetIndex === "number" && v.sheetIndex > entry.sheet.index) {
+            next[k] = { ...v, sheetIndex: v.sheetIndex - 1 };
+            changed = true;
+          } else {
+            next[k] = v;
+          }
+        }
+        return changed ? next : prev;
+      });
+      persistRawGroups(nextRawGroups);
+      clearPartSelection();
+      setTrayOpen(true);
+      if (activeFlatIndex >= Math.max(0, entries.length - 1)) {
+        setActiveFlatIndex(Math.max(0, entries.length - 2));
+      }
+      showNotice(
+        `Deleted Sheet #${entry.sheet.index + 1} — returned ${res.returnedCount} part${res.returnedCount === 1 ? "" : "s"} to Unplaced tray${res.droppedSpareCount > 0 ? ` (${res.droppedSpareCount} spare strip${res.droppedSpareCount === 1 ? "" : "s"} cleared)` : ""}.`,
+        "ok",
+      );
+    },
+    [canEditParts, cutState, rawGroups, cncLockedInstanceKeys, commitPlacementsWithUndo, persistRawGroups, clearPartSelection, activeFlatIndex, entries.length, showNotice],
+  );
+
+  const handleInsertGroupUnplaced = useCallback(
+    (targetGroupKey?: string, singleIndex?: number) => {
+      let totalFitted = 0;
+      let totalNewPlaced = 0;
+      let totalNewSheets = 0;
+      let totalStillUnplaced = 0;
+      let totalDeferredKicks = 0;
+      let totalBlockedKicks = 0;
+      const clearedKeys = new Set<string>();
+
+      const nextRawGroups = rawGroups.map((rawG) => {
+        if (targetGroupKey && rawG.key !== targetGroupKey) return rawG;
+        const liveG = liveGroups.find((g) => g.key === rawG.key) ?? rawG;
+        const hasActionable = (liveG.unplacedParts ?? []).some(
+          (u, idx) => Boolean(u.part) && (singleIndex === undefined || idx === singleIndex),
+        );
+        if (!hasActionable) return rawG;
+
+        const beforeCounts = liveG.sheets.map((s) => s.placed.length);
+        const res = insertUnplacedPartsIntoGroup(
+          liveG,
+          settings,
+          singleIndex !== undefined ? [singleIndex] : undefined,
+        );
+        totalFitted += res.fittedExistingCount;
+        totalNewPlaced += res.placedNewSheetCount;
+        totalNewSheets += res.newSheetsAdded;
+        totalStillUnplaced += res.stillUnplacedCount;
+        totalDeferredKicks += res.deferredKickCount ?? 0;
+        totalBlockedKicks += res.blockedKickCount ?? 0;
+
+        const mergedSheets: Sheet[] = [];
+        for (let si = 0; si < rawG.sheets.length; si++) {
+          const resSheet = res.group.sheets[si];
+          const rawSheet = rawG.sheets[si];
+          if (!resSheet) {
+            mergedSheets.push(rawSheet);
+            continue;
+          }
+          const added = resSheet.placed.slice(beforeCounts[si] ?? 0);
+          if (added.length === 0) {
+            mergedSheets.push(rawSheet);
+            continue;
+          }
+          for (const a of added) {
+            if (a.instanceKey && !cncLockedInstanceKeys.has(a.instanceKey)) clearedKeys.add(a.instanceKey);
+          }
+          const placed = [...rawSheet.placed, ...added];
+          const usedArea = placed.reduce((sum, p) => sum + p.w * p.h, 0);
+          mergedSheets.push({
+            ...rawSheet,
+            placed,
+            offcuts: resSheet.offcuts,
+            usedArea,
+            util: usedArea / Math.max(1, rawSheet.sheetW * rawSheet.sheetH),
+            recommendedCutBitMm: resSheet.recommendedCutBitMm ?? rawSheet.recommendedCutBitMm,
+            effectiveGapMm: resSheet.effectiveGapMm ?? rawSheet.effectiveGapMm,
+            effectiveMarginMm: resSheet.effectiveMarginMm ?? rawSheet.effectiveMarginMm,
+            bitDecisionReason: resSheet.bitDecisionReason ?? rawSheet.bitDecisionReason,
+          });
+        }
+        for (let si = rawG.sheets.length; si < res.group.sheets.length; si++) {
+          const ns = res.group.sheets[si];
+          for (const pp of ns.placed) {
+            if (pp.instanceKey && !cncLockedInstanceKeys.has(pp.instanceKey)) clearedKeys.add(pp.instanceKey);
+          }
+          mergedSheets.push({ ...ns, index: mergedSheets.length, key: rawG.key });
+        }
+        const totalArea = mergedSheets.reduce((sum, s) => sum + s.usedArea, 0);
+        const partCount = mergedSheets.reduce((sum, s) => sum + s.placed.length, 0);
+        const avgUtil = mergedSheets.length ? mergedSheets.reduce((sum, s) => sum + s.util, 0) / mergedSheets.length : 0;
+        return {
+          ...rawG,
+          sheets: mergedSheets,
+          totalArea,
+          partCount,
+          avgUtil,
+          unplacedParts: res.group.unplacedParts,
+          unplaced: res.group.unplacedParts.length,
+          deferredParts: res.group.deferredParts,
+          kickCapSheetsSaved: res.group.kickCapSheetsSaved,
+        };
+      });
+
+      if (totalFitted + totalNewPlaced === 0 && totalStillUnplaced === 0 && totalDeferredKicks === 0 && totalBlockedKicks === 0) {
+        showNotice("No returned unplaced parts available to insert.", "warn");
+        return;
+      }
+
+      if (clearedKeys.size > 0) {
+        commitPlacementsWithUndo((prev) => {
+          const next: ManualSheetPlacementMap = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (clearedKeys.has(k)) continue;
+            next[k] = v;
+          }
+          return next;
+        });
+      }
+      persistRawGroups(nextRawGroups);
+
+      const summaryBits: string[] = [];
+      if (totalFitted > 0) summaryBits.push(`${totalFitted} into open space on existing sheets`);
+      if (totalNewPlaced > 0) summaryBits.push(`${totalNewPlaced} onto ${totalNewSheets} new sheet${totalNewSheets === 1 ? "" : "s"}`);
+      const summary = summaryBits.length > 0 ? `Added ${summaryBits.join(", ")}` : "Could not insert unplaced parts";
+      const extraBits: string[] = [];
+      if (totalDeferredKicks > 0) extraBits.push(`${totalDeferredKicks} toe kick${totalDeferredKicks === 1 ? "" : "s"} moved to Skipped Toe Kicks`);
+      if (totalBlockedKicks > 0) extraBits.push(`${totalBlockedKicks} toe kick${totalBlockedKicks === 1 ? "" : "s"} skipped (Toe Kicks OFF)`);
+      if (totalStillUnplaced > 0) extraBits.push(`${totalStillUnplaced} still unplaced`);
+      const suffix = extraBits.length > 0 ? ` · ${extraBits.join(" · ")}.` : " — existing sheets unchanged.";
+      showNotice(`${summary}${suffix}`, totalFitted + totalNewPlaced > 0 ? "ok" : "warn");
+    },
+    [rawGroups, liveGroups, settings, cncLockedInstanceKeys, commitPlacementsWithUndo, persistRawGroups, showNotice],
+  );
+
   // Keep numeric coordinate drafts synced with the selected part position.
   useEffect(() => {
     if (!activeEntry || !selectedPlaced) return;
@@ -1350,17 +1653,26 @@ export function ClampHolesTab({
             </Btn>
           </div>
         </div>
-        <div className="flex-1 flex items-center justify-center p-6">
-          <div className="max-w-md rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18] p-8 text-center">
-            <Crosshair size={28} className="mx-auto mb-3 text-ink-400" />
-            <h2 className="text-[15px] font-semibold text-ink-100">No Nested Sheets Yet</h2>
-            <p className="mt-1.5 text-[12.5px] text-ink-400">
-              Run Sheet Nesting first to review sheets one by one, move or re-nest parts by hand, and place clamp holes before CNC Output.
-            </p>
-            <div className="mt-5 flex justify-center">
-              <Btn variant="ok" onClick={onGoToNesting}>
-                Go to Sheet Nesting
-              </Btn>
+        <div className="flex flex-1 min-h-0 overflow-hidden">
+          <div className="flex-1 flex items-center justify-center p-6">
+            <div className="max-w-md rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18] p-8 text-center">
+              <Crosshair size={28} className="mx-auto mb-3 text-ink-400" />
+              <h2 className="text-[15px] font-semibold text-ink-100">No Nested Sheets Yet</h2>
+              <p className="mt-1.5 text-[12.5px] text-ink-400">
+                {groupUnplacedItems.length > 0
+                  ? `All sheets were deleted — ${groupUnplacedItems.length} returned part${groupUnplacedItems.length === 1 ? "" : "s"} are waiting in Unplaced.`
+                  : "Run Sheet Nesting first to review sheets one by one, move or re-nest parts by hand, and place clamp holes before CNC Output."}
+              </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                {groupUnplacedItems.length > 0 && canEditParts && (
+                  <Btn variant="default" onClick={() => handleInsertGroupUnplaced()}>
+                    <Plus size={13} /> Add All to Nest
+                  </Btn>
+                )}
+                <Btn variant="ok" onClick={onGoToNesting}>
+                  Go to Sheet Nesting
+                </Btn>
+              </div>
             </div>
           </div>
         </div>
@@ -1477,7 +1789,7 @@ export function ClampHolesTab({
             aria-expanded={trayOpen}
             onClick={() => setTrayOpen((v) => !v)}
             className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-1 text-[11px] font-medium whitespace-nowrap cursor-pointer transition-colors ${
-              unplacedItems.length > 0
+              totalUnplacedCount > 0
                 ? "border-amber-500/50 bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
                 : trayOpen
                   ? "border-sky-500/45 bg-sky-50 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
@@ -1485,7 +1797,7 @@ export function ClampHolesTab({
             }`}
             title={trayOpen ? "Fold Unplaced Parts tray" : "Unfold Unplaced Parts tray"}
           >
-            <Inbox size={12} /> Unplaced <span className="font-mono tabular-nums">({unplacedItems.length})</span>
+            <Inbox size={12} /> Unplaced <span className="font-mono tabular-nums">({totalUnplacedCount})</span>
           </button>
 
           <button
@@ -1857,6 +2169,27 @@ export function ClampHolesTab({
               >
                 <RotateCcw size={11} /> Reset Sheet
               </Btn>
+              <span className="mx-0.5 h-5 w-px bg-slate-200 dark:bg-white/[0.12] hidden sm:inline-block" />
+              <Btn
+                size="sm"
+                variant="default"
+                disabled={!canEditParts || activeSheetFrozen}
+                onClick={() => handleRenestSingleSheet(activeEntry)}
+                title="Re-nest this sheet only without affecting any other sheet"
+                className="whitespace-nowrap"
+              >
+                <RefreshCw size={11} /> Re-nest Sheet
+              </Btn>
+              <Btn
+                size="sm"
+                variant="danger"
+                disabled={!canEditParts || activeSheetFrozen}
+                onClick={() => handleDeleteSheetToUnplaced(activeEntry)}
+                title="Delete this sheet and return its parts to the Unplaced tray"
+                className="whitespace-nowrap"
+              >
+                <Trash2 size={11} /> Delete Sheet
+              </Btn>
               <Btn
                 size="sm"
                 variant="ghost"
@@ -1932,16 +2265,27 @@ export function ClampHolesTab({
                 const SW = entry.sheet.sheetW;
                 const SH = entry.sheet.sheetH;
                 const isCurrent = entry.flatIndex === activeFlatIndex;
+                const cardFrozen = isSheetFrozen(cutState, entry.group.key, entry.sheet.index);
                 return (
-                  <button
+                  <div
                     key={entry.clampKey}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => {
                       setZoom(1);
                       setSelectedPartKey(null);
                       setActiveFlatIndex(entry.flatIndex);
                       setViewLayout("sheet");
                       // Sticky clampAddMode is intentionally preserved!
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setZoom(1);
+                        setSelectedPartKey(null);
+                        setActiveFlatIndex(entry.flatIndex);
+                        setViewLayout("sheet");
+                      }
                     }}
                     className={`flex flex-col text-left overflow-hidden rounded-lg border bg-white dark:bg-[#0a0f18] p-3 transition-colors cursor-pointer ${
                       isCurrent
@@ -1953,9 +2297,39 @@ export function ClampHolesTab({
                   >
                     <div className="flex items-center justify-between gap-2 mb-2">
                       <span className="text-[12.5px] font-semibold text-ink-100 truncate">{entry.label}</span>
-                      <span className="font-mono text-[10.5px] text-ink-400 tabular-nums shrink-0">
-                        {entry.flatIndex + 1}/{entries.length}
-                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {canEditParts && !cardFrozen && (
+                          <>
+                            <button
+                              type="button"
+                              title={`Re-nest Sheet #${entry.sheet.index + 1} only`}
+                              aria-label={`Re-nest Sheet ${entry.sheet.index + 1}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRenestSingleSheet(entry);
+                              }}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-[4px] border border-slate-200 dark:border-white/12 text-ink-300 hover:border-sky-500/60 hover:bg-sky-50 hover:text-sky-700 dark:hover:bg-sky-500/15 dark:hover:text-sky-200 cursor-pointer"
+                            >
+                              <RefreshCw size={11} />
+                            </button>
+                            <button
+                              type="button"
+                              title={`Delete Sheet #${entry.sheet.index + 1} and return parts to Unplaced`}
+                              aria-label={`Delete Sheet ${entry.sheet.index + 1}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteSheetToUnplaced(entry);
+                              }}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-[4px] border border-slate-200 dark:border-white/12 text-ink-300 hover:border-red-500/60 hover:bg-red-50 hover:text-red-700 dark:hover:bg-red-500/15 dark:hover:text-red-200 cursor-pointer"
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          </>
+                        )}
+                        <span className="font-mono text-[10.5px] text-ink-400 tabular-nums shrink-0">
+                          {entry.flatIndex + 1}/{entries.length}
+                        </span>
+                      </div>
                     </div>
                     <div className="rounded border border-slate-200/80 dark:border-white/10 bg-slate-100/70 dark:bg-[#060a11] p-1.5">
                       <svg viewBox={`0 0 ${SW} ${SH}`} className="block w-full h-36" aria-label={`Sheet ${entry.flatIndex + 1} preview`}>
@@ -2013,7 +2387,7 @@ export function ClampHolesTab({
                       <span aria-hidden="true" className="text-ink-400">·</span>
                       <span className="text-ink-400">{SW}×{SH}</span>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -2756,10 +3130,10 @@ export function ClampHolesTab({
           <button
             type="button"
             onClick={() => setTrayOpen(true)}
-            aria-label={`Unfold Unplaced Parts (${unplacedItems.length})`}
-            title={`Unfold Unplaced Parts (${unplacedItems.length})`}
+            aria-label={`Unfold Unplaced Parts (${totalUnplacedCount})`}
+            title={`Unfold Unplaced Parts (${totalUnplacedCount})`}
             className={`w-9 shrink-0 flex flex-col items-center justify-center gap-2 border-l border-slate-200 dark:border-white/10 cursor-pointer transition-colors ${
-              unplacedItems.length > 0
+              totalUnplacedCount > 0
                 ? "bg-amber-50/90 text-amber-800 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-950/60"
                 : "bg-white text-ink-300 hover:bg-slate-50 hover:text-ink-100 dark:bg-[#0a0f18] dark:hover:bg-white/[0.05]"
             }`}
@@ -2767,7 +3141,7 @@ export function ClampHolesTab({
             <ChevronLeft size={14} className="shrink-0" />
             <Inbox size={13} className="shrink-0" />
             <span className="text-[11px] font-semibold whitespace-nowrap tracking-wide [writing-mode:vertical-rl] rotate-180">
-              Unplaced ({unplacedItems.length})
+              Unplaced ({totalUnplacedCount})
             </span>
           </button>
         )}
@@ -2777,17 +3151,27 @@ export function ClampHolesTab({
               <div className="flex items-center gap-1.5 min-w-0">
                 <Inbox size={13} className="text-amber-600 dark:text-amber-400 shrink-0" />
                 <h2 className="text-[12.5px] font-semibold text-ink-100 whitespace-nowrap">
-                  Unplaced Parts <span className="font-mono tabular-nums text-ink-400">({unplacedItems.length})</span>
+                  Unplaced Parts <span className="font-mono tabular-nums text-ink-400">({totalUnplacedCount})</span>
                 </h2>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
+                {groupUnplacedItems.some((u) => Boolean(u.item.part)) && canEditParts && (
+                  <button
+                    type="button"
+                    onClick={() => handleInsertGroupUnplaced()}
+                    className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hover:underline whitespace-nowrap cursor-pointer"
+                    title="Append all returned parts into open sheet gaps first (toe kicks never open extra sheets)"
+                  >
+                    Add All
+                  </button>
+                )}
                 {unplacedItems.length > 0 && canEditParts && (
                   <button
                     type="button"
                     onClick={handleRestoreAllUnplaced}
                     className="text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:underline whitespace-nowrap cursor-pointer"
                   >
-                    Restore All
+                    Restore
                   </button>
                 )}
                 <button
@@ -2802,56 +3186,92 @@ export function ClampHolesTab({
               </div>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 dark:divide-white/[0.06]">
-              {unplacedItems.length === 0 ? (
+              {totalUnplacedCount === 0 ? (
                 <div className="p-4 text-[12px] text-ink-400">
-                  No parked parts. Select a part in <strong className="text-ink-200">Move &amp; Mirror</strong> mode and click{" "}
-                  <strong className="text-ink-200">To Tray</strong> to re-nest it by hand onto any sheet.
+                  No unplaced parts. Use <strong className="text-ink-200">Delete Sheet</strong> to return a whole sheet here, or select a part in <strong className="text-ink-200">Move &amp; Mirror</strong> mode and click <strong className="text-ink-200">To Tray</strong>.
                 </div>
               ) : (
-                unplacedItems.map((item) => {
-                  const compatible = activeEntry ? item.groupKey === activeEntry.group.key : false;
-                  const matchingSheet = entries.find((e) => e.group.key === item.groupKey);
-                  return (
-                    <div key={item.instanceKey} className="p-3 space-y-1.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="text-[12px] font-semibold text-ink-100 truncate">
-                            {item.partNumber ? `#${item.partNumber} ` : ""}
-                            {item.name}
+                <>
+                  {groupUnplacedItems.map((u) => {
+                    const key = `grp:${u.groupKey}:${u.indexInGroup}:${u.item.instanceKey ?? u.item.name}`;
+                    return (
+                      <div key={key} className="p-3 space-y-1.5 bg-amber-50/35 dark:bg-amber-950/15">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[12px] font-semibold text-ink-100 truncate">
+                                {u.item.name}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[10.5px] tabular-nums text-ink-400">
+                              {Math.round(u.item.w)}×{Math.round(u.item.h)}mm · {u.matTitle} {u.thickness}mm
+                            </div>
                           </div>
-                          <div className="font-mono text-[10.5px] tabular-nums text-ink-400">
-                            {item.w}×{item.h}mm · {item.matTitle} {item.thickness}mm
-                          </div>
+                          <span className="shrink-0 rounded-[3px] border border-amber-500/35 bg-amber-100/70 dark:bg-amber-900/40 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-200">
+                            Returned
+                          </span>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {compatible && activeEntry ? (
+                        {u.item.part && canEditParts && (
                           <Btn
                             size="sm"
                             variant="ok"
-                            disabled={!canEditParts}
-                            onClick={() => handlePlaceUnplacedOnCurrentSheet(item)}
+                            onClick={() => handleInsertGroupUnplaced(u.groupKey, u.indexInGroup)}
                             className="w-full justify-center whitespace-nowrap"
                           >
-                            Place on Sheet #{activeEntry.sheet.index + 1}
+                            <Plus size={11} /> Add to Nest
                           </Btn>
-                        ) : matchingSheet ? (
-                          <Btn
-                            size="sm"
-                            variant="default"
-                            onClick={() => {
-                              setViewLayout("sheet");
-                              jumpToSheet(matchingSheet.flatIndex);
-                            }}
-                            className="w-full justify-center whitespace-nowrap"
-                          >
-                            Go to {item.matTitle} {item.thickness}mm
-                          </Btn>
-                        ) : null}
+                        )}
                       </div>
-                    </div>
-                  );
-                })
+                    );
+                  })}
+                  {unplacedItems.map((item) => {
+                    const compatible = activeEntry ? item.groupKey === activeEntry.group.key : false;
+                    const matchingSheet = entries.find((e) => e.group.key === item.groupKey);
+                    return (
+                      <div key={item.instanceKey} className="p-3 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-semibold text-ink-100 truncate">
+                              {item.partNumber ? `#${item.partNumber} ` : ""}
+                              {item.name}
+                            </div>
+                            <div className="font-mono text-[10.5px] tabular-nums text-ink-400">
+                              {item.w}×{item.h}mm · {item.matTitle} {item.thickness}mm
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-[3px] border border-sky-500/30 bg-sky-50 dark:bg-sky-900/30 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-sky-800 dark:text-sky-200">
+                            Parked
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {compatible && activeEntry ? (
+                            <Btn
+                              size="sm"
+                              variant="ok"
+                              disabled={!canEditParts}
+                              onClick={() => handlePlaceUnplacedOnCurrentSheet(item)}
+                              className="w-full justify-center whitespace-nowrap"
+                            >
+                              Place on Sheet #{activeEntry.sheet.index + 1}
+                            </Btn>
+                          ) : matchingSheet ? (
+                            <Btn
+                              size="sm"
+                              variant="default"
+                              onClick={() => {
+                                setViewLayout("sheet");
+                                jumpToSheet(matchingSheet.flatIndex);
+                              }}
+                              className="w-full justify-center whitespace-nowrap"
+                            >
+                              Go to {item.matTitle} {item.thickness}mm
+                            </Btn>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
               )}
             </div>
           </aside>

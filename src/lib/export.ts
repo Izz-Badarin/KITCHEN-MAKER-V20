@@ -1,4 +1,5 @@
 import type { Cabinet, CabinetGroup, Customer, LabelPrintMode, LabelTemplateSettings, ManualSheetPlacementMap, PanelItem, ProjectInfo, Settings } from "../types";
+import type { SavedNestingSnapshot } from "./savedNesting";
 import { toCsv } from "./csv";
 import {
   allPartsMerged,
@@ -1718,6 +1719,8 @@ export interface ProjectFileData {
   cutListOverrides?: CutListOverrides;
   /** manual interactive nesting overrides per part instance — round-tripped with the project file */
   manualSheetPlacements?: ManualSheetPlacementMap;
+  /** embedded active nesting layout so reopening the JSON preserves the exact same sheet count */
+  savedNesting?: SavedNestingSnapshot | null;
 }
 
 export function projectJson(
@@ -1733,9 +1736,12 @@ export function projectJson(
   cutListOverrides?: CutListOverrides,
   manualSheetPlacements?: ManualSheetPlacementMap,
   author?: { id?: string; name?: string } | null,
+  savedNesting?: SavedNestingSnapshot | null,
 ): string {
   const savedByUserId = typeof author?.id === "string" && author.id.trim() ? author.id.trim().slice(0, 120) : undefined;
   const savedByUserName = typeof author?.name === "string" && author.name.trim() ? author.name.trim().slice(0, 80) : undefined;
+  const validSavedNesting =
+    savedNesting && Array.isArray(savedNesting.groups) && savedNesting.groups.length > 0 ? savedNesting : undefined;
   return JSON.stringify(
     {
       version: SETTINGS_VERSION,
@@ -1752,6 +1758,7 @@ export function projectJson(
       sizeOverride,
       cutListOverrides,
       manualSheetPlacements,
+      ...(validSavedNesting ? { savedNesting: validSavedNesting } : {}),
     },
     null,
     2,
@@ -1794,6 +1801,12 @@ export async function readProjectFile(file: File): Promise<ProjectFileData> {
       cutListOverrides: data.cutListOverrides && typeof data.cutListOverrides === "object" ? data.cutListOverrides : {},
       manualSheetPlacements:
         data.manualSheetPlacements && typeof data.manualSheetPlacements === "object" ? data.manualSheetPlacements : {},
+      ...(data.savedNesting &&
+      typeof data.savedNesting === "object" &&
+      Array.isArray(data.savedNesting.groups) &&
+      data.savedNesting.groups.length > 0
+        ? { savedNesting: data.savedNesting as SavedNestingSnapshot }
+        : {}),
     };
   }
   throw new Error("Invalid project file");

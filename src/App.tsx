@@ -62,7 +62,7 @@ import {
   signOutFirebase,
   type CloudProjectSummary,
 } from "./lib/firebase";
-import { clearSavedNesting } from "./lib/savedNesting";
+import { clearSavedNesting, getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, type SavedNestingSnapshot } from "./lib/savedNesting";
 import { diffSettingsDomains, syncSettingsToActiveMethod } from "./lib/settingsSync";
 import { cabinetRevisionHash, useRealtimeSync, type RemoteCabinetMeta } from "./lib/realtimeSync";
 import type { Cabinet, CabinetType, ColumnSpec, Customer, ManualSheetPlacementMap, NewUserSetupParams, PanelItem, ProjectInfo, ProjectStatus, Settings, User } from "./types";
@@ -107,7 +107,7 @@ import {
   type SkipNestOverrides,
 } from "./lib/model";
 import { defaultCornerSpec } from "./lib/cornerGeometry";
-import { download, downloadRaw, readProjectFile } from "./lib/export";
+import { download, downloadRaw, readProjectFile, type ProjectFileData } from "./lib/export";
 import { buildShareUrl, clearShareParam, decodeProject, shareParamFromUrl } from "./lib/share";
 import { findLatestPersistedKey, loadRaw, saveRaw, rotateBackups, idbSet, idbGet, storageInfo, safeParse, listBackups } from "./lib/storage";
 import {
@@ -616,6 +616,13 @@ export default function App() {
     onConfirm: () => void;
   } | null>(null);
   const [saveAsDialog, setSaveAsDialog] = useState<{ open: boolean; value: string } | null>(null);
+  const [pendingProjectImport, setPendingProjectImport] = useState<{
+    fileName: string;
+    data: ProjectFileData;
+    incomingSettings: Settings;
+    diffs: Array<{ label: string; fileValue: string; localValue: string }>;
+    embeddedSheets: number;
+  } | null>(null);
   const [nestSummary, setNestSummary] = useState<{ sheets: number; avgUtil: number } | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [cloudProjectsOpen, setCloudProjectsOpen] = useState(false);
@@ -2380,9 +2387,52 @@ export default function App() {
     });
   };
 
-  const performExportProject = (rawName: string) => {
+  const buildNestingSettingsDiffs = (localS: Settings, fileS: Settings): Array<{ label: string; fileValue: string; localValue: string }> => {
+    const diffs: Array<{ label: string; fileValue: string; localValue: string }> = [];
+    const add = (label: string, fv: unknown, lv: unknown, fmt?: (v: unknown) => string) => {
+      const fs = fmt ? fmt(fv) : String(fv ?? "default");
+      const ls = fmt ? fmt(lv) : String(lv ?? "default");
+      if (fs !== ls) diffs.push({ label, fileValue: fs, localValue: ls });
+    };
+    const boolFmt = (v: unknown) => (v === false ? "OFF" : "ON");
+    const modeFmt = (v: unknown) =>
+      v === "group_strict" ? "Group strict" : v === "mix" ? "Mix all" : "Group fill";
+    add("Stock sheet size", `${fileS.sheetW}×${fileS.sheetH} mm`, `${localS.sheetW}×${localS.sheetH} mm`);
+    add("Sheet margin", `${fileS.sheetMargin} mm`, `${localS.sheetMargin} mm`);
+    add("Part clearance", `${fileS.partClearance} mm`, `${localS.partClearance} mm`);
+    add("Bit diameter", `${fileS.bitDiameter} mm`, `${localS.bitDiameter} mm`);
+    add("Grain lock", Boolean(fileS.grainLock), Boolean(localS.grainLock), (v) => (v ? "ON" : "OFF"));
+    add("Ignore no-rotate", Boolean(fileS.ignoreNoRotate), Boolean(localS.ignoreNoRotate), (v) => (v ? "ON" : "OFF"));
+    add("Nest direction", fileS.nestDirection ?? "X", localS.nestDirection ?? "X");
+    add("Nest origin", fileS.nestFrom ?? "bottom left", localS.nestFrom ?? "bottom left");
+    add("Group nest mode", fileS.qarnawiGroupNestMode ?? "group_fill", localS.qarnawiGroupNestMode ?? "group_fill", modeFmt);
+    add("Toe kicks (gap-fill)", fileS.kickInNesting !== false, localS.kickInNesting !== false, boolFmt);
+    const fSpare = fileS.spareKickFillEnabled ?? fileS.qarnawiSpareKick115Fill !== false;
+    const lSpare = localS.spareKickFillEnabled ?? localS.qarnawiSpareKick115Fill !== false;
+    add("Spare toe kicks", fSpare, lSpare, (v) => (v ? "ON" : "OFF"));
+    add("Spare strip width", fileS.spareKickWidthMm ? `${fileS.spareKickWidthMm} mm` : "Auto", localS.spareKickWidthMm ? `${localS.spareKickWidthMm} mm` : "Auto");
+    add("Search time budget", `${fileS.timeBudget}s`, `${localS.timeBudget}s`);
+    add("Max sheets", fileS.maxSheets ? String(fileS.maxSheets) : "Auto", localS.maxSheets ? String(localS.maxSheets) : "Auto");
+    add("Min offcut", `${fileS.minOffcut} mm`, `${localS.minOffcut} mm`);
+    add("Use saved offcuts", Boolean(fileS.useSavedOffcuts), Boolean(localS.useSavedOffcuts), (v) => (v ? "ON" : "OFF"));
+    add("Saved offcut count", fileS.offcutLibrary?.length ?? 0, localS.offcutLibrary?.length ?? 0);
+    if (JSON.stringify(fileS.materialSheets ?? {}) !== JSON.stringify(localS.materialSheets ?? {})) {
+      diffs.push({ label: "Material sheet sizes", fileValue: "Custom", localValue: "Different" });
+    }
+    return diffs;
+  };
+
+  const countSnapshotSheets = (snap?: SavedNestingSnapshot | null): number =>
+    snap?.groups?.reduce((sum, g) => sum + (g.sheets?.length ?? 0), 0) ?? 0;
+
+  const performExportProject = async (rawName: string) => {
     const clean = rawName.replace(/[^\w\- ]+/g, "").trim() || "cabinet-project";
     const fname = `${clean}.json`;
+    const activeNestSnap = getSavedNesting(userLsKey) ?? (await hydrateSavedNesting(userLsKey));
+    const validNestSnap =
+      activeNestSnap && Array.isArray(activeNestSnap.groups) && activeNestSnap.groups.length > 0
+        ? activeNestSnap
+        : undefined;
     download(
       fname,
       JSON.stringify(
@@ -2401,6 +2451,7 @@ export default function App() {
           sizeOverride,
           cutListOverrides,
           manualSheetPlacements,
+          ...(validNestSnap ? { savedNesting: validNestSnap } : {}),
         },
         null,
         2,
@@ -2415,7 +2466,11 @@ export default function App() {
     setTimeout(() => setSaveFlash(false), 1400);
     setMenuOpen(false);
     setCadMenuOpen(null);
-    showToast(`Exported ${fname}`, "ok");
+    const shCount = countSnapshotSheets(validNestSnap);
+    showToast(
+      shCount > 0 ? `Exported ${fname} (with ${shCount}-sheet layout)` : `Exported ${fname}`,
+      "ok",
+    );
   };
 
   const saveProject = (asNew = false) => {
@@ -2483,41 +2538,102 @@ export default function App() {
     });
   };
 
+  const applyLoadedProjectData = (
+    data: ProjectFileData,
+    fileName: string,
+    useFileSettings: boolean,
+    incomingSettings?: Settings,
+    settingsDiffer = false,
+  ) => {
+    const curUser = activeUserRef.current;
+    const baseSettings = useFileSettings && incomingSettings ? incomingSettings : stateRef.current.settings;
+    const lockedIzzat = isIzzatConstructionLocked(curUser, baseSettings);
+    const loadedCabs = adaptImportedCabinetsForActiveUser(
+      (data.cabinets ?? []).map(migrateCabinet),
+      curUser,
+      baseSettings,
+    );
+    const loadedProj = sanitizeProject({ ...defaultProject(), ...(data.project ?? {}) });
+    resetGlobalHistory({ cabinets: loadedCabs, project: loadedProj, selectedId: loadedCabs[0]?.id ?? null });
+    if (useFileSettings && incomingSettings) {
+      setSettingsState(incomingSettings);
+    }
+    setCabinetsState(loadedCabs);
+    setProjectState(loadedProj);
+    setCustomersState(data.customers ?? []);
+    setGrainState((data.grain ?? {}) as GrainOverrides);
+    setRotationState((data.rotation ?? {}) as RotationOverrides);
+    setSkipNestState((data.skipNest ?? {}) as SkipNestOverrides);
+    setSizeOverrideState((data.sizeOverride ?? {}) as SizeOverrides);
+    setCutListOverridesState((data.cutListOverrides ?? {}) as CutListOverrides);
+    setManualSheetPlacementsState((data.manualSheetPlacements ?? {}) as ManualSheetPlacementMap);
+    setLibraryState([...builtinLibrary(baseSettings), ...((data.library ?? []) as LibraryItem[]).filter((l) => !l.builtin)]);
+
+    const embedded =
+      data.savedNesting && Array.isArray(data.savedNesting.groups) && data.savedNesting.groups.length > 0
+        ? data.savedNesting
+        : null;
+    let restoredSheets = 0;
+    if (embedded && (useFileSettings || !settingsDiffer)) {
+      saveNestingSnapshot(userLsKey, embedded);
+      restoredSheets = countSnapshotSheets(embedded);
+      const totalSheets = restoredSheets;
+      const avgUtil =
+        totalSheets > 0
+          ? embedded.groups.reduce((s, g) => s + g.sheets.reduce((ss, sh) => ss + sh.util, 0), 0) / totalSheets
+          : 0;
+      setNestSummary({ sheets: totalSheets, avgUtil });
+    } else {
+      clearSavedNesting(userLsKey);
+      setNestSummary(null);
+    }
+
+    setSelectedId(loadedCabs[0]?.id ?? null);
+    setSelectedZone(null);
+    lastFileRef.current = fileName;
+    dirtyRef.current = false;
+    setIsDirty(false);
+    setLastSavedAt(new Date());
+    setMenuOpen(false);
+    setPendingProjectImport(null);
+
+    const baseNotice = resolveImportedProjectNotice(fileName, curUser, data.savedByUserId, data.savedByUserName, lockedIzzat);
+    if (restoredSheets > 0) {
+      showToast(
+        `${baseNotice} — restored ${restoredSheets}-sheet layout${useFileSettings && settingsDiffer ? " with file settings" : ""}.`,
+        "ok",
+      );
+    } else if (settingsDiffer && !useFileSettings) {
+      showToast(
+        `${baseNotice} — kept your local settings (re-nesting will use them and may change sheet count).`,
+        "warn",
+      );
+    } else {
+      showToast(baseNotice, "ok");
+    }
+  };
+
   const loadProject = async (f: File) => {
     try {
       const data = await readProjectFile(f);
-      const curUser = activeUserRef.current;
-      const activeSettings = stateRef.current.settings;
-      const lockedIzzat = isIzzatConstructionLocked(curUser, activeSettings);
-      const loadedCabs = adaptImportedCabinetsForActiveUser(
-        (data.cabinets ?? []).map(migrateCabinet),
-        curUser,
-        activeSettings,
-      );
-      const loadedProj = sanitizeProject({ ...defaultProject(), ...(data.project ?? {}) });
-      resetGlobalHistory({ cabinets: loadedCabs, project: loadedProj, selectedId: loadedCabs[0]?.id ?? null });
-      setCabinetsState(loadedCabs);
-      setProjectState(loadedProj);
-      setCustomersState(data.customers ?? []);
-      setGrainState((data.grain ?? {}) as GrainOverrides);
-      setRotationState((data.rotation ?? {}) as RotationOverrides);
-      setSkipNestState((data.skipNest ?? {}) as SkipNestOverrides);
-      setSizeOverrideState((data.sizeOverride ?? {}) as SizeOverrides);
-      setCutListOverridesState((data.cutListOverrides ?? {}) as CutListOverrides);
-      setManualSheetPlacementsState((data.manualSheetPlacements ?? {}) as ManualSheetPlacementMap);
-      setLibraryState([...builtinLibrary(activeSettings), ...((data.library ?? []) as LibraryItem[]).filter((l) => !l.builtin)]);
-      clearSavedNesting(userLsKey);
-      setSelectedId(loadedCabs[0]?.id ?? null);
-      setSelectedZone(null);
-      lastFileRef.current = f.name;
-      dirtyRef.current = false;
-      setIsDirty(false);
-      setLastSavedAt(new Date());
-      setMenuOpen(false);
-      showToast(
-        resolveImportedProjectNotice(f.name, curUser, data.savedByUserId, data.savedByUserName, lockedIzzat),
-        "ok",
-      );
+      if (data.settings) {
+        const incomingSettings = migrateSettings(data.settings);
+        const diffs = buildNestingSettingsDiffs(stateRef.current.settings, incomingSettings);
+        if (diffs.length > 0) {
+          setPendingProjectImport({
+            fileName: f.name,
+            data,
+            incomingSettings,
+            diffs,
+            embeddedSheets: countSnapshotSheets(data.savedNesting),
+          });
+          setMenuOpen(false);
+          return;
+        }
+        applyLoadedProjectData(data, f.name, false, incomingSettings, false);
+        return;
+      }
+      applyLoadedProjectData(data, f.name, false, undefined, false);
     } catch (e) {
       showToast("Could not load project file: " + (e as Error).message, "err");
     }
@@ -5158,6 +5274,95 @@ export default function App() {
           </div>
         );
       })()}
+      {pendingProjectImport && (
+        <div
+          className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="import-settings-diff-title"
+        >
+          <div className="w-full max-w-lg rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0f1826] p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="import-settings-diff-title" className="text-[15px] font-bold text-ink-100">
+                  Nesting Settings Differ in File
+                </h2>
+                <p className="mt-1 text-[12px] text-ink-400">
+                  <strong className="text-ink-200">{pendingProjectImport.fileName}</strong> has {pendingProjectImport.diffs.length} nesting setting{pendingProjectImport.diffs.length === 1 ? "" : "s"} different from your current app settings.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Cancel import"
+                onClick={() => setPendingProjectImport(null)}
+                className="rounded p-1 text-ink-400 hover:bg-slate-100 dark:hover:bg-white/10"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            {pendingProjectImport.embeddedSheets > 0 && (
+              <div className="rounded-[5px] border border-sky-500/35 bg-sky-50 dark:bg-sky-500/10 px-3 py-2 text-[12px] text-sky-900 dark:text-sky-200">
+                This file also includes a saved <strong>{pendingProjectImport.embeddedSheets}-sheet layout</strong>. Choosing <strong>Apply File Settings</strong> restores it directly without re-nesting.
+              </div>
+            )}
+
+            <div className="max-h-56 overflow-y-auto rounded-[5px] border border-slate-200 dark:border-white/10">
+              <table className="w-full text-left text-[11.5px]">
+                <thead className="sticky top-0 bg-slate-100 dark:bg-[#131d2d] text-ink-400">
+                  <tr>
+                    <th className="px-2.5 py-1.5 font-semibold">Setting</th>
+                    <th className="px-2.5 py-1.5 font-semibold">In File</th>
+                    <th className="px-2.5 py-1.5 font-semibold">Your Current</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06] font-mono tabular-nums">
+                  {pendingProjectImport.diffs.map((d) => (
+                    <tr key={d.label}>
+                      <td className="px-2.5 py-1.5 font-sans text-ink-200">{d.label}</td>
+                      <td className="px-2.5 py-1.5 text-sky-700 dark:text-sky-300 font-semibold">{d.fileValue}</td>
+                      <td className="px-2.5 py-1.5 text-ink-400">{d.localValue}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <Btn variant="ghost" onClick={() => setPendingProjectImport(null)}>
+                Cancel
+              </Btn>
+              <Btn
+                onClick={() =>
+                  applyLoadedProjectData(
+                    pendingProjectImport.data,
+                    pendingProjectImport.fileName,
+                    false,
+                    pendingProjectImport.incomingSettings,
+                    true,
+                  )
+                }
+              >
+                Keep My Settings
+              </Btn>
+              <Btn
+                variant="primary"
+                onClick={() =>
+                  applyLoadedProjectData(
+                    pendingProjectImport.data,
+                    pendingProjectImport.fileName,
+                    true,
+                    pendingProjectImport.incomingSettings,
+                    true,
+                  )
+                }
+              >
+                Apply File Settings
+              </Btn>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

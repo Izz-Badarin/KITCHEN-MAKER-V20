@@ -4137,16 +4137,16 @@ function fitBestToeKicksIntoMainSheets(
   // 4. Full joint repack strictly locked to targetSheetCount sheets when any toe kicks remain deferred.
   // Allows main cabinet parts to rearrange inside the same N sheets to open gaps for toe kicks
   // without ever opening sheet N+1 or dropping a single main cabinet part.
-  if (allowJointRepack && best && (best as KickFitCandidate).deferredKicks.length > 0 && Date.now() - started < 650) {
+  if (allowJointRepack && best && (best as KickFitCandidate).deferredKicks.length > 0 && Date.now() - started < 1200) {
     const mainSet = new Set(mainItems);
     const mainSorted = [...mainItems].sort(SORTS.area_desc);
     const kickSet = new Set(kickItems);
     const jointOrders = [orders[0], orders[2], orders[1]];
     for (const order of jointOrders) {
-      if (Date.now() - started >= 750) break;
+      if (Date.now() - started >= 1500) break;
       const customOrder = [...mainSorted, ...order.items];
       for (const heur of ["CP", "BSSF", "BL", "BAF"] as const) {
-        if (Date.now() - started >= 750) break;
+        if (Date.now() - started >= 1500) break;
         const res = maxRectsPack(customOrder, packW, packH, "area_desc", heur, allowRot, clr, targetSheetCount, S2.minOffcut, 0, minFreeSide, {
           sheetFirst: true,
           customOrder,
@@ -4163,14 +4163,14 @@ function fitBestToeKicksIntoMainSheets(
     // 4b. Mixed joint re-nest: sort main cabinet parts AND toe kicks together, strictly capped at N sheets.
     // Still rejects any candidate that drops even one main cabinet part or exceeds N sheets.
     const curAfterMainFirst = best as KickFitCandidate;
-    if (curAfterMainFirst.deferredKicks.length > 0 && Date.now() - started < 850) {
+    if (curAfterMainFirst.deferredKicks.length > 0 && Date.now() - started < 1700) {
       const allJoint = [...mainItems, ...kickItems];
       const mixSorts = ["area_desc", "max_side", "height_desc", "perimeter", "strip_w"] as const;
       const mixHeurs = ["CP", "BSSF", "BAF", "BL", "BLSF", "WSSF"] as const;
       for (const sortKey of mixSorts) {
-        if (Date.now() - started >= 880) break;
+        if (Date.now() - started >= 1900) break;
         for (const heur of mixHeurs) {
-          if (Date.now() - started >= 880) break;
+          if (Date.now() - started >= 1900) break;
           const res = maxRectsPack(allJoint, packW, packH, sortKey, heur, allowRot, clr, targetSheetCount, S2.minOffcut, 0, minFreeSide, {
             sheetFirst: true,
             rotFirst: heur === "BLSF" || heur === "WSSF",
@@ -4189,12 +4189,12 @@ function fitBestToeKicksIntoMainSheets(
 
     // 4c. Also try adding each deferred kick into a joint Best-Pair repack on top of the current best subset
     const curBest = best as KickFitCandidate;
-    if (curBest.deferredKicks.length > 0 && Date.now() - started < 900) {
+    if (curBest.deferredKicks.length > 0 && Date.now() - started < 2000) {
       const sortedDeferred = [...curBest.deferredKicks].sort((a, b) => b.w * b.h - a.w * a.h);
       let trialPacked = [...curBest.packedKicks];
       let trialDeferred = [...sortedDeferred];
       for (const candidateKick of sortedDeferred) {
-        if (Date.now() - started >= 950) break;
+        if (Date.now() - started >= 2200) break;
         const pool = [...mainItems, ...trialPacked, candidateKick];
         let fitRes: { sheets: Sheet[]; freeFinal: FreeRect[][]; strategy: string } | null = null;
         for (const mode of ["TIGHT", "EXACT", "AREA"] as const) {
@@ -9575,8 +9575,8 @@ async function nestGroupBudget(
   const rotOpts = allowRot ? [true, false] : [false];
   const smartRotOpts = allowRot ? [true, false] : [false];
   const bpDeadline = itemsIn.length > 250
-    ? started + Math.max(1200, Math.floor(budgetMs * 0.55))
-    : started + Math.max(budgetMs, 1500);
+    ? started + Math.max(2500, Math.floor(budgetMs * 0.75))
+    : started + Math.max(budgetMs, 2500);
   // 0. High-density deterministic MaxRects FIRST (fast, always runs before wall-clock cutoffs)
   for (const rf of smartRotOpts) {
     for (const sort of CORE_MR_SORTS) {
@@ -9599,6 +9599,9 @@ async function nestGroupBudget(
       return toRunResult(r, `bestpair/${mode}`);
     });
   }
+  // Guarantee all deterministic core + primary Best-Pair passes run before soft wall-clock cutoffs
+  // so slower/throttled browser tabs still pursue the same minimum sheet count.
+  const corePassCount = plan.length;
   // 2. Classic deterministic sweeps (FFD, global MaxRects, guillotine, skyline, shelf)
   for (const rot of rotOpts) {
     for (const sort of FFD_SORTS)
@@ -9662,7 +9665,8 @@ async function nestGroupBudget(
   let best: RunResult | null = null;
   let lastYieldAt = started;
   for (let index = 0; index < plan.length; index++) {
-    if (shouldStop() || Date.now() - started >= budgetMs) break;
+    if (shouldStop()) break;
+    if (index >= corePassCount && Date.now() - started >= budgetMs) break;
     onStrategy(index + 1, plan.length);
     const step = plan[index];
     const res = step();
@@ -9700,6 +9704,7 @@ async function nestGroupBudget(
   }
   if (!best) return noValidNestGroup(itemsIn, key, S);
   consolidateSparseSheets(best, itemsIn, SW, SH, packW, packH, clr, allowRot, S.minOffcut);
+  const reduceDeadlineMs = Date.now() + Math.max(1800, Math.min(4500, Math.floor(budgetMs * 0.6)));
   tryReduceSheetCount(
     best,
     itemsIn,
@@ -9711,7 +9716,7 @@ async function nestGroupBudget(
     allowRot,
     S.minOffcut,
     itemsIn.length <= 160 ? 320 : 160,
-    started + Math.max(budgetMs, 1200) + 1200,
+    reduceDeadlineMs,
   );
   if (!shouldStop()) {
     if (eliminateLastSheetLNS(best, itemsIn, SW, SH, packW, packH, clr, allowRot, S.minOffcut, itemsIn.length <= 180 ? 1200 : 2500)) {
