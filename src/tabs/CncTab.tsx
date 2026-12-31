@@ -605,7 +605,7 @@ export function CncTab({
         return EMPTY_NEST_PROGRESS;
       });
     });
-    if (!savedSnap) {
+    if (!getSavedNesting(savedNestingScope)) {
       void hydrateSavedNesting(savedNestingScope).then((snap) => {
         if (!alive || !snap || !snap.groups.length) return;
         setSavedSnap((prev) => prev ?? snap);
@@ -620,7 +620,7 @@ export function CncTab({
       alive = false;
       unsub();
     };
-  }, [savedNestingScope, savedSnap]);
+  }, [savedNestingScope]);
   const [nestError, setNestError] = useState<string | null>(null);
   const [groupKey, setGroupKey] = useState("");
   const [sheetIndex, setSheetIndex] = useState(0);
@@ -1181,8 +1181,7 @@ export function CncTab({
       partClearance: nextGap,
       sheetMargin: requiredSafeMargin,
     });
-    setRunId((r) => r + 1);
-    emitToast(`Sheet margin auto-set to ${requiredSafeMargin}mm for Ø${activeCutDia}mm bit — re-nesting.`, "ok");
+    emitToast(`Sheet margin auto-set to ${requiredSafeMargin}mm for Ø${activeCutDia}mm bit — click Re-nest to apply to saved layout.`, "ok");
   }, [workflowMode, profile?.id, activeCutDia, requiredSafeMargin, settings, setSettings, activeSheetCutParams.isAutoBit, cutBitMode]);
 
   // Canonical Operations Recognition Across All Parts (uses raw jobToolOverrides so Auto 4/6/T15 rules run per feature size)
@@ -4391,12 +4390,23 @@ export function CncTab({
           {/* Right: Tidy Tools menu, Status, Export & Drawer Toggles */}
           <div className="flex flex-wrap items-center gap-1 shrink-0">
             {workflowMode === "nesting" && isNestOutOfDate && (
-              <span
-                className="inline-flex items-center gap-1 rounded-[4px] border border-amber-400/50 bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 whitespace-nowrap shrink-0"
-                title="Parts or nesting settings changed since this layout was saved"
-              >
-                <AlertTriangle size={11} /> Out of date
-              </span>
+              <div className="inline-flex items-center gap-1 rounded-[4px] border border-amber-400/50 bg-amber-500/10 pl-1.5 pr-1 py-0.5 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 whitespace-nowrap shrink-0">
+                <AlertTriangle size={11} />
+                <span title="Parts or nesting settings changed since this layout was saved — saved layout preserved">Layout out of date</span>
+                <button
+                  type="button"
+                  disabled={nestProgress.running}
+                  onClick={() => {
+                    dragPreviewRef.current = null;
+                    setDragPreview(null);
+                    setRunId((r) => r + 1);
+                  }}
+                  className="ml-0.5 rounded-[3px] bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-500/30 disabled:opacity-50 dark:text-amber-100 cursor-pointer"
+                  title="Explicitly re-nest with current parts and settings"
+                >
+                  Re-nest
+                </button>
+              </div>
             )}
             <div className="relative" ref={toolsMenuRef}>
               <Btn

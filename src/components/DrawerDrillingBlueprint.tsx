@@ -1149,7 +1149,7 @@ export function DrawerDrillingBlueprint({
             </h4>
             <span className="text-[11px] text-ink-400">
               Active user values: <b className="text-ink-200">{activeUser?.name ?? "Default"}</b>
-              {isIzzatActive ? " (Izzat Kitchen X = 36.5, 69.5, 252.5, 293.5)" : isQarnawiActive ? " (Mohammad Kitchen X = 38, 61, 261.5, 294.5)" : ""}
+              {isIzzatActive ? " (Izzat Kitchen X = 36.5, 69.5, 252.5, 293.5)" : isQarnawiActive ? " (Mohammad Kitchen X = 37.5, 69.5, 261.5, 293.5, 389.5, 421.5)" : ""}
             </span>
           </div>
 

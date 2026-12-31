@@ -301,7 +301,7 @@ assert.equal(resolveCabinetMethod(mohammadBox, izzatSettings).structure.topPrior
 assert.equal(cabinetConstructionBadge(mohammadBox, izzatSettings), "H−33", "badge shows H−33 when cab has overpass overrides");
 assert.equal(resolveCabinetShelfSettings(mohammadBox, izzatSettings).shelfHoleCenter, izzatSettings.shelfHoleCenter, "shelf settings ignore stale Mohammad cab.methodId when project is Izzat");
 
-// Izzat kitchen drawer slide-hole X pattern: [36.5, 69.5, 252.5, 293.5] for 45cm & 50cm; Mohammad stays [38, 61, 261.5, 294.5]
+// Izzat kitchen drawer slide-hole X pattern: [36.5, 69.5, 252.5, 293.5] for 45cm & 50cm; Mohammad uses [37.5, 69.5, 261.5, 293.5, 389.5, 421.5]
 assert.deepEqual(izzatMethodAfter.workshopSettings?.kitchenSlideHolePattern, [36.5, 69.5, 252.5, 293.5]);
 assert.deepEqual(izzatStuckOnMohammad.settings.slideHolePatterns.kitchen, [...IZZAT_KITCHEN_SLIDE_PATTERN]);
 assert.deepEqual(mohammadStuckOnIzzat.settings.slideHolePatterns.kitchen, [...DEFAULT_KITCHEN_SLIDE_PATTERN]);
@@ -326,8 +326,18 @@ assert.deepEqual(
 );
 assert.deepEqual(
   resolveSlidePatternX({ slideDepthCm: 50 }, true, qarnawiSettings, adaptedForMohammad[0]),
-  [38, 61, 261.5, 294.5],
-  "Mohammad 50cm kitchen drawer stays [38, 61, 261.5, 294.5]",
+  [37.5, 69.5, 261.5, 293.5, 389.5, 421.5],
+  "Mohammad 50cm kitchen drawer uses [37.5, 69.5, 261.5, 293.5, 389.5, 421.5]",
+);
+const migratedQarnawiLegacy = migrateSettings({
+  ...DEFAULT_SETTINGS,
+  activeMethodId: QARNAWI_METHOD_ID,
+  slideHolePatterns: { ...DEFAULT_SETTINGS.slideHolePatterns, kitchen: [38, 61, 261.5, 294.5] },
+});
+assert.deepEqual(
+  migratedQarnawiLegacy.slideHolePatterns.kitchen,
+  [37.5, 69.5, 261.5, 293.5, 389.5, 421.5],
+  "legacy Mohammad [38, 61, 261.5, 294.5] auto-migrates to [37.5, 69.5, 261.5, 293.5, 389.5, 421.5]",
 );
 const migratedIzzatSettings = migrateSettings({
   ...DEFAULT_SETTINGS,
@@ -335,6 +345,11 @@ const migratedIzzatSettings = migrateSettings({
   slideHolePatterns: { ...DEFAULT_SETTINGS.slideHolePatterns, kitchen: [...DEFAULT_KITCHEN_SLIDE_PATTERN] },
 });
 assert.deepEqual(migratedIzzatSettings.slideHolePatterns.kitchen, [36.5, 69.5, 252.5, 293.5]);
+assert.equal(migratedQarnawiLegacy.kitchenDrawerBackHeightShort, 87.5, "Mohammad short kitchen drawer back height defaults to 87.5mm");
+assert.equal(mohammadStuckOnIzzat.settings.kitchenDrawerBackHeightShort, 87.5, "Mohammad linked settings upgrade to 87.5mm short kitchen back");
+assert.equal(applyUserLinkedMethod(qarnawiSettings, qarnawi).settings.kitchenDrawerBackHeightShort, 87.5, "applyUserLinkedMethod upgrades Mohammad 68mm to 87.5mm");
+assert.equal(migratedIzzatSettings.kitchenDrawerBackHeightShort, 68, "Izzat short kitchen drawer back height stays 68mm");
+assert.equal(izzatSettings.kitchenDrawerBackHeightShort, 68, "Izzat linked settings keep 68mm short kitchen back");
 
 // Export stamps author metadata and readProjectFile round-trips it cleanly
 const jsonText = projectJson(

@@ -285,6 +285,26 @@ async function run() {
       false,
       "App reload must not silently wipe saved nesting on migrations",
     );
+    assert.equal(
+      /autoMarginHealRef\.current\s*=\s*key;[\s\S]{0,400}setRunId\(/.test(cncSrc),
+      false,
+      "CncTab auto-margin heal must not trigger an automatic re-nest",
+    );
+    assert.equal(
+      /\},\s*\[savedNestingScope,\s*savedSnap\]\);/.test(cncSrc),
+      false,
+      "CncTab live savedNesting subscription must not re-subscribe on every savedSnap change",
+    );
+    assert.equal(
+      clampSrc.includes("const ov = safeManualPlacements[key];"),
+      true,
+      "ClampHolesTab unplacedItems must apply frozen-sheet placement filter",
+    );
+    assert.equal(
+      nestingSrc.includes("const hasOtherGroups = updated.some((g) => g.key !== targetGroupKey);"),
+      true,
+      "NestingTab single-material re-nest must preserve snapshot signature when other groups remain",
+    );
 
     console.log(
       "PASS sheet-prep-sync: live subscription, mutationRev, quota cleanup, bit/renest/delete sync, signature preservation, frozen filter parity, no auto re-nest guards, and cloud persistence",

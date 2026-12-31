@@ -56,7 +56,8 @@ export const WORKSHOP_165_SNAPSHOT: MethodWorkshopSnapshot = {
   plySolid: true,
 };
 
-export const DEFAULT_KITCHEN_SLIDE_PATTERN: readonly number[] = [38, 61, 261.5, 294.5];
+export const PREVIOUS_DEFAULT_KITCHEN_SLIDE_PATTERN: readonly number[] = [38, 61, 261.5, 294.5];
+export const DEFAULT_KITCHEN_SLIDE_PATTERN: readonly number[] = [37.5, 69.5, 261.5, 293.5, 389.5, 421.5];
 export const IZZAT_KITCHEN_SLIDE_PATTERN: readonly number[] = [36.5, 69.5, 252.5, 293.5];
 
 export function sameSlidePattern(a: readonly number[] | undefined | null, b: readonly number[]): boolean {
@@ -68,6 +69,7 @@ export const QARNAWI_WORKSHOP_SNAPSHOT: MethodWorkshopSnapshot = {
   holeDiameter: 4.9,
   slideHoleDiameter: 4.9,
   kitchenSlideHolePattern: [...DEFAULT_KITCHEN_SLIDE_PATTERN],
+  kitchenDrawerBackHeightShort: 87.5,
   railHoleDiameter: 4,
   railHoleTopOffset1: 70,
   railHoleTopOffset2: 102,
@@ -396,14 +398,33 @@ export function migrateManufacturingMethods(raw?: Partial<ManufacturingMethod>[]
             (rawWs.shelfHolesPerSide === 3 || rawWs.shelfHolesPerSide == null) &&
             (rawWs.shelfFrontSetback === 5 || rawWs.shelfFrontSetback == null) &&
             isGenericGap;
+          const isKitchenCustom = Boolean(rawWs.kitchenSlideHolePatternCustom || customKeys.has("kitchenSlideHolePattern"));
+          const nextQarnawiKitchenPattern =
+            !Array.isArray(rawWs.kitchenSlideHolePattern) ||
+            rawWs.kitchenSlideHolePattern.length === 0 ||
+            (!isKitchenCustom && sameSlidePattern(rawWs.kitchenSlideHolePattern, PREVIOUS_DEFAULT_KITCHEN_SLIDE_PATTERN))
+              ? [...DEFAULT_KITCHEN_SLIDE_PATTERN]
+              : rawWs.kitchenSlideHolePattern.map(Number);
           return {
             workshopSettings: isLegacyWorkshopWs
-              ? { ...rawWs, ...QARNAWI_WORKSHOP_SNAPSHOT }
+              ? {
+                  ...rawWs,
+                  ...QARNAWI_WORKSHOP_SNAPSHOT,
+                  ...(isKitchenCustom && Array.isArray(rawWs.kitchenSlideHolePattern) && rawWs.kitchenSlideHolePattern.length > 0
+                    ? { kitchenSlideHolePattern: rawWs.kitchenSlideHolePattern.map(Number) }
+                    : {}),
+                }
               : {
                   ...QARNAWI_WORKSHOP_SNAPSHOT,
                   ...rawWs,
                   holeDiameter: rawWs.holeDiameter ?? 4.9,
                   slideHoleDiameter: rawWs.slideHoleDiameter ?? 4.9,
+                  kitchenSlideHolePattern: nextQarnawiKitchenPattern,
+                  kitchenDrawerBackHeightShort:
+                    !customKeys.has("kitchenDrawerBackHeightShort") &&
+                    (rawWs.kitchenDrawerBackHeightShort == null || rawWs.kitchenDrawerBackHeightShort === 68)
+                      ? 87.5
+                      : (rawWs.kitchenDrawerBackHeightShort ?? 87.5),
                   railHoleDiameter:
                     !customKeys.has("railHoleDiameter") && (rawWs.railHoleDiameter == null || Math.abs(rawWs.railHoleDiameter - 4.02) < 0.005)
                       ? 4
@@ -432,7 +453,8 @@ export function migrateManufacturingMethods(raw?: Partial<ManufacturingMethod>[]
             ? !Array.isArray(rawWs.kitchenSlideHolePattern) ||
               rawWs.kitchenSlideHolePattern.length === 0 ||
               (!isKitchenCustom &&
-                sameSlidePattern(rawWs.kitchenSlideHolePattern, DEFAULT_KITCHEN_SLIDE_PATTERN))
+                (sameSlidePattern(rawWs.kitchenSlideHolePattern, DEFAULT_KITCHEN_SLIDE_PATTERN) ||
+                  sameSlidePattern(rawWs.kitchenSlideHolePattern, PREVIOUS_DEFAULT_KITCHEN_SLIDE_PATTERN)))
               ? [...IZZAT_KITCHEN_SLIDE_PATTERN]
               : rawWs.kitchenSlideHolePattern.map(Number)
             : rawWs.kitchenSlideHolePattern;
@@ -683,6 +705,7 @@ export function applyMethodWorkshopSettings(S: Settings, method: ManufacturingMe
     drawerHoleYStep: ws.drawerHoleYStep ?? S.drawerHoleYStep,
     kitchenHoleYStart: ws.kitchenHoleYStart ?? S.kitchenHoleYStart,
     kitchenHoleLastOffset: ws.kitchenHoleLastOffset ?? S.kitchenHoleLastOffset,
+    kitchenDrawerBackHeightShort: ws.kitchenDrawerBackHeightShort ?? S.kitchenDrawerBackHeightShort,
     drawerBoxBackDeduct: ws.drawerBoxBackDeduct ?? S.drawerBoxBackDeduct,
     drawerBoxDepthFix: ws.drawerBoxDepthFix ?? S.drawerBoxDepthFix,
     ...(Array.isArray(ws.kitchenSlideHolePattern) && ws.kitchenSlideHolePattern.length > 0

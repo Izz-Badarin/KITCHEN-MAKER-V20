@@ -2883,10 +2883,18 @@ function genKitchenDrawer(
     grain: false,
     note: `${slideCm * 10}mm slide (by chosen depth)${hiddenModeLabel ? ` · ${hiddenModeLabel}` : ""}`,
   });
+  const cabMethod = cab ? resolveCabinetMethod(cab, S) : null;
+  const isQarnawi = cabMethod?.id === QARNAWI_METHOD_ID;
+  const shortBackH =
+    isQarnawi &&
+    !S.customizedSettingsKeys?.includes("kitchenDrawerBackHeightShort") &&
+    drawerSettings.kitchenDrawerBackHeightShort === 68
+      ? 87.5
+      : drawerSettings.kitchenDrawerBackHeightShort;
   mk({
     name: `${label} back${tag} #${i + 1}`,
     w: Math.max(drawerSettings.kitchenDrawerMinWidth, faceW - drawerSettings.kitchenDrawerBackWidthDeduct - hiddenDeduct),
-    h: dr.frontHeight <= drawerSettings.kitchenDrawerBackHeightThreshold ? drawerSettings.kitchenDrawerBackHeightShort : drawerSettings.kitchenDrawerBackHeightTall,
+    h: dr.frontHeight <= drawerSettings.kitchenDrawerBackHeightThreshold ? shortBackH : drawerSettings.kitchenDrawerBackHeightTall,
     material: "plywood",
     thickness: drawerSettings.kitchenDrawerBoxThk,
     ...(hiddenModeLabel ? { note: hiddenModeLabel } : {}),

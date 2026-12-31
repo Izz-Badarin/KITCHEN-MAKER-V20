@@ -18,6 +18,7 @@ import {
   defaultManufacturingMethods,
   IZZAT_KITCHEN_SLIDE_PATTERN,
   IZZAT_METHOD_ID,
+  PREVIOUS_DEFAULT_KITCHEN_SLIDE_PATTERN,
   QARNAWI_METHOD_ID,
   sameSlidePattern,
 } from "./polyboard";
@@ -507,10 +508,13 @@ export function applyUserLinkedMethod(
       settings.kitchenSlideHolePatternCustom ||
       settings.customizedSettingsKeys?.includes("kitchenSlideHolePattern"),
     );
+    const isShortBackCustom = Boolean(settings.customizedSettingsKeys?.includes("kitchenDrawerBackHeightShort"));
     if (
       izzat &&
       !isKitchenCustom &&
-      (!curK?.length || sameSlidePattern(curK, DEFAULT_KITCHEN_SLIDE_PATTERN))
+      (!curK?.length ||
+        sameSlidePattern(curK, DEFAULT_KITCHEN_SLIDE_PATTERN) ||
+        sameSlidePattern(curK, PREVIOUS_DEFAULT_KITCHEN_SLIDE_PATTERN))
     ) {
       return {
         settings: {
@@ -519,14 +523,25 @@ export function applyUserLinkedMethod(
             ...(settings.slideHolePatterns ?? {}),
             kitchen: [...IZZAT_KITCHEN_SLIDE_PATTERN],
           },
+          ...(!isShortBackCustom && settings.kitchenDrawerBackHeightShort === 87.5
+            ? { kitchenDrawerBackHeightShort: 68 }
+            : {}),
         },
+        changed: true,
+      };
+    }
+    if (izzat && !isShortBackCustom && settings.kitchenDrawerBackHeightShort === 87.5) {
+      return {
+        settings: { ...settings, kitchenDrawerBackHeightShort: 68 },
         changed: true,
       };
     }
     if (
       targetMethodId === QARNAWI_METHOD_ID &&
       !isKitchenCustom &&
-      sameSlidePattern(curK, IZZAT_KITCHEN_SLIDE_PATTERN)
+      (!curK?.length ||
+        sameSlidePattern(curK, IZZAT_KITCHEN_SLIDE_PATTERN) ||
+        sameSlidePattern(curK, PREVIOUS_DEFAULT_KITCHEN_SLIDE_PATTERN))
     ) {
       return {
         settings: {
@@ -535,7 +550,16 @@ export function applyUserLinkedMethod(
             ...(settings.slideHolePatterns ?? {}),
             kitchen: [...DEFAULT_KITCHEN_SLIDE_PATTERN],
           },
+          ...(!isShortBackCustom && settings.kitchenDrawerBackHeightShort === 68
+            ? { kitchenDrawerBackHeightShort: 87.5 }
+            : {}),
         },
+        changed: true,
+      };
+    }
+    if (targetMethodId === QARNAWI_METHOD_ID && !isShortBackCustom && settings.kitchenDrawerBackHeightShort === 68) {
+      return {
+        settings: { ...settings, kitchenDrawerBackHeightShort: 87.5 },
         changed: true,
       };
     }

@@ -2048,6 +2048,7 @@ export interface MethodWorkshopSnapshot {
   drawerHoleYStep?: number;
   kitchenHoleYStart?: number;
   kitchenHoleLastOffset?: number;
+  kitchenDrawerBackHeightShort?: number;
   drawerBoxBackDeduct?: number;
   drawerBoxDepthFix?: number;
   kitchenSlideHolePattern?: number[];

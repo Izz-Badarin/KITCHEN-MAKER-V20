@@ -36,6 +36,7 @@ import {
   DEFAULT_METHOD_ID,
   IZZAT_KITCHEN_SLIDE_PATTERN,
   IZZAT_METHOD_ID,
+  PREVIOUS_DEFAULT_KITCHEN_SLIDE_PATTERN,
   QARNAWI_METHOD_ID,
   QARNAWI_WORKSHOP_SNAPSHOT,
   WORKSHOP_METHOD_ID,
@@ -378,7 +379,7 @@ export const DEFAULT_SLIDE_HOLE_PATTERNS: Record<string, number[]> = {
   "45": [39, 71, 167, 263],
   "50": [39, 71, 263, 341],
   // kitchen-mode drawers use a dedicated industry pattern (always 50cm slide)
-  kitchen: [38, 61, 261.5, 294.5],
+  kitchen: [37.5, 69.5, 261.5, 293.5, 389.5, 421.5],
 };
 
 const PREVIOUS_DEFAULT_SLIDE_HOLE_PATTERNS: Record<string, number[]> = {
@@ -1279,12 +1280,33 @@ export function migrateSettings(raw: Partial<Settings> | undefined | null): Sett
     base.activeMethodId === IZZAT_METHOD_ID &&
     !base.kitchenSlideHolePatternCustom &&
     !customizedKeys.has("kitchenSlideHolePattern") &&
-    (!base.slideHolePatterns.kitchen?.length || sameSlidePattern(base.slideHolePatterns.kitchen, DEFAULT_KITCHEN_SLIDE_PATTERN))
+    (!base.slideHolePatterns.kitchen?.length ||
+      sameSlidePattern(base.slideHolePatterns.kitchen, DEFAULT_KITCHEN_SLIDE_PATTERN) ||
+      sameSlidePattern(base.slideHolePatterns.kitchen, PREVIOUS_DEFAULT_KITCHEN_SLIDE_PATTERN))
   ) {
     base.slideHolePatterns = {
       ...base.slideHolePatterns,
       kitchen: [...IZZAT_KITCHEN_SLIDE_PATTERN],
     };
+  }
+  if (
+    base.activeMethodId === QARNAWI_METHOD_ID &&
+    !base.kitchenSlideHolePatternCustom &&
+    !customizedKeys.has("kitchenSlideHolePattern") &&
+    (!base.slideHolePatterns.kitchen?.length ||
+      sameSlidePattern(base.slideHolePatterns.kitchen, PREVIOUS_DEFAULT_KITCHEN_SLIDE_PATTERN))
+  ) {
+    base.slideHolePatterns = {
+      ...base.slideHolePatterns,
+      kitchen: [...DEFAULT_KITCHEN_SLIDE_PATTERN],
+    };
+  }
+  if (
+    base.activeMethodId === QARNAWI_METHOD_ID &&
+    !customizedKeys.has("kitchenDrawerBackHeightShort") &&
+    (raw?.kitchenDrawerBackHeightShort == null || raw.kitchenDrawerBackHeightShort === 68)
+  ) {
+    base.kitchenDrawerBackHeightShort = 87.5;
   }
   if (raw?.shelfPinDepth == null || !Number.isFinite(raw.shelfPinDepth) || raw.shelfPinDepth <= 0) {
     base.shelfPinDepth = 12;
@@ -1664,7 +1686,7 @@ export function findNearestDrawerDepth(depthMm: number): number {
 /* ================= kitchen drawer system ================= */
 
 export const KITCHEN_SLIDE_CM = 50;
-export const KITCHEN_SLIDE_PATTERN = [38, 61, 261.5, 294.5];
+export const KITCHEN_SLIDE_PATTERN = [37.5, 69.5, 261.5, 293.5, 389.5, 421.5];
 export const KITCHEN_FIRST_HOLE_Y = 75;
 export const KITCHEN_LAST_DRAWER_OFFSET = 45;
 

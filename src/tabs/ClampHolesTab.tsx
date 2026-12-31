@@ -422,7 +422,7 @@ export function ClampHolesTab({
     const out: UnplacedItem[] = [];
     for (const { group, sheet, pp } of rawInstanceCatalog) {
       const key = pp.instanceKey!;
-      const ov = manualSheetPlacements[key];
+      const ov = safeManualPlacements[key];
       if (!ov?.unplaced) continue;
       const isSpare = isSpareToeKickPart(pp.part);
       if (isSpare) continue;
@@ -445,7 +445,7 @@ export function ClampHolesTab({
       });
     }
     return out;
-  }, [rawInstanceCatalog, manualSheetPlacements]);
+  }, [rawInstanceCatalog, safeManualPlacements]);
 
   const entries: SheetEntry[] = useMemo(() => {
     const out: SheetEntry[] = [];
@@ -604,12 +604,12 @@ export function ClampHolesTab({
     if (!activeEntry) return 0;
     let count = 0;
     for (const p of activeEntry.sheet.placed) {
-      if (p.instanceKey && p.instanceKey in manualSheetPlacements && !manualSheetPlacements[p.instanceKey]?.removed) {
+      if (p.instanceKey && p.instanceKey in safeManualPlacements && !safeManualPlacements[p.instanceKey]?.removed) {
         count += 1;
       }
     }
     return count;
-  }, [activeEntry, manualSheetPlacements]);
+  }, [activeEntry, safeManualPlacements]);
 
   useEffect(() => {
     if (!sheetExpanded) return;
@@ -984,22 +984,23 @@ export function ClampHolesTab({
       return;
     }
     const sheetKeys = new Set(activeEntry.sheet.placed.map((p) => p.instanceKey).filter((k): k is string => Boolean(k)));
-    let cleared = 0;
-    const next: ManualSheetPlacementMap = {};
-    for (const [k, v] of Object.entries(manualSheetPlacements)) {
+    const toClear: string[] = [];
+    for (const [k, v] of Object.entries(safeManualPlacements)) {
       if (sheetKeys.has(k) && !v.removed && !v.unplaced && !cncLockedInstanceKeys.has(k)) {
-        cleared++;
-        continue;
+        toClear.push(k);
       }
-      next[k] = v;
     }
-    if (cleared === 0) {
+    if (toClear.length === 0) {
       showNotice("Sheet is already at its nested layout (or all overrides are locked).", "ok");
       return;
     }
-    commitPlacementsWithUndo(() => next);
-    showNotice(`Reset ${cleared} part${cleared === 1 ? "" : "s"} on Sheet #${activeEntry.sheet.index + 1}.`, "ok");
-  }, [activeEntry, canEditParts, activeSheetFrozen, manualSheetPlacements, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice]);
+    commitPlacementsWithUndo((prev) => {
+      const next = { ...prev };
+      for (const k of toClear) delete next[k];
+      return next;
+    });
+    showNotice(`Reset ${toClear.length} part${toClear.length === 1 ? "" : "s"} on Sheet #${activeEntry.sheet.index + 1}.`, "ok");
+  }, [activeEntry, canEditParts, activeSheetFrozen, safeManualPlacements, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice]);
 
   const handleResetSelectedKeys = useCallback(
     (keys: ReadonlySet<string>) => {
@@ -1008,7 +1009,7 @@ export function ClampHolesTab({
         showNotice("This board is marked Cut (Frozen) — cannot reset.", "warn");
         return;
       }
-      const toClear = [...keys].filter((k) => manualSheetPlacements[k] && !manualSheetPlacements[k]!.removed && !cncLockedInstanceKeys.has(k));
+      const toClear = [...keys].filter((k) => safeManualPlacements[k] && !safeManualPlacements[k]!.removed && !cncLockedInstanceKeys.has(k));
       if (toClear.length === 0) {
         showNotice("Already at nested position (or locked in CNC Output).", "ok");
         return;
@@ -1020,7 +1021,7 @@ export function ClampHolesTab({
       });
       showNotice(`Reset ${toClear.length} part${toClear.length === 1 ? "" : "s"} to nested layout.`, "ok");
     },
-    [activeEntry, canEditParts, activeSheetFrozen, manualSheetPlacements, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice],
+    [activeEntry, canEditParts, activeSheetFrozen, safeManualPlacements, cncLockedInstanceKeys, commitPlacementsWithUndo, showNotice],
   );
 
   const handleRotateSelected = useCallback(

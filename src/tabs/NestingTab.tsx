@@ -831,7 +831,12 @@ export function NestingTab({
       const updated = prog.groups.flatMap((g) => (g.key === targetGroupKey ? mergedTarget : [g]));
       // If group didn't exist in previous state (unlikely), append it
       if (!prog.groups.some((g) => g.key === targetGroupKey)) updated.push(...mergedTarget);
-      persistSnapshot(updated, partsSig, nestSettingsSig, matSelEff);
+      const hasOtherGroups = updated.some((g) => g.key !== targetGroupKey);
+      if (hasOtherGroups && savedSnap) {
+        persistSnapshot(updated, savedSnap.partsSig, savedSnap.settingsSig, savedSnap.matKey, savedSnap.skipNestSig);
+      } else {
+        persistSnapshot(updated, partsSig, nestSettingsSig, matSelEff, currentSkipSig);
+      }
       setProg((p) => ({
         ...p,
         running: false,
@@ -1796,9 +1801,11 @@ export function NestingTab({
     } else {
       persistSnapshot(nextGroups, partsSig, nestSettingsSig, matSelEff, currentSkipSig);
     }
-    const toastNote = movedKeys.size > 0 ? ` — spacing & edge margin adjusted to Ø${targetBitMm}mm` : "";
+    const nextBit = res.sheet.recommendedCutBitMm ?? (targetBitMm === "auto" ? resolveSheetCutParams(res.sheet, effectiveNestSettings).bitMm : targetBitMm);
+    const modeTag = targetBitMm === "auto" ? " (Auto)" : "";
+    const toastNote = movedKeys.size > 0 ? ` — spacing & edge margin adjusted to Ø${nextBit}mm` : "";
     emitToast(
-      `Sheet #${sheet.index + 1} switched to Ø${targetBitMm}mm${res.sheet.assignedCutToolNumber ? ` (T${res.sheet.assignedCutToolNumber})` : ""}${toastNote} — regenerate CNC output before cutting.`,
+      `Sheet #${sheet.index + 1} switched to Ø${nextBit}mm${res.sheet.assignedCutToolNumber ? ` (T${res.sheet.assignedCutToolNumber})` : ""}${modeTag}${toastNote} — regenerate CNC output before cutting.`,
       "ok",
     );
   };
