@@ -15,6 +15,7 @@ import {
   FlipVertical2,
   Grid,
   Inbox,
+  ListOrdered,
   Lock,
   Magnet,
   Maximize2,
@@ -31,7 +32,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { Cabinet, ManualSheetPlacementMap, PanelItem, PartMaterial, ProjectInfo, Settings } from "../types";
+import type { Cabinet, CncStartEdgePoint, ManualSheetPlacementMap, PanelItem, PartMaterial, ProjectInfo, Settings } from "../types";
 import { MATERIAL_LABEL } from "../types";
 import {
   allProjectPartsMerged,
@@ -69,6 +70,16 @@ import {
   type ClampHolePlacementValidation,
   type CncSheetScrewHoleSpec,
 } from "../lib/gcode";
+import {
+  hitTestSheetPartEdge,
+  normalizePartOrder,
+  reorderPartInOrder,
+  resolveSheetStartOverridesFromProject,
+  resolveSheetStartPoints,
+  startPrefKeyForPart,
+  type EdgeHitTestResult,
+  type StartSnapTargetKind,
+} from "../lib/cutStartPoint";
 import {
   NEST_SHIFT_HEADROOM_MM,
   applyManualPlacementsToGroups,
@@ -225,6 +236,9 @@ export function ClampHolesTab({
   const [activeFlatIndex, setActiveFlatIndex] = useState<number>(0);
   // Sticky Add-Hole mode: preserved across Prev/Next arrows, keyboard arrows, and sheet dropdown.
   const [clampAddMode, setClampAddMode] = useState(false);
+  const [startPointMode, setStartPointMode] = useState(false);
+  const [startEdgeHover, setStartEdgeHover] = useState<EdgeHitTestResult | null>(null);
+  const [showCutOrder, setShowCutOrder] = useState(true);
   const [selectedPartKey, setSelectedPartKey] = useState<string | null>(null);
   const [selectedGroupKeys, setSelectedGroupKeys] = useState<Set<string>>(() => new Set());
   const [nudgeStepMode, setNudgeStepMode] = useState<NestStepMode>("gap");
@@ -517,6 +531,159 @@ export function ClampHolesTab({
   }, [entries.length, activeFlatIndex]);
 
   const activeEntry = entries[activeFlatIndex] ?? null;
+  const activeCncState = project?.cncState;
+  const activeDefaultPartOrder = useMemo(
+    () => (activeEntry ? cncSheetPartOrder(activeEntry.sheet, [], margin) : []),
+    [activeEntry, margin],
+  );
+  const activePartOrder = useMemo(() => {
+    if (!activeEntry) return [];
+    const saved = activeCncState?.partOrderBySheet?.[activeEntry.clampKey];
+    return normalizePartOrder(saved, activeEntry.sheet.placed.length, activeDefaultPartOrder);
+  }, [activeEntry, activeCncState?.partOrderBySheet, activeDefaultPartOrder]);
+  const activeHasCustomOrder = Boolean(
+    activeEntry && activeCncState?.partOrderBySheet?.[activeEntry.clampKey],
+  );
+  const activeSequenceByPart = useMemo(
+    () => new Map(activePartOrder.map((partIdx, rank) => [partIdx, rank + 1])),
+    [activePartOrder],
+  );
+  const activeStartOverrides = useMemo(
+    () =>
+      activeEntry
+        ? resolveSheetStartOverridesFromProject(activeCncState, activeEntry.group.key, activeEntry.sheet)
+        : { explicitEdgePointsByPart: {} as Record<number, CncStartEdgePoint>, explicitNodesByPart: {} as Record<number, number> },
+    [activeEntry, activeCncState],
+  );
+  const activeResolvedStartPoints = useMemo(
+    () =>
+      activeEntry
+        ? resolveSheetStartPoints(
+            activeEntry.sheet,
+            activeMachineProfile,
+            margin,
+            activePartOrder,
+            activeEntry.holes,
+            activeStartOverrides.explicitNodesByPart,
+            activeStartOverrides.explicitEdgePointsByPart,
+          )
+        : { byPart: {}, autoSnap: null },
+    [activeEntry, activeMachineProfile, margin, activePartOrder, activeStartOverrides],
+  );
+  const activeHasCustomStartOverrides = useMemo(
+    () =>
+      Object.keys(activeStartOverrides.explicitEdgePointsByPart).length > 0 ||
+      Object.keys(activeStartOverrides.explicitNodesByPart).length > 0,
+    [activeStartOverrides],
+  );
+
+  const commitSetPartStartEdgePoint = useCallback(
+    (partIndex: number, edgePt: CncStartEdgePoint, info?: { snappedTo?: StartSnapTargetKind }) => {
+      if (!activeEntry || !project || !setProject) return;
+      const placed = activeEntry.sheet.placed[partIndex];
+      if (!placed) return;
+      const exactKey = startPrefKeyForPart(activeEntry.group.key, placed.part);
+      const prevCnc = project.cncState ?? {};
+      const nextNodes = { ...(prevCnc.startNodesByKey ?? {}) };
+      const nextEdges = { ...(prevCnc.startEdgePointsByKey ?? {}) };
+      delete nextNodes[exactKey];
+      nextEdges[exactKey] = edgePt;
+      setProject({
+        ...project,
+        cncState: {
+          ...prevCnc,
+          startNodesByKey: nextNodes,
+          startEdgePointsByKey: nextEdges,
+        },
+      });
+      setSelectedPartKey(placed.instanceKey ?? null);
+      const snapLabel = info?.snappedTo === "corner" ? " (corner)" : info?.snappedTo === "midpoint" ? " (midpoint)" : "";
+      showNotice(`Pinned start point on ${placed.part.name}${snapLabel}.`, "ok");
+    },
+    [activeEntry, project, setProject, showNotice],
+  );
+
+  const commitResetPartStartPoint = useCallback(
+    (partIndex: number) => {
+      if (!activeEntry || !project || !setProject) return;
+      const placed = activeEntry.sheet.placed[partIndex];
+      if (!placed) return;
+      const exactKey = startPrefKeyForPart(activeEntry.group.key, placed.part);
+      const prevCnc = project.cncState ?? {};
+      const nextNodes = { ...(prevCnc.startNodesByKey ?? {}) };
+      const nextEdges = { ...(prevCnc.startEdgePointsByKey ?? {}) };
+      delete nextNodes[exactKey];
+      delete nextEdges[exactKey];
+      setProject({
+        ...project,
+        cncState: {
+          ...prevCnc,
+          startNodesByKey: nextNodes,
+          startEdgePointsByKey: nextEdges,
+        },
+      });
+      showNotice(`Reset start point on ${placed.part.name} to auto.`, "ok");
+    },
+    [activeEntry, project, setProject, showNotice],
+  );
+
+  const commitResetAllStartPoints = useCallback(() => {
+    if (!activeEntry || !project || !setProject) return;
+    const prevCnc = project.cncState ?? {};
+    const nextNodes = { ...(prevCnc.startNodesByKey ?? {}) };
+    const nextEdges = { ...(prevCnc.startEdgePointsByKey ?? {}) };
+    for (const p of activeEntry.sheet.placed) {
+      const k = startPrefKeyForPart(activeEntry.group.key, p.part);
+      delete nextNodes[k];
+      delete nextEdges[k];
+    }
+    setProject({
+      ...project,
+      cncState: {
+        ...prevCnc,
+        startNodesByKey: nextNodes,
+        startEdgePointsByKey: nextEdges,
+      },
+    });
+    showNotice("Reset all start points on this sheet to auto.", "ok");
+  }, [activeEntry, project, setProject, showNotice]);
+
+  const commitReorderPart = useCallback(
+    (partIndex: number, action: "first" | "earlier" | "later" | "last") => {
+      if (!activeEntry || !project || !setProject) return;
+      const nextOrder = reorderPartInOrder(activePartOrder, partIndex, action);
+      const prevCnc = project.cncState ?? {};
+      setProject({
+        ...project,
+        cncState: {
+          ...prevCnc,
+          partOrderBySheet: {
+            ...(prevCnc.partOrderBySheet ?? {}),
+            [activeEntry.clampKey]: nextOrder,
+          },
+        },
+      });
+      const rank = nextOrder.indexOf(partIndex) + 1;
+      const name = activeEntry.sheet.placed[partIndex]?.part.name ?? "Part";
+      showNotice(`${name} moved to #${rank} in cut order.`, "ok");
+    },
+    [activeEntry, activePartOrder, project, setProject, showNotice],
+  );
+
+  const commitResetOrder = useCallback(() => {
+    if (!activeEntry || !project || !setProject) return;
+    const prevCnc = project.cncState ?? {};
+    const nextOrderMap = { ...(prevCnc.partOrderBySheet ?? {}) };
+    delete nextOrderMap[activeEntry.clampKey];
+    setProject({
+      ...project,
+      cncState: {
+        ...prevCnc,
+        partOrderBySheet: nextOrderMap,
+      },
+    });
+    showNotice("Reset sheet cut order to default.", "ok");
+  }, [activeEntry, project, setProject, showNotice]);
 
   // Auto-open tray when a part is parked if tray was closed? Handled in remove action.
   const activeAudit = useMemo(() => {
@@ -749,6 +916,7 @@ export function ClampHolesTab({
     setEditorMode(mode);
     setHoleDragPreview(null);
     setHoleHoverPreview(null);
+    setStartEdgeHover(null);
     setPartDragPreview(null);
     setMirrorPreviewAxis(null);
     if (mode === "move") {
@@ -1818,7 +1986,10 @@ export function ClampHolesTab({
       const inInput = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
       if (inInput) return;
       if (e.key === "Escape") {
-        if (clampAddMode) setClampAddMode(false);
+        if (startPointMode) {
+          setStartPointMode(false);
+          setStartEdgeHover(null);
+        } else if (clampAddMode) setClampAddMode(false);
         else if (activeSelectionKeys.size > 0) clearPartSelection();
         return;
       }
@@ -1880,6 +2051,7 @@ export function ClampHolesTab({
     viewLayout,
     activeEntry,
     clampAddMode,
+    startPointMode,
     activeSelectionKeys,
     editorMode,
     nudgeStepMode,
@@ -2157,11 +2329,65 @@ export function ClampHolesTab({
                 <Btn
                   size="sm"
                   variant={clampAddMode ? "warn" : "ok"}
-                  onClick={() => setClampAddMode((v) => !v)}
+                  onClick={() => {
+                    setClampAddMode((v) => {
+                      const next = !v;
+                      if (next) {
+                        setStartPointMode(false);
+                        setStartEdgeHover(null);
+                      }
+                      return next;
+                    });
+                  }}
                   title="Sticky mode: stays ON when moving between sheets with ←/→"
                   className="whitespace-nowrap"
                 >
                   <Plus size={12} /> {clampAddMode ? "Add Hole: ON (Sticky)" : "Add Hole"}
+                </Btn>
+              )}
+              {project && setProject && (
+                <Btn
+                  size="sm"
+                  variant={startPointMode ? "warn" : "default"}
+                  onClick={() => {
+                    setStartPointMode((v) => {
+                      const next = !v;
+                      if (next) {
+                        setClampAddMode(false);
+                        setHoleHoverPreview(null);
+                      } else {
+                        setStartEdgeHover(null);
+                      }
+                      return next;
+                    });
+                  }}
+                  title="Click any point on a part edge to pin its exact cut start point (Esc to exit)"
+                  className="whitespace-nowrap"
+                >
+                  <Crosshair size={12} /> {startPointMode ? "Pick Edge… (Esc)" : "Start Point"}
+                </Btn>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCutOrder((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-1 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                  showCutOrder
+                    ? "border-sky-500/45 bg-sky-50 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
+                    : "border-slate-200 dark:border-white/15 bg-white dark:bg-white/[0.04] text-ink-300"
+                }`}
+                title="Show cut sequence badges (#1, #2, …) on every part"
+              >
+                <ListOrdered size={12} /> Cut Order
+              </button>
+              {activeHasCustomStartOverrides && project && setProject && (
+                <Btn
+                  size="sm"
+                  variant="ghost"
+                  onClick={commitResetAllStartPoints}
+                  className="whitespace-nowrap"
+                  title="Reset all custom start points on this sheet to auto"
+                >
+                  <RotateCcw size={11} /> Reset Starts
                 </Btn>
               )}
               {setSettings && clampCapable && (
@@ -2475,6 +2701,35 @@ export function ClampHolesTab({
                 title="Snap to margins and adjacent parts"
               >
                 <Magnet size={12} /> Snap
+              </button>
+              {project && setProject && (
+                <Btn
+                  size="sm"
+                  variant={startPointMode ? "warn" : "default"}
+                  onClick={() => {
+                    setStartPointMode((v) => {
+                      const next = !v;
+                      if (!next) setStartEdgeHover(null);
+                      return next;
+                    });
+                  }}
+                  title="Click any point on a part edge to pin its exact cut start point (Esc to exit)"
+                  className="whitespace-nowrap"
+                >
+                  <Crosshair size={12} /> {startPointMode ? "Pick Edge… (Esc)" : "Start Point"}
+                </Btn>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCutOrder((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-1 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                  showCutOrder
+                    ? "border-sky-500/45 bg-sky-50 text-sky-800 dark:bg-sky-950/50 dark:text-sky-200"
+                    : "border-slate-200 dark:border-white/15 bg-white dark:bg-white/[0.04] text-ink-300"
+                }`}
+                title="Show cut sequence badges (#1, #2, …) on every part"
+              >
+                <ListOrdered size={12} /> Cut Order
               </button>
               <Btn
                 size="sm"
@@ -2833,13 +3088,16 @@ export function ClampHolesTab({
                         className={`block touch-none select-none ${
                           isActivelyDraggingPart ? "overflow-visible" : ""
                         } ${
-                          editorMode === "clamps" && clampAddMode
-                            ? holeHoverPreview && !holeHoverPreview.check.ok
-                              ? "cursor-not-allowed"
-                              : "cursor-crosshair"
-                            : ""
+                          startPointMode
+                            ? "cursor-crosshair"
+                            : editorMode === "clamps" && clampAddMode
+                              ? holeHoverPreview && !holeHoverPreview.check.ok
+                                ? "cursor-not-allowed"
+                                : "cursor-crosshair"
+                              : ""
                         }`}
                         onPointerDown={(e) => {
+                          if (startPointMode) return;
                           if (editorMode === "move" && e.button === 0 && !partDragRef.current) {
                             const svg = e.currentTarget;
                             const ctm = svg.getScreenCTM();
@@ -2853,6 +3111,19 @@ export function ClampHolesTab({
                           }
                         }}
                         onPointerMove={(e) => {
+                          if (startPointMode && activeEntry) {
+                            const pt = clientToCanon(e.currentTarget, activeEntry, e.clientX, e.clientY);
+                            if (pt) {
+                              const mmPerPx = Math.max(4, Math.min(20, (stage.vw / Math.max(1, stage.dispW)) * 12));
+                              setStartEdgeHover(
+                                hitTestSheetPartEdge(activeEntry.sheet, activeMachineProfile, margin, [pt.x, pt.y], {
+                                  maxHoverDistMm: Math.max(60, mmPerPx * 4),
+                                  magneticThresholdMm: mmPerPx,
+                                }),
+                              );
+                            }
+                            return;
+                          }
                           if (marqueeRef.current && marqueeRef.current.pointerId === e.pointerId) {
                             const svg = e.currentTarget;
                             const ctm = svg.getScreenCTM();
@@ -2910,8 +3181,30 @@ export function ClampHolesTab({
                         }}
                         onPointerLeave={() => {
                           if (holeHoverPreview) setHoleHoverPreview(null);
+                          if (startEdgeHover) setStartEdgeHover(null);
                         }}
                         onClick={(e) => {
+                          if (startPointMode && activeEntry && project && setProject) {
+                            const pt = clientToCanon(e.currentTarget, activeEntry, e.clientX, e.clientY);
+                            if (!pt) return;
+                            const mmPerPx = Math.max(4, Math.min(20, (stage.vw / Math.max(1, stage.dispW)) * 12));
+                            const hit = hitTestSheetPartEdge(activeEntry.sheet, activeMachineProfile, margin, [pt.x, pt.y], {
+                              maxHoverDistMm: Math.max(60, mmPerPx * 4),
+                              magneticThresholdMm: mmPerPx,
+                            });
+                            if (hit) {
+                              commitSetPartStartEdgePoint(
+                                hit.partIndex,
+                                {
+                                  t: hit.t,
+                                  x: roundMm2(hit.pointLocal[0]),
+                                  y: roundMm2(hit.pointLocal[1]),
+                                },
+                                { snappedTo: hit.snappedTo },
+                              );
+                            }
+                            return;
+                          }
                           if (editorMode === "clamps") {
                             if (!clampAddMode || !activeEntry.eligible || !setSettings) return;
                             const pt = clientToCanon(e.currentTarget, activeEntry, e.clientX, e.clientY);
@@ -2984,8 +3277,8 @@ export function ClampHolesTab({
                           );
                         })()}
 
-                        {/* Parts Layer: interactive in Move & Mirror mode, locked in Clamp Holes mode */}
-                        <g pointerEvents={editorMode === "move" ? "auto" : "none"} opacity={editorMode === "move" ? 1 : 0.7}>
+                        {/* Parts Layer: interactive in Move & Mirror mode, locked in Clamp Holes or Start Point mode */}
+                        <g pointerEvents={editorMode === "move" && !startPointMode ? "auto" : "none"} opacity={editorMode === "move" ? 1 : 0.7}>
                           {activeEntry.sheet.placed.map((pp, i) => {
                             const key = pp.instanceKey ?? `p-${i}`;
                             const isSelected = editorMode === "move" && activeSelectionKeys.has(key);
@@ -3200,8 +3493,134 @@ export function ClampHolesTab({
                           })}
                         </g>
 
-                        {/* Clamp Holes Layer: interactive in Clamp Holes mode, subtle reference in Move Parts mode */}
-                        <g pointerEvents={editorMode === "clamps" ? "auto" : "none"} opacity={editorMode === "clamps" ? 1 : 0.45}>
+                        {/* Cut Sequence Badges, Start-Point Markers & Manual-Hole Auto-Snap Tethers */}
+                        <g pointerEvents="none">
+                          {showCutOrder && activeEntry.sheet.placed.map((pp, i) => {
+                            const seq = activeSequenceByPart.get(i);
+                            if (!seq) return null;
+                            const pos = mirrorRect(pp.x + margin, pp.y + margin, pp.w, pp.h, SW, SH, settings.nestFrom);
+                            const badgeW = seq >= 10 ? 36 : 28;
+                            const bx = pos.x + 8;
+                            const by = pos.y + 8;
+                            return (
+                              <g key={`seq-badge-${i}`}>
+                                <rect
+                                  x={bx}
+                                  y={by}
+                                  width={badgeW}
+                                  height={20}
+                                  rx={4}
+                                  fill={isDark ? "#0f172a" : "#1e293b"}
+                                  fillOpacity={0.9}
+                                  stroke={isDark ? "#38bdf8" : "#94a3b8"}
+                                  strokeWidth={1.2}
+                                />
+                                <text
+                                  x={bx + badgeW / 2}
+                                  y={by + 14}
+                                  textAnchor="middle"
+                                  fill="#ffffff"
+                                  fontSize={12}
+                                  fontWeight="700"
+                                  fontFamily="JetBrains Mono, monospace"
+                                >
+                                  #{seq}
+                                </text>
+                              </g>
+                            );
+                          })}
+                          {Object.values(activeResolvedStartPoints.byPart).map((r) => {
+                            const sPt = mirrorPoint(r.pointSheet[0], r.pointSheet[1], SW, SH, settings.nestFrom);
+                            const arrowMm = 42;
+                            const tPt = mirrorPoint(
+                              r.pointSheet[0] + r.tangentSheet[0] * arrowMm,
+                              r.pointSheet[1] + r.tangentSheet[1] * arrowMm,
+                              SW,
+                              SH,
+                              settings.nestFrom,
+                            );
+                            const col =
+                              r.source === "manual-hole-auto"
+                                ? "#10b981"
+                                : r.source === "manual"
+                                  ? "#f59e0b"
+                                  : "#0ea5e9";
+                            const adx = tPt.x - sPt.x;
+                            const ady = tPt.y - sPt.y;
+                            const alen = Math.hypot(adx, ady) || 1;
+                            const ux = adx / alen;
+                            const uy = ady / alen;
+                            const head = 10;
+                            const headPts = `${tPt.x},${tPt.y} ${tPt.x - ux * head - uy * (head * 0.55)},${tPt.y - uy * head + ux * (head * 0.55)} ${tPt.x - ux * head + uy * (head * 0.55)},${tPt.y - uy * head - ux * (head * 0.55)}`;
+                            return (
+                              <g key={`prep-start-${r.partIndex}`}>
+                                {r.source === "manual-hole-auto" && (r.anchorHoles ?? (r.anchorHole ? [r.anchorHole] : [])).map((ah, hi) => {
+                                  const hPt = mirrorPoint(ah[0], ah[1], SW, SH, settings.nestFrom);
+                                  return (
+                                    <line
+                                      key={`prep-tether-${hi}`}
+                                      x1={hPt.x}
+                                      y1={hPt.y}
+                                      x2={sPt.x}
+                                      y2={sPt.y}
+                                      stroke="#10b981"
+                                      strokeWidth={2.4}
+                                      strokeDasharray="8 6"
+                                      strokeOpacity={0.9}
+                                    />
+                                  );
+                                })}
+                                <line x1={sPt.x} y1={sPt.y} x2={tPt.x} y2={tPt.y} stroke={col} strokeWidth={2.8} />
+                                <polygon points={headPts} fill={col} />
+                                {r.source === "manual" ? (
+                                  <polygon
+                                    points={`${sPt.x},${sPt.y - 9} ${sPt.x + 9},${sPt.y} ${sPt.x},${sPt.y + 9} ${sPt.x - 9},${sPt.y}`}
+                                    fill={col}
+                                    stroke={isDark ? "#0f172a" : "#ffffff"}
+                                    strokeWidth={2}
+                                  />
+                                ) : (
+                                  <circle
+                                    cx={sPt.x}
+                                    cy={sPt.y}
+                                    r={r.source === "manual-hole-auto" ? 8 : 6.5}
+                                    fill={col}
+                                    stroke={isDark ? "#0f172a" : "#ffffff"}
+                                    strokeWidth={2}
+                                  />
+                                )}
+                              </g>
+                            );
+                          })}
+                          {startPointMode && startEdgeHover && (() => {
+                            const hPt = mirrorPoint(startEdgeHover.pointSheet[0], startEdgeHover.pointSheet[1], SW, SH, settings.nestFrom);
+                            const tPt = mirrorPoint(
+                              startEdgeHover.pointSheet[0] + startEdgeHover.tangentSheet[0] * 50,
+                              startEdgeHover.pointSheet[1] + startEdgeHover.tangentSheet[1] * 50,
+                              SW,
+                              SH,
+                              settings.nestFrom,
+                            );
+                            return (
+                              <g>
+                                <line x1={hPt.x} y1={hPt.y} x2={tPt.x} y2={tPt.y} stroke="#f59e0b" strokeWidth={3.2} />
+                                <circle
+                                  cx={hPt.x}
+                                  cy={hPt.y}
+                                  r={startEdgeHover.snappedTo === "edge" ? 10 : 13}
+                                  fill="#f59e0b"
+                                  fillOpacity={0.35}
+                                  stroke="#f59e0b"
+                                  strokeWidth={2.8}
+                                />
+                                <circle cx={hPt.x} cy={hPt.y} r={4} fill="#ffffff" />
+                              </g>
+                            );
+                          })()}
+                        </g>
+
+                        {/* Clamp Holes Layer: interactive in Clamp Holes mode, subtle reference in Move Parts or Start Point mode */}
+                        <g pointerEvents={editorMode === "clamps" && !startPointMode ? "auto" : "none"} opacity={editorMode === "clamps" ? 1 : 0.45}>
                           {activeEntry.holes.map((h, idx) => {
                             const isHoleDragging = holeDragPreview?.idx === idx;
                             const liveX = isHoleDragging ? holeDragPreview!.x : h.x;
@@ -3445,6 +3864,17 @@ export function ClampHolesTab({
                         );
                       })
                     )}
+                    {activeResolvedStartPoints.autoSnap && (
+                      <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-50 px-2 py-0.5 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200 whitespace-nowrap">
+                        Start auto-snapped to #{activeSequenceByPart.get(activeResolvedStartPoints.autoSnap.partIndex) ?? activeResolvedStartPoints.autoSnap.partIndex + 1}{" "}
+                        {activeEntry.sheet.placed[activeResolvedStartPoints.autoSnap.partIndex]?.part.name}
+                      </span>
+                    )}
+                    {startEdgeHover && startPointMode && (
+                      <span className="font-mono text-[10.5px] text-amber-700 dark:text-amber-300 whitespace-nowrap tabular-nums">
+                        Edge X{Math.round(startEdgeHover.pointSheet[0])} Y{Math.round(startEdgeHover.pointSheet[1])} ({startEdgeHover.snappedTo})
+                      </span>
+                    )}
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono tabular-nums text-ink-300 min-w-0">
@@ -3467,6 +3897,77 @@ export function ClampHolesTab({
                         <span>X{roundMm2(selectedPlaced.pp.x)} Y{roundMm2(selectedPlaced.pp.y)}</span>
                         <span aria-hidden="true" className="text-ink-400">·</span>
                         <span>{roundMm2(selectedPlaced.pp.w)}×{roundMm2(selectedPlaced.pp.h)}mm</span>
+                        {project && setProject && (() => {
+                          const pIdx = activeEntry.sheet.placed.findIndex((p) => p.instanceKey === selectedPlaced.pp.instanceKey);
+                          if (pIdx < 0) return null;
+                          const seq = activeSequenceByPart.get(pIdx) ?? 1;
+                          const total = activeEntry.sheet.placed.length;
+                          const rStart = activeResolvedStartPoints.byPart[pIdx];
+                          return (
+                            <>
+                              <span aria-hidden="true" className="text-ink-400">·</span>
+                              <span className="inline-flex items-center gap-1 font-sans">
+                                <strong className="font-mono text-sky-700 dark:text-sky-300">#{seq}/{total}</strong>
+                                <button
+                                  type="button"
+                                  disabled={seq <= 1}
+                                  onClick={() => commitReorderPart(pIdx, "first")}
+                                  className="rounded border border-slate-200 dark:border-white/15 px-1.5 py-px text-[10px] hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                                  title="Cut this part first"
+                                >
+                                  First
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={seq <= 1}
+                                  onClick={() => commitReorderPart(pIdx, "earlier")}
+                                  className="rounded border border-slate-200 dark:border-white/15 px-1.5 py-px text-[10px] hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                                  title="Move earlier in cut order"
+                                >
+                                  -1
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={seq >= total}
+                                  onClick={() => commitReorderPart(pIdx, "later")}
+                                  className="rounded border border-slate-200 dark:border-white/15 px-1.5 py-px text-[10px] hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                                  title="Move later in cut order"
+                                >
+                                  +1
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={seq >= total}
+                                  onClick={() => commitReorderPart(pIdx, "last")}
+                                  className="rounded border border-slate-200 dark:border-white/15 px-1.5 py-px text-[10px] hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                                  title="Cut this part last"
+                                >
+                                  Last
+                                </button>
+                                {activeHasCustomOrder && (
+                                  <button
+                                    type="button"
+                                    onClick={commitResetOrder}
+                                    className="rounded border border-slate-200 dark:border-white/15 px-1.5 py-px text-[10px] text-ink-300 hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                                    title="Reset sheet cut order"
+                                  >
+                                    Reset Order
+                                  </button>
+                                )}
+                                {rStart?.source === "manual" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => commitResetPartStartPoint(pIdx)}
+                                    className="rounded border border-amber-500/45 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-px text-[10px] text-amber-800 dark:text-amber-200 hover:bg-amber-100 cursor-pointer"
+                                    title="Clear custom start point and restore auto-snap"
+                                  >
+                                    Reset Start
+                                  </button>
+                                )}
+                              </span>
+                            </>
+                          );
+                        })()}
                         <span aria-hidden="true" className="text-ink-400">·</span>
                         <span>{effectiveRotDeg(selectedPlaced.pp)}°</span>
                       </>

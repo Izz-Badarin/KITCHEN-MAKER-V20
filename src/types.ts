@@ -1652,6 +1652,15 @@ export interface CncLockedPlacement {
   locked?: boolean;
 }
 
+export interface CncStartEdgePoint {
+  /** Normalized perimeter ratio t ∈ [0, 1) along the canonical CCW outer contour. */
+  t: number;
+  /** Optional local-space X anchor (mm) matching the part contour when set. */
+  x?: number;
+  /** Optional local-space Y anchor (mm) matching the part contour when set. */
+  y?: number;
+}
+
 export interface CncProjectState {
   workflowMode?: CncWorkflowMode;
   selectedPartKeys?: string[];
@@ -1661,6 +1670,7 @@ export interface CncProjectState {
   lockedPlacements?: Record<string, CncLockedPlacement>;
   partOrderBySheet?: Record<string, number[]>;
   startNodesByKey?: Record<string, number>;
+  startEdgePointsByKey?: Record<string, CncStartEdgePoint>;
   basicMode?: boolean;
   postDialectId?: string;
 }

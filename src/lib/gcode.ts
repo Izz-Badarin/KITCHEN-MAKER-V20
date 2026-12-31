@@ -4,11 +4,16 @@ import type {
   CncJobToolOverrides,
   CncMaterialZZero,
   CncParkMode,
+  CncStartEdgePoint,
   CncWorkOffset,
   MachineToolProfile,
   MachineToolSlot,
   Part,
 } from "../types";
+import {
+  resolveManualHoleAutoSnap,
+  rotateClosedContourToEdgePoint,
+} from "./cutStartPoint";
 import { DRAWER_SLIDE_GROOVE_OVERHANG_MM, NEST_MIN_EDGE_MARGIN_MM, effectiveRotDeg, isBackPanelPart, nestSheetEdgeMargins, transformLocalPoint, type Sheet, type PlacedPart } from "./nesting";
 export { DRAWER_SLIDE_GROOVE_OVERHANG_MM };
 import { computeEqualStepDownDepths, generateToolpaths, orderItemsNearestNeighbor, validateToolpathSetup, type Toolpath, type ToolpathSetup } from "./toolpath";
@@ -67,6 +72,7 @@ export interface CncProgramOptions {
   tabThickness: number;
   toolNumber?: number;
   startNodesByPart?: Record<number, number>;
+  startEdgePointsByPart?: Record<number, CncStartEdgePoint>;
   emitMetricG21?: boolean;
   workOffset?: CncWorkOffset;
   materialZZero?: CncMaterialZZero;
@@ -476,7 +482,8 @@ export function cncSheetDefaultStartNodes(
   partOrder: number[],
   screwHoles: CncSheetScrewHoleSpec[] = [],
 ): Record<number, number> {
-  const leftClampHoles = screwHoles.filter((h) => h.side === "left");
+  const autoSnap = resolveManualHoleAutoSnap(sheet, profile, margin, partOrder, screwHoles);
+  const leftClampHoles = screwHoles.filter((h) => h.side === "left" && !h.manual);
   const lastIdx = partOrder.length > 0 ? partOrder[partOrder.length - 1] : sheet.placed.length - 1;
   const leftHoleCentroid: [number, number] | null =
     leftClampHoles.length > 0
@@ -487,7 +494,7 @@ export function cncSheetDefaultStartNodes(
       : null;
 
   // Always start on the edge facing the SHORT side of the sheet (1220mm), never the long side (2440/3050mm),
-  // except on the last-cut part when clamp holes sit on its left edge (snap start point near those holes).
+  // except when manual clamp holes are present (nearest part, nearest node) or auto left clamp holes guard last part.
   const shortSideIsXLeft = sheet.sheetH < sheet.sheetW;
   return Object.fromEntries(sheet.placed.flatMap((placed, index) => {
     const profilePath = generateToolpaths(placed.part, profile)
@@ -495,6 +502,16 @@ export function cncSheetDefaultStartNodes(
     if (!profilePath?.points) return [];
     const nodes = cncProfileStartNodePoints(profilePath.points);
     const placedNodes = nodes.map((point) => placedPoint(placed, margin, point));
+    if (autoSnap && autoSnap.partIndex === index) {
+      const nodeIndex = placedNodes
+        .map((point, node) => ({ point, node }))
+        .sort((a, b) => {
+          const da = Math.hypot(a.point[0] - autoSnap.pointSheet[0], a.point[1] - autoSnap.pointSheet[1]);
+          const db = Math.hypot(b.point[0] - autoSnap.pointSheet[0], b.point[1] - autoSnap.pointSheet[1]);
+          return da - db || a.node - b.node;
+        })[0]?.node ?? 0;
+      return [[index, nodeIndex]];
+    }
     if (leftHoleCentroid && index === lastIdx) {
       const minX = Math.min(...placedNodes.map(([x]) => x));
       const leftEdgeNodes = placedNodes
@@ -551,12 +568,14 @@ export function generateCncSheetToolpaths(
   startNodesByPart: Record<number, number> = {},
   screwHoles: CncSheetOptions["screwHoles"] = [],
   toolOverrides?: CncJobToolOverrides,
+  startEdgePointsByPart: Record<number, CncStartEdgePoint> = {},
 ): Toolpath[] {
   const indexes = Array.from({ length: sheet.placed.length }, (_, index) => index);
   const requestedOrder = partOrder ?? cncSheetPartOrder(sheet);
   const orderIndexes = [...new Set(requestedOrder.filter((index) => Number.isInteger(index) && index >= 0 && index < indexes.length))];
   const orderedIndexes = [...orderIndexes, ...indexes.filter((index) => !orderIndexes.includes(index))];
   const defaultStartNodes = cncSheetDefaultStartNodes(sheet, profile, margin, orderedIndexes, screwHoles);
+  const autoSnap = resolveManualHoleAutoSnap(sheet, profile, margin, orderedIndexes, screwHoles);
   const partRanks = new Map(orderedIndexes.map((index, rank) => [index, rank]));
   const rawPartPaths = orderedIndexes.flatMap((index) => {
     const placed = sheet.placed[index];
@@ -568,17 +587,36 @@ export function generateCncSheetToolpaths(
     return [...miterPaths, ...basePaths]
       .map((path, operationIndex) => ({ path, operationIndex }))
       .map(({ path, operationIndex }) => {
-        const requestedNode = startNodesByPart[index] ?? defaultStartNodes[index] ?? 0;
-        const profilePoints = path.kind === "profile" && path.closed && path.points?.length
-          ? cncProfileStartNodePoints(path.points)
-          : path.points;
-        const pointCount = profilePoints?.length ?? 0;
-        const nodeIndex = pointCount && Number.isFinite(requestedNode)
-          ? ((Math.trunc(requestedNode) % pointCount) + pointCount) % pointCount
-          : 0;
-        const points = path.kind === "profile" && path.closed && profilePoints?.length
-          ? profilePoints.map((_, pointIndex) => profilePoints[(pointIndex + nodeIndex) % profilePoints.length])
-          : path.points;
+        const isClosedProfile = path.kind === "profile" && path.closed && Boolean(path.points?.length);
+        const explicitEdge = startEdgePointsByPart[index];
+        const explicitNode = startNodesByPart[index];
+        let points: [number, number][] | undefined = path.points;
+        if (isClosedProfile && path.points) {
+          if (explicitEdge && Number.isFinite(explicitEdge.t)) {
+            points = rotateClosedContourToEdgePoint(path.points, explicitEdge);
+          } else if (explicitNode !== undefined && Number.isFinite(explicitNode)) {
+            const profilePoints = cncProfileStartNodePoints(path.points);
+            const pointCount = profilePoints.length;
+            const nodeIndex = pointCount
+              ? ((Math.trunc(explicitNode) % pointCount) + pointCount) % pointCount
+              : 0;
+            points = profilePoints.map((_, pointIndex) => profilePoints[(pointIndex + nodeIndex) % pointCount]);
+          } else if (autoSnap && autoSnap.partIndex === index) {
+            points = rotateClosedContourToEdgePoint(path.points, {
+              t: autoSnap.t,
+              x: autoSnap.pointLocal[0],
+              y: autoSnap.pointLocal[1],
+            });
+          } else {
+            const requestedNode = defaultStartNodes[index] ?? 0;
+            const profilePoints = cncProfileStartNodePoints(path.points);
+            const pointCount = profilePoints.length;
+            const nodeIndex = pointCount && Number.isFinite(requestedNode)
+              ? ((Math.trunc(requestedNode) % pointCount) + pointCount) % pointCount
+              : 0;
+            points = profilePoints.map((_, pointIndex) => profilePoints[(pointIndex + nodeIndex) % pointCount]);
+          }
+        }
         return {
           path: {
             ...path,
@@ -1516,7 +1554,15 @@ export function generateCncSheetProgram(
   if (issues.length) return { program: "", issues: [...new Set(issues)], moves: [] };
 
   const paths = generateCncSheetToolpaths(
-    sheet, profile, options.sheetMargin, options.grooveDepth, options.partOrder, options.startNodesByPart, options.screwHoles, options.toolOverrides,
+    sheet,
+    profile,
+    options.sheetMargin,
+    options.grooveDepth,
+    options.partOrder,
+    options.startNodesByPart,
+    options.screwHoles,
+    options.toolOverrides,
+    options.startEdgePointsByPart,
   );
   // Safety guard: guarantee every logical feature is machined by exactly ONE tool and never duplicated,
   // and on Izzat profiles verify each bit runs in at most one contiguous phase (zero tool ping-pong).

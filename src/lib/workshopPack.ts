@@ -38,7 +38,9 @@ import {
   BUILTIN_MACHINE_PRESETS,
   createSyntecE60VerifiedPreset,
 } from "./atcTools";
-import { cncSheetDefaultStartNodes, cncSheetPartOrder, generateCncSheetProgram, type CncSimMove } from "./gcode";
+import { cncSheetDefaultStartNodes, cncSheetPartOrder, generateCncSheetProgram, isClampPilotCapableProfile, resolveSheetClampHoles, type CncSimMove } from "./gcode";
+import { resolveSheetStartOverridesFromProject } from "./cutStartPoint";
+import type { CncProjectState } from "../types";
 import type { AnalyzeToolpathSafetyInput } from "./toolpathSafety";
 import { defaultManufacturingMethods } from "./polyboard";
 import { resolveSheetMatLabel } from "./labelTemplate";
@@ -177,7 +179,7 @@ function resolveCncProfile(settings: Settings) {
 function buildCncEntries(
   groups: NestGroup[],
   settings: Settings,
-  partOrderBySheet?: Record<string, number[]>,
+  cncState?: CncProjectState,
 ): { files: ZipEntry[]; warningCount: number; sampleWarning?: string } {
   const files: ZipEntry[] = [];
   let warningCount = 0;
@@ -200,14 +202,33 @@ function buildCncEntries(
   for (const grp of groups) {
     for (const sheet of grp.sheets) {
       if (!sheet.placed.length) continue;
-      const savedOrder = partOrderBySheet?.[`${grp.key}::${sheet.index}`];
+      const sheetKey = `${grp.key}::${sheet.index}`;
+      const savedOrder = cncState?.partOrderBySheet?.[sheetKey];
       const validSavedOrder =
         savedOrder &&
         savedOrder.length === sheet.placed.length &&
         savedOrder.every((i) => Number.isInteger(i) && i >= 0 && i < sheet.placed.length) &&
         new Set(savedOrder).size === sheet.placed.length;
       const order = validSavedOrder ? savedOrder : cncSheetPartOrder(sheet, [], margin);
-      const startNodes = cncSheetDefaultStartNodes(sheet, profile, margin, order);
+      const manualClampHoles = settings.qarnawiManualClampHolesBySheet?.[sheetKey];
+      const screwHoles =
+        isClampPilotCapableProfile(profile) &&
+        (Boolean(settings.qarnawiBottomClampHolesEnabled) || (Array.isArray(manualClampHoles) && manualClampHoles.length > 0))
+          ? resolveSheetClampHoles(
+              sheet,
+              profile,
+              margin,
+              order,
+              Math.max(5, settings.partClearance),
+              manualClampHoles,
+              { autoEnabled: Boolean(settings.qarnawiBottomClampHolesEnabled) },
+            )
+          : [];
+      const { explicitEdgePointsByPart, explicitNodesByPart } = resolveSheetStartOverridesFromProject(
+        cncState,
+        grp.key,
+        sheet,
+      );
       const res = generateCncSheetProgram(
         sheet,
         profile,
@@ -226,8 +247,9 @@ function buildCncEntries(
           tabThickness: sim?.tabThickness ?? 2,
           sheetMargin: margin,
           partOrder: order,
-          startNodesByPart: startNodes,
-          screwHoles: [],
+          startNodesByPart: explicitNodesByPart,
+          startEdgePointsByPart: explicitEdgePointsByPart,
+          screwHoles,
           requireClampHoles: false,
           screwHolePartClearance: Math.max(5, settings.partClearance),
           emitMetricG21: sim?.emitMetricG21 ?? true,
@@ -531,7 +553,7 @@ export function createWorkshopPackZip(input: WorkshopPackInput): WorkshopPackRes
   }
 
   const cnc = input.includeCnc
-    ? buildCncEntries(groups, input.settings, input.project?.cncState?.partOrderBySheet)
+    ? buildCncEntries(groups, input.settings, input.project?.cncState)
     : { files: [] as ZipEntry[], warningCount: 0, sampleWarning: undefined };
 
   const entries: ZipEntry[] = [

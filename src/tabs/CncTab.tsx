@@ -47,6 +47,7 @@ import type {
   CncPanelFace,
   CncParkMode,
   CncProjectState,
+  CncStartEdgePoint,
   CncWorkOffset,
   CncWorkflowMode,
   CutBitMode,
@@ -146,6 +147,13 @@ import {
   type CncSimMove,
 } from "../lib/gcode";
 import {
+  resolveSheetStartOverridesFromProject,
+  resolveSheetStartPoints,
+  startPrefKeyForPart,
+  startSimilarPrefKeyForPart,
+  type StartSnapTargetKind,
+} from "../lib/cutStartPoint";
+import {
   ATC_CLAMP_HOLE_DEFAULT_DEPTH,
   ATC_CLAMP_HOLE_DIAMETER,
   BUILTIN_MACHINE_PRESETS,
@@ -191,7 +199,6 @@ import {
   buildGeometryPreviewMoves,
   hasRenderableToolpath,
   mapValidationStepToPrimary,
-  partStartPreferenceKey,
   partStartSimilarityPreferenceKey,
   pathLength,
   toolpathPassCount,
@@ -953,7 +960,9 @@ export function CncTab({
     }
   });
   const [focusRedNonce, setFocusRedNonce] = useState<number>(0);
-  const [startNodePreferences, setStartNodePreferences] = useState<Record<string, number>>({});
+  const startNodePreferences = useMemo(() => cncState.startNodesByKey ?? {}, [cncState.startNodesByKey]);
+  const startEdgePointPreferences = useMemo(() => cncState.startEdgePointsByKey ?? {}, [cncState.startEdgePointsByKey]);
+  const [startPointMode, setStartPointMode] = useState(false);
   const [applyStartNodeToSimilar, setApplyStartNodeToSimilar] = useState(false);
   const [arrangeSequenceActive, setArrangeSequenceActive] = useState(false);
   const [arrangePickedOrder, setArrangePickedOrder] = useState<number[]>([]);
@@ -970,10 +979,12 @@ export function CncTab({
     customOperations: JSON.parse(JSON.stringify(cncState.customOperations ?? {})),
     lockedPlacements: JSON.parse(JSON.stringify(cncState.lockedPlacements ?? {})),
     partOrderBySheet: JSON.parse(JSON.stringify(partOrderBySheet)),
+    startNodesByKey: JSON.parse(JSON.stringify(startNodePreferences)),
+    startEdgePointsByKey: JSON.parse(JSON.stringify(startEdgePointPreferences)),
     ...(setManualSheetPlacements
       ? { manualSheetPlacements: JSON.parse(JSON.stringify(manualSheetPlacements ?? {})) }
       : {}),
-  }), [selectedPartKeys, cncState, partOrderBySheet, setManualSheetPlacements, manualSheetPlacements]);
+  }), [selectedPartKeys, cncState, partOrderBySheet, startNodePreferences, startEdgePointPreferences, setManualSheetPlacements, manualSheetPlacements]);
 
   const pushUndo = useCallback(() => {
     if (undoRedo) return; // central history records the project change
@@ -990,6 +1001,8 @@ export function CncTab({
       customOperations: snap.customOperations,
       lockedPlacements: snap.lockedPlacements,
       partOrderBySheet: snap.partOrderBySheet,
+      ...(snap.startNodesByKey !== undefined ? { startNodesByKey: snap.startNodesByKey } : {}),
+      ...(snap.startEdgePointsByKey !== undefined ? { startEdgePointsByKey: snap.startEdgePointsByKey } : {}),
     }));
     dragPreviewRef.current = null;
     setDragPreview(null);
@@ -2655,20 +2668,39 @@ export function CncTab({
     () => (placedSheet && profile ? cncSheetDefaultStartNodes(placedSheet, profile, margin, partOrder, screwHoles) : {}),
     [placedSheet, profile, margin, partOrder, screwHoles],
   );
+  const { explicitEdgePointsByPart, explicitNodesByPart } = useMemo(
+    () =>
+      placedSheet
+        ? resolveSheetStartOverridesFromProject(cncState, groupKey, placedSheet)
+        : { explicitEdgePointsByPart: {} as Record<number, CncStartEdgePoint>, explicitNodesByPart: {} as Record<number, number> },
+    [cncState, groupKey, placedSheet],
+  );
+  const resolvedStartPoints = useMemo(
+    () =>
+      placedSheet
+        ? resolveSheetStartPoints(
+            placedSheet,
+            profile,
+            margin,
+            partOrder,
+            screwHoles,
+            explicitNodesByPart,
+            explicitEdgePointsByPart,
+          )
+        : { byPart: {}, autoSnap: null },
+    [placedSheet, profile, margin, partOrder, screwHoles, explicitNodesByPart, explicitEdgePointsByPart],
+  );
   const startNodesByPart = useMemo(
     () =>
       placedSheet
         ? Object.fromEntries(
-            placedSheet.placed.map((placed, idx) => [
+            placedSheet.placed.map((_, idx) => [
               idx,
-              startNodePreferences[`${groupKey}:${partStartPreferenceKey(placed.part)}`] ??
-                startNodePreferences[`${groupKey}:similar:${partStartSimilarityPreferenceKey(placed.part)}`] ??
-                defaultStartNodes[idx] ??
-                0,
+              explicitNodesByPart[idx] ?? defaultStartNodes[idx] ?? 0,
             ]),
           )
         : {},
-    [placedSheet, groupKey, startNodePreferences, defaultStartNodes],
+    [placedSheet, explicitNodesByPart, defaultStartNodes],
   );
 
   // Active Part Resolution for Tree / Inspector
@@ -2740,12 +2772,13 @@ export function CncTab({
             margin,
             grooveDepth,
             partOrder,
-            startNodesByPart,
+            explicitNodesByPart,
             screwHoles,
             jobToolOverrides,
+            explicitEdgePointsByPart,
           )
         : [],
-    [placedSheet, effectiveBaseProfile, margin, grooveDepth, partOrder, startNodesByPart, screwHoles, jobToolOverrides],
+    [placedSheet, effectiveBaseProfile, margin, grooveDepth, partOrder, explicitNodesByPart, screwHoles, jobToolOverrides, explicitEdgePointsByPart],
   );
 
   const ptpProgramOut = useMemo(() => {
@@ -2777,7 +2810,8 @@ export function CncTab({
     tabThickness,
     sheetMargin: margin,
     partOrder,
-    startNodesByPart,
+    startNodesByPart: explicitNodesByPart,
+    startEdgePointsByPart: explicitEdgePointsByPart,
     screwHoles,
     requireClampHoles: isQarnawiBottomClampMode ? false : screwHolesEnabled,
     screwHolePartClearance: Math.max(5, activeSheetCutParams.gapMm),
@@ -3579,22 +3613,84 @@ export function CncTab({
     if (!placedSheet) return;
     const placed = placedSheet.placed[partIndex];
     if (!placed) return;
-    const simKey = `${groupKey}:similar:${partStartSimilarityPreferenceKey(placed.part)}`;
-    setStartNodePreferences((cur) => {
-      const next = { ...cur };
-      delete next[`${groupKey}:${partStartPreferenceKey(placed.part)}`];
+    pushUndo();
+    const exactKey = startPrefKeyForPart(groupKey, placed.part);
+    const simKey = startSimilarPrefKeyForPart(groupKey, placed.part);
+    updateCncState((prev) => {
+      const nextNodes = { ...(prev.startNodesByKey ?? {}) };
+      const nextEdges = { ...(prev.startEdgePointsByKey ?? {}) };
+      delete nextNodes[exactKey];
+      delete nextEdges[exactKey];
       if (applyStartNodeToSimilar && activeGroup) {
-        delete next[simKey];
+        delete nextNodes[simKey];
+        delete nextEdges[simKey];
         for (const cs of activeGroup.sheets) {
           for (const c of cs.placed) {
             if (partStartSimilarityPreferenceKey(c.part) === partStartSimilarityPreferenceKey(placed.part)) {
-              delete next[`${groupKey}:${partStartPreferenceKey(c.part)}`];
+              const k = startPrefKeyForPart(groupKey, c.part);
+              delete nextNodes[k];
+              delete nextEdges[k];
             }
           }
         }
       }
-      return next;
+      return { ...prev, startNodesByKey: nextNodes, startEdgePointsByKey: nextEdges };
     });
+    emitToast("Start point reset to auto.", "ok");
+  };
+
+  const handleResetAllStartPoints = () => {
+    if (!placedSheet) return;
+    pushUndo();
+    updateCncState((prev) => {
+      const nextNodes = { ...(prev.startNodesByKey ?? {}) };
+      const nextEdges = { ...(prev.startEdgePointsByKey ?? {}) };
+      for (const p of placedSheet.placed) {
+        const k = startPrefKeyForPart(groupKey, p.part);
+        const sk = startSimilarPrefKeyForPart(groupKey, p.part);
+        delete nextNodes[k];
+        delete nextEdges[k];
+        delete nextNodes[sk];
+        delete nextEdges[sk];
+      }
+      return { ...prev, startNodesByKey: nextNodes, startEdgePointsByKey: nextEdges };
+    });
+    emitToast("All start points on this sheet reset to auto.", "ok");
+  };
+
+  const handleSetPartStartEdgePoint = (
+    pIdx: number,
+    edgePt: CncStartEdgePoint,
+    info?: { snappedTo?: StartSnapTargetKind },
+  ) => {
+    if (!placedSheet) return;
+    const placed = placedSheet.placed[pIdx];
+    if (!placed) return;
+    pushUndo();
+    const exactKey = startPrefKeyForPart(groupKey, placed.part);
+    const simKey = startSimilarPrefKeyForPart(groupKey, placed.part);
+    updateCncState((prev) => {
+      const nextNodes = { ...(prev.startNodesByKey ?? {}) };
+      const nextEdges = { ...(prev.startEdgePointsByKey ?? {}) };
+      delete nextNodes[exactKey];
+      nextEdges[exactKey] = edgePt;
+      if (applyStartNodeToSimilar && activeGroup) {
+        delete nextNodes[simKey];
+        nextEdges[simKey] = edgePt;
+        for (const cs of activeGroup.sheets) {
+          for (const c of cs.placed) {
+            if (partStartSimilarityPreferenceKey(c.part) === partStartSimilarityPreferenceKey(placed.part)) {
+              const k = startPrefKeyForPart(groupKey, c.part);
+              delete nextNodes[k];
+              nextEdges[k] = edgePt;
+            }
+          }
+        }
+      }
+      return { ...prev, startNodesByKey: nextNodes, startEdgePointsByKey: nextEdges };
+    });
+    const snapLabel = info?.snappedTo === "corner" ? " (corner)" : info?.snappedTo === "midpoint" ? " (midpoint)" : "";
+    emitToast(`Pinned start point on ${placed.part.name}${snapLabel}.`, "ok");
   };
 
   const handleJumpToMaterial = (mat: PartMaterial) => {
@@ -4006,16 +4102,8 @@ export function CncTab({
           ? candBaseOrder
           : cncSheetPartOrder(cand, candScrewHoles.map((h) => [h.x, h.y]), margin);
         const candPartOrder = partOrderBySheet[`${grp.key}::${s.index}`] ?? candDefaultOrder;
-        const candDefaultStarts = sProfile ? cncSheetDefaultStartNodes(cand, sProfile, margin, candPartOrder, candScrewHoles) : {};
-        const candStartNodes = Object.fromEntries(
-          cand.placed.map((placed, idx) => [
-            idx,
-            startNodePreferences[`${grp.key}:${partStartPreferenceKey(placed.part)}`] ??
-              startNodePreferences[`${grp.key}:similar:${partStartSimilarityPreferenceKey(placed.part)}`] ??
-              candDefaultStarts[idx] ??
-              0,
-          ]),
-        );
+        const { explicitEdgePointsByPart: candEdgeStarts, explicitNodesByPart: candNodeStarts } =
+          resolveSheetStartOverridesFromProject(cncState, grp.key, cand);
         const res = generateCncSheetProgram(
           cand,
           sProfile,
@@ -4023,7 +4111,8 @@ export function CncTab({
           {
             ...sheetOptions,
             partOrder: candPartOrder,
-            startNodesByPart: candStartNodes,
+            startNodesByPart: candNodeStarts,
+            startEdgePointsByPart: candEdgeStarts,
             screwHoles: candScrewHoles,
             requireClampHoles: candIsQarnawiPilot ? false : sheetOptions.requireClampHoles,
             screwHolePartClearance: Math.max(5, sCutParams.gapMm),
@@ -5431,29 +5520,52 @@ export function CncTab({
           cutSequenceByPart={cutSequenceByPart}
           startNodesByPart={startNodesByPart}
           defaultStartNodes={defaultStartNodes}
+          resolvedStartPointsByPart={resolvedStartPoints.byPart}
+          startEdgePointsByPart={explicitEdgePointsByPart}
+          startPointMode={startPointMode}
+          onToggleStartPointMode={() => {
+            setStartPointMode((v) => {
+              const next = !v;
+              if (next) {
+                setClampAddMode(false);
+                setArrangeSequenceActive(false);
+              }
+              return next;
+            });
+          }}
           onResetPartStartNode={handleResetPartStartNode}
           arrangeSequenceActive={arrangeSequenceActive}
           arrangePickedOrder={arrangePickedOrder}
           onToggleArrangeSequence={handleToggleArrangeSequence}
           onArrangePickPart={handleArrangePickPart}
           onResetPartOrder={handleResetPartOrder}
+          onSetPartStartEdgePoint={handleSetPartStartEdgePoint}
           onSetPartStartNode={(pIdx, nIdx) => {
             if (!placedSheet) return;
             const placed = placedSheet.placed[pIdx];
             if (!placed) return;
-            const updates: Record<string, number> = { [`${groupKey}:${partStartPreferenceKey(placed.part)}`]: nIdx };
-            if (applyStartNodeToSimilar && activeGroup) {
-              const simKey = partStartSimilarityPreferenceKey(placed.part);
-              updates[`${groupKey}:similar:${simKey}`] = nIdx;
-              for (const cs of activeGroup.sheets) {
-                for (const c of cs.placed) {
-                  if (partStartSimilarityPreferenceKey(c.part) === simKey) {
-                    updates[`${groupKey}:${partStartPreferenceKey(c.part)}`] = nIdx;
+            pushUndo();
+            const exactKey = startPrefKeyForPart(groupKey, placed.part);
+            const simKey = startSimilarPrefKeyForPart(groupKey, placed.part);
+            updateCncState((prev) => {
+              const nextNodes = { ...(prev.startNodesByKey ?? {}), [exactKey]: nIdx };
+              const nextEdges = { ...(prev.startEdgePointsByKey ?? {}) };
+              delete nextEdges[exactKey];
+              if (applyStartNodeToSimilar && activeGroup) {
+                nextNodes[simKey] = nIdx;
+                delete nextEdges[simKey];
+                for (const cs of activeGroup.sheets) {
+                  for (const c of cs.placed) {
+                    if (partStartSimilarityPreferenceKey(c.part) === partStartSimilarityPreferenceKey(placed.part)) {
+                      const k = startPrefKeyForPart(groupKey, c.part);
+                      nextNodes[k] = nIdx;
+                      delete nextEdges[k];
+                    }
                   }
                 }
               }
-            }
-            setStartNodePreferences((cur) => ({ ...cur, ...updates }));
+              return { ...prev, startNodesByKey: nextNodes, startEdgePointsByKey: nextEdges };
+            });
           }}
           onSetPartPlacement={handleSetPartPlacement}
           onBeginPartDrag={handleBeginPartDrag}
@@ -5845,6 +5957,8 @@ export function CncTab({
                 partOrder={partOrder}
                 startNodesByPart={startNodesByPart}
                 defaultStartNodes={defaultStartNodes}
+                resolvedStartPointsByPart={resolvedStartPoints.byPart}
+                onResetAllStartPoints={handleResetAllStartPoints}
                 focusBoard={focusBoard}
                 onFocusBoard={setFocusBoard}
                 onResetPartStartNode={handleResetPartStartNode}

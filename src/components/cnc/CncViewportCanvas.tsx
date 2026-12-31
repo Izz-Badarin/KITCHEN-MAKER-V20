@@ -51,6 +51,7 @@ import type {
   CncOperationSpec,
   CncOperationType,
   CncPanelFace,
+  CncStartEdgePoint,
   CncWorkOffset,
   CncWorkflowMode,
   Groove,
@@ -60,6 +61,12 @@ import type {
 } from "../../types";
 import { effectiveRotDeg, isCncPlacementLocked, isSpareToeKickPart, placedOutline, transformLocalPoint, type PlacedPart, type RotDeg, type Sheet, type SheetPlacementAudit } from "../../lib/nesting";
 import { cncProfileStartNodePoints, cncRestoreProfileStartNodePoints, type CncSimMove } from "../../lib/gcode";
+import {
+  hitTestSheetPartEdge,
+  type EdgeHitTestResult,
+  type ResolvedPartStartPoint,
+  type StartSnapTargetKind,
+} from "../../lib/cutStartPoint";
 import type { Toolpath, WorkOrigin } from "../../lib/toolpath";
 import type { CncValidationReport } from "../../lib/cncValidation";
 import { generateOperationToolpaths, partCanonicalKey } from "../../lib/camEngine";
@@ -211,7 +218,12 @@ export function CncViewportCanvas({
   cutSequenceByPart,
   startNodesByPart,
   defaultStartNodes,
+  resolvedStartPointsByPart,
+  startEdgePointsByPart,
+  startPointMode = false,
+  onToggleStartPointMode,
   onSetPartStartNode,
+  onSetPartStartEdgePoint,
   onResetPartStartNode,
   onSetPartPlacement,
   onBeginPartDrag,
@@ -357,7 +369,12 @@ export function CncViewportCanvas({
   cutSequenceByPart: Map<number, number>;
   startNodesByPart: Record<number, number>;
   defaultStartNodes?: Record<number, number>;
+  resolvedStartPointsByPart?: Record<number, ResolvedPartStartPoint>;
+  startEdgePointsByPart?: Record<number, CncStartEdgePoint>;
+  startPointMode?: boolean;
+  onToggleStartPointMode?: () => void;
   onSetPartStartNode: (partIndex: number, nodeIndex: number) => void;
+  onSetPartStartEdgePoint?: (partIndex: number, edgePt: CncStartEdgePoint, info?: { snappedTo?: StartSnapTargetKind }) => void;
   onResetPartStartNode?: (partIndex: number) => void;
   onSetPartPlacement: (partIndex: number, x: number, y: number, opts?: { skipSnap?: boolean }) => boolean;
   onBeginPartDrag?: (partIndex: number) => void;
@@ -500,7 +517,24 @@ export function CncViewportCanvas({
     setInternalFullscreen(next);
   };
   const [hoveredEntity, setHoveredEntity] = useState<HoveredCadEntity>(null);
+  const [startEdgeHover, setStartEdgeHover] = useState<EdgeHitTestResult | null>(null);
   const [isPanning, setIsPanning] = useState(false);
+
+  useEffect(() => {
+    if (!startPointMode) setStartEdgeHover(null);
+  }, [startPointMode]);
+
+  useEffect(() => {
+    if (!startPointMode || !onToggleStartPointMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onToggleStartPointMode();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [startPointMode, onToggleStartPointMode]);
 
   // Movable / dockable floating status banner for Arrange Order & placement hints
   const [statusHudSide, setStatusHudSide] = useState<"left" | "right">(() => {
@@ -826,7 +860,7 @@ export function CncViewportCanvas({
     const isBackgroundLeft = event.button === 0 && event.target === event.currentTarget;
     if (!isMiddle && !isBackgroundLeft) return;
     if (mode === "point-to-point" && ptpTool !== "select" && !isMiddle) return;
-    if (clampAddMode && mode === "nesting" && !isMiddle) return;
+    if ((clampAddMode || startPointMode) && mode === "nesting" && !isMiddle) return;
     event.preventDefault();
     panState.current = {
       pointerId: event.pointerId,
@@ -1224,6 +1258,17 @@ export function CncViewportCanvas({
                   Reset TR→BL
                 </Btn>
               )}
+              {onToggleStartPointMode && (
+                <Btn
+                  size="sm"
+                  variant={startPointMode ? "warn" : "default"}
+                  className="w-full justify-center !py-1 text-[10px]"
+                  onClick={onToggleStartPointMode}
+                  title="Click any point on a part edge to set its exact cut start point (Esc to exit)"
+                >
+                  <Crosshair size={11} /> {startPointMode ? "Pick Edge… (Esc)" : "Start Point"}
+                </Btn>
+              )}
               {clampEditEnabled && onToggleEditHolesMode && (
                 <Btn
                   size="sm"
@@ -1488,6 +1533,17 @@ export function CncViewportCanvas({
               {arrangeSequenceActive && onResetPartOrder && (
                 <Btn size="sm" variant="ghost" className="!py-0.5 !px-1.5 text-[10px] whitespace-nowrap shrink-0" onClick={onResetPartOrder} title="Reset to Top-Right → Bottom-Left">
                   Reset TR→BL
+                </Btn>
+              )}
+              {onToggleStartPointMode && (
+                <Btn
+                  size="sm"
+                  variant={startPointMode ? "warn" : "default"}
+                  className="!py-0.5 !px-2 text-[10px] whitespace-nowrap shrink-0"
+                  onClick={onToggleStartPointMode}
+                  title="Click any point on a part edge to set its exact cut start point (Esc to exit)"
+                >
+                  <Crosshair size={11} /> {startPointMode ? "Pick Edge… (Esc)" : "Start Point"}
                 </Btn>
               )}
               {clampEditEnabled && onToggleEditHolesMode && (
@@ -2411,19 +2467,53 @@ export function CncViewportCanvas({
             viewBox={`0 0 ${SVG_W} ${SVG_H}`}
             preserveAspectRatio="xMidYMid meet"
             onPointerDown={beginCanvasPan}
-            onPointerMove={updateCanvasPan}
+            onPointerMove={(event) => {
+              updateCanvasPan(event);
+              if (startPointMode && placedSheet && mode === "nesting") {
+                const pt = clientToSheetMm(event.clientX, event.clientY);
+                if (pt) {
+                  const mmPerPx = baseScale > 0 ? Math.max(4, Math.min(20, 14 / (baseScale * Math.max(0.2, zoomRef.current)))) : 10;
+                  setStartEdgeHover(
+                    hitTestSheetPartEdge(placedSheet, profile, margin, pt, {
+                      maxHoverDistMm: Math.max(60, mmPerPx * 4),
+                      magneticThresholdMm: mmPerPx,
+                    }),
+                  );
+                }
+              }
+            }}
             onPointerUp={endCanvasPan}
             onPointerCancel={endCanvasPan}
             onClick={(event) => {
-              if (!clampAddMode || !onAddClampHole || !placedSheet) return;
-              if (event.button !== 0) return;
+              if (event.button !== 0 || !placedSheet) return;
+              if (startPointMode && onSetPartStartEdgePoint) {
+                const pt = clientToSheetMm(event.clientX, event.clientY);
+                if (!pt) return;
+                const mmPerPx = baseScale > 0 ? Math.max(4, Math.min(20, 14 / (baseScale * Math.max(0.2, zoomRef.current)))) : 10;
+                const hit = hitTestSheetPartEdge(placedSheet, profile, margin, pt, {
+                  maxHoverDistMm: Math.max(60, mmPerPx * 4),
+                  magneticThresholdMm: mmPerPx,
+                });
+                if (hit) {
+                  onSetPartStartEdgePoint(
+                    hit.partIndex,
+                    { t: hit.t, x: Math.round(hit.pointLocal[0] * 100) / 100, y: Math.round(hit.pointLocal[1] * 100) / 100 },
+                    { snappedTo: hit.snappedTo },
+                  );
+                }
+                return;
+              }
+              if (!clampAddMode || !onAddClampHole) return;
               const pt = clientToSheetMm(event.clientX, event.clientY);
               if (!pt) return;
               onAddClampHole(pt[0], pt[1]);
             }}
-            onPointerLeave={() => setHoveredEntity(null)}
+            onPointerLeave={() => {
+              setHoveredEntity(null);
+              if (startEdgeHover) setStartEdgeHover(null);
+            }}
             className={`block h-full w-full bg-[#e9e3d8] dark:bg-[#12110f] ${
-              arrangeSequenceActive || clampAddMode ? "cursor-crosshair" : isPanning ? "cursor-grabbing" : "cursor-grab"
+              arrangeSequenceActive || clampAddMode || startPointMode ? "cursor-crosshair" : isPanning ? "cursor-grabbing" : "cursor-grab"
             }`}
             role="img"
             aria-label={`1:1 CNC bed (${bedLayout.bedShort}×${bedLayout.bedLong}mm) and sheet ${placedSheet.index + 1} (${bedLayout.sheetW}×${bedLayout.sheetH}mm)`}
@@ -2431,6 +2521,15 @@ export function CncViewportCanvas({
             <defs>
               <marker id="start-arrow" markerWidth="6" markerHeight="6" refX="4.5" refY="3" orient="auto">
                 <path d="M0,0 L6,3 L0,6 Z" fill={PATH_COLORS.profile} />
+              </marker>
+              <marker id="start-arrow-auto" markerWidth="6" markerHeight="6" refX="4.5" refY="3" orient="auto">
+                <path d="M0,0 L6,3 L0,6 Z" fill="#10b981" />
+              </marker>
+              <marker id="start-arrow-manual" markerWidth="6" markerHeight="6" refX="4.5" refY="3" orient="auto">
+                <path d="M0,0 L6,3 L0,6 Z" fill="#f59e0b" />
+              </marker>
+              <marker id="start-arrow-default" markerWidth="6" markerHeight="6" refX="4.5" refY="3" orient="auto">
+                <path d="M0,0 L6,3 L0,6 Z" fill="#0ea5e9" />
               </marker>
               <linearGradient id="cnc-sheet-fill" x1="0%" y1="0%" x2="100%" y2="100%">
                 <stop offset="0%" stopColor={sheetPalette.bgStart} />
@@ -2868,12 +2967,12 @@ export function CncViewportCanvas({
                 return (
                   <g
                     key={`${placed.part.name}-${index}`}
-                    role={editHolesMode ? undefined : "button"}
-                    tabIndex={editHolesMode ? undefined : 0}
-                    pointerEvents={editHolesMode ? "none" : undefined}
+                    role={editHolesMode || startPointMode ? undefined : "button"}
+                    tabIndex={editHolesMode || startPointMode ? undefined : 0}
+                    pointerEvents={editHolesMode || startPointMode ? "none" : undefined}
                     opacity={editHolesMode ? 0.68 : undefined}
                     onPointerDown={(e) => {
-                      if (editHolesMode) return;
+                      if (editHolesMode || startPointMode) return;
                       beginPartDrag(e, index);
                     }}
                     onPointerMove={updatePartDrag}
@@ -3574,49 +3673,106 @@ export function CncViewportCanvas({
                 );
               })}
 
-              {/* 6. Profile Start Nodes & Cut Direction Arrows */}
+              {/* 6. Profile Start Nodes, Manual-Hole Auto-Snap Tethers & Cut Direction Arrows */}
               {paths
                 .filter((p) => visibleKinds.profile && p.kind === "profile" && p.points?.length && (toolFilter === "all" || p.toolNumber === toolFilter))
                 .map((path) => {
                   const ownerIndex = Number(path.id.match(/^part-(\d+)-/)?.[1] ?? 0) - 1;
-                  const requestedNode = startNodesByPart[ownerIndex] ?? 0;
-                  const points = path.closed ? cncProfileStartNodePoints(cncRestoreProfileStartNodePoints(path.points!, requestedNode)) : path.points!;
-                  const selectedNode = ((Math.trunc(requestedNode) % points.length) + points.length) % points.length;
-                  const start = points[selectedNode];
-                  const next = points[(selectedNode + 1) % points.length] ?? start;
+                  const resolved = resolvedStartPointsByPart?.[ownerIndex];
+                  const hasCustomEdge = Boolean(startEdgePointsByPart?.[ownerIndex]);
+                  const hasCustomNode = !hasCustomEdge && resolved?.source === "manual";
+                  const start = path.points![0];
+                  const next = path.points![1] ?? start;
+                  const segDx = next[0] - start[0];
+                  const segDy = next[1] - start[1];
+                  const segLen = Math.hypot(segDx, segDy);
+                  const arrowLen = segLen > 1 ? Math.min(48, Math.max(18, segLen * 0.25)) : 24;
+                  const ux = segLen > 1e-4 ? segDx / segLen : (resolved?.tangentSheet[0] ?? 1);
+                  const uy = segLen > 1e-4 ? segDy / segLen : (resolved?.tangentSheet[1] ?? 0);
                   const [sx0, sy0] = sxy(start[0], start[1]);
-                  const [sx1, sy1] = sxy(
-                    start[0] + (next[0] - start[0]) * 0.25,
-                    start[1] + (next[1] - start[1]) * 0.25,
-                  );
-                  const showNodes = focusBoard === ownerIndex;
-                  const showStart = focusBoard === null || focusBoard === ownerIndex;
-                  const endPt = points[selectedNode];
-                  const [ex0, ey0] = sxy(endPt[0], endPt[1]);
+                  const [sx1, sy1] = sxy(start[0] + ux * arrowLen, start[1] + uy * arrowLen);
+                  const showNodes = focusBoard === ownerIndex && !startPointMode;
+                  const showStart = focusBoard === null || focusBoard === ownerIndex || startPointMode || resolved?.source === "manual-hole-auto";
+                  const markerColor =
+                    resolved?.source === "manual-hole-auto"
+                      ? "#10b981"
+                      : resolved?.source === "manual" || hasCustomEdge || hasCustomNode
+                        ? "#f59e0b"
+                        : "#0ea5e9";
+                  const discreteNodePoints = path.closed && !hasCustomEdge && resolved?.source !== "manual-hole-auto"
+                    ? cncProfileStartNodePoints(cncRestoreProfileStartNodePoints(path.points!, startNodesByPart[ownerIndex] ?? 0))
+                    : path.closed
+                      ? cncProfileStartNodePoints(path.points!)
+                      : path.points!;
+                  const selectedNode = hasCustomEdge || resolved?.source === "manual-hole-auto"
+                    ? -1
+                    : ((Math.trunc(startNodesByPart[ownerIndex] ?? 0) % Math.max(1, discreteNodePoints.length)) + Math.max(1, discreteNodePoints.length)) % Math.max(1, discreteNodePoints.length);
+                  const [ex0, ey0] = sxy(start[0], start[1]);
                   return (
                     <g key={`start-${path.id}`}>
+                      {showStart && resolved?.source === "manual-hole-auto" && (resolved.anchorHoles ?? (resolved.anchorHole ? [resolved.anchorHole] : [])).map((ah, hi) => {
+                        const [hx, hy] = sxy(ah[0], ah[1]);
+                        return (
+                          <line
+                            key={`tether-${hi}`}
+                            x1={hx}
+                            y1={hy}
+                            x2={sx0}
+                            y2={sy0}
+                            stroke="#10b981"
+                            strokeWidth={1.35 * uiScale}
+                            strokeDasharray={`${4 * uiScale} ${3 * uiScale}`}
+                            strokeOpacity={0.85}
+                            pointerEvents="none"
+                          />
+                        );
+                      })}
                       {showStart && showDirectionArrows && (
                         <line
                           x1={sx0}
                           y1={sy0}
                           x2={sx1}
                           y2={sy1}
-                          stroke={PATH_COLORS.profile}
-                          strokeWidth={1.8 * uiScale}
-                          markerEnd="url(#start-arrow)"
+                          stroke={markerColor}
+                          strokeWidth={1.9 * uiScale}
+                          markerEnd={
+                            resolved?.source === "manual-hole-auto"
+                              ? "url(#start-arrow-auto)"
+                              : resolved?.source === "manual" || hasCustomEdge || hasCustomNode
+                                ? "url(#start-arrow-manual)"
+                                : "url(#start-arrow-default)"
+                          }
                           pointerEvents="none"
                         />
                       )}
                       {showStart && showEntryExit && (
-                        <circle
-                          cx={sx0}
-                          cy={sy0}
-                          r={4.2 * uiScale}
-                          fill={PATH_COLORS.profile}
-                          stroke={isDark ? "#fff7ed" : "#0f172a"}
-                          strokeWidth={1.2 * uiScale}
-                          pointerEvents="none"
-                        />
+                        resolved?.source === "manual" || hasCustomEdge || hasCustomNode ? (
+                          <polygon
+                            points={`${sx0},${sy0 - 5.2 * uiScale} ${sx0 + 5.2 * uiScale},${sy0} ${sx0},${sy0 + 5.2 * uiScale} ${sx0 - 5.2 * uiScale},${sy0}`}
+                            fill={markerColor}
+                            stroke={isDark ? "#0f172a" : "#ffffff"}
+                            strokeWidth={1.25 * uiScale}
+                            pointerEvents="none"
+                          >
+                            <title>Custom manual start point · click Reset to Auto</title>
+                          </polygon>
+                        ) : (
+                          <circle
+                            cx={sx0}
+                            cy={sy0}
+                            r={(resolved?.source === "manual-hole-auto" ? 4.8 : 4) * uiScale}
+                            fill={markerColor}
+                            stroke={isDark ? "#0f172a" : "#ffffff"}
+                            strokeWidth={1.25 * uiScale}
+                            pointerEvents="none"
+                          >
+                            <title>
+                              {resolved?.source === "manual-hole-auto"
+                                ? "Auto: snapped to nearest edge for manual clamp hole"
+                                : "Default short-edge start point"}
+                            </title>
+                          </circle>
+                        )
                       )}
                       {showStart && showEntryExit && !path.closed && (
                         <rect
@@ -3630,7 +3786,7 @@ export function CncViewportCanvas({
                           pointerEvents="none"
                         />
                       )}
-                      {showNodes && points.map((pt, nodeIdx) => {
+                      {showNodes && discreteNodePoints.map((pt, nodeIdx) => {
                         const [nx, ny] = sxy(pt[0], pt[1]);
                         return (
                           <circle
@@ -3638,7 +3794,7 @@ export function CncViewportCanvas({
                             cx={nx}
                             cy={ny}
                             r={(nodeIdx === selectedNode ? 4.5 : 3.2) * uiScale}
-                            fill={nodeIdx === selectedNode ? PATH_COLORS.profile : isDark ? "#0f172a" : "#ffffff"}
+                            fill={nodeIdx === selectedNode ? markerColor : isDark ? "#0f172a" : "#ffffff"}
                             stroke={nodeIdx === selectedNode ? "#fff7ed" : "#fbbf24"}
                             strokeWidth={1.2 * uiScale}
                             className="cursor-pointer"
@@ -3653,6 +3809,37 @@ export function CncViewportCanvas({
                     </g>
                   );
                 })}
+              {/* Live magnetic edge hover preview in Start Point mode */}
+              {startPointMode && startEdgeHover && (() => {
+                const [hx, hy] = sxy(startEdgeHover.pointSheet[0], startEdgeHover.pointSheet[1]);
+                const [tx, ty] = sxy(
+                  startEdgeHover.pointSheet[0] + startEdgeHover.tangentSheet[0] * 36,
+                  startEdgeHover.pointSheet[1] + startEdgeHover.tangentSheet[1] * 36,
+                );
+                return (
+                  <g pointerEvents="none">
+                    <line
+                      x1={hx}
+                      y1={hy}
+                      x2={tx}
+                      y2={ty}
+                      stroke="#f59e0b"
+                      strokeWidth={2.2 * uiScale}
+                      markerEnd="url(#start-arrow-manual)"
+                    />
+                    <circle
+                      cx={hx}
+                      cy={hy}
+                      r={(startEdgeHover.snappedTo === "edge" ? 5.2 : 6.6) * uiScale}
+                      fill="#f59e0b"
+                      fillOpacity={0.35}
+                      stroke="#f59e0b"
+                      strokeWidth={2 * uiScale}
+                    />
+                    <circle cx={hx} cy={hy} r={2.4 * uiScale} fill="#ffffff" />
+                  </g>
+                );
+              })()}
 
               {/* Holding Tabs */}
               {tabMarkers.map(({ id, point }) => {
@@ -3914,15 +4101,15 @@ export function CncViewportCanvas({
                   ? <><Lock size={10} /> Locked</>
                   : <><Unlock size={10} /> Lock Part</>}
               </Btn>
-              {onResetPartStartNode && defaultStartNodes && startNodesByPart[focusBoard] !== defaultStartNodes[focusBoard] && (
+              {onResetPartStartNode && (Boolean(startEdgePointsByPart?.[focusBoard]) || resolvedStartPointsByPart?.[focusBoard]?.source === "manual" || (defaultStartNodes && startNodesByPart[focusBoard] !== defaultStartNodes[focusBoard])) && (
                 <Btn
                   size="sm"
-                  variant="default"
+                  variant="warn"
                   className="!py-0.5 !px-1.5 text-[10px]"
                   onClick={() => onResetPartStartNode(focusBoard)}
-                  title="Snap start cut point to the midpoint of the part's bottom-most edge"
+                  title="Clear custom start point and restore automatic clamp-hole snap or short-edge default"
                 >
-                  Bottom Midpoint
+                  <RotateCcw size={10} /> Reset to Auto
                 </Btn>
               )}
               <Btn size="sm" variant="ghost" className="!py-0.5 !px-1 text-[10px]" onClick={() => onFocusBoard(null)}>Clear Focus</Btn>

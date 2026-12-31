@@ -79,7 +79,8 @@
     "test:easyGap": "esbuild tests/easyGap.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyGap.cjs --log-level=warning && node .tmp/easyGap.cjs",
     "test:easySpaceBuilder": "esbuild tests/easySpaceBuilder.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easySpaceBuilder.cjs --log-level=warning && node .tmp/easySpaceBuilder.cjs",
     "test:easyKhazanaAudit": "esbuild tests/easyKhazanaAudit.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/easyKhazanaAudit.cjs --log-level=warning && node .tmp/easyKhazanaAudit.cjs",
-    "test:sheetPrepSync": "esbuild tests/sheetPrepSync.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/sheetPrepSync.cjs --log-level=warning && node .tmp/sheetPrepSync.cjs"
+    "test:sheetPrepSync": "esbuild tests/sheetPrepSync.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/sheetPrepSync.cjs --log-level=warning && node .tmp/sheetPrepSync.cjs",
+    "test:cutStartPoint": "esbuild tests/cutStartPoint.regression.test.ts --bundle --platform=node --format=esm --outfile=.tmp/cutStartPoint.mjs --log-level=warning && node .tmp/cutStartPoint.mjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

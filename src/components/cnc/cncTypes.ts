@@ -61,6 +61,8 @@ export interface CncHistorySnapshot {
   customOperations: Record<string, CncOperationSpec[]>;
   lockedPlacements: Record<string, CncLockedPlacement>;
   partOrderBySheet: Record<string, number[]>;
+  startNodesByKey?: Record<string, number>;
+  startEdgePointsByKey?: Record<string, import("../../types").CncStartEdgePoint>;
   layoutBySheet?: Record<string, Record<number, { x: number; y: number }>>;
   manualSheetPlacements?: ManualSheetPlacementMap;
 }

@@ -52,6 +52,7 @@ import {
   type ResolvedJobTooling,
 } from "../../lib/atcTools";
 import { cncProfileStartNodePoints } from "../../lib/gcode";
+import type { ResolvedPartStartPoint } from "../../lib/cutStartPoint";
 import { partCanonicalKey } from "../../lib/camEngine";
 import { getCabinetTypeInfo } from "../../lib/workshopTypes";
 import { InfoTip } from "../InfoTip";
@@ -99,6 +100,8 @@ export function CncRightInspector({
   partOrder,
   startNodesByPart,
   defaultStartNodes,
+  resolvedStartPointsByPart,
+  onResetAllStartPoints,
   focusBoard,
   onFocusBoard,
   onMovePartOrder,
@@ -245,6 +248,8 @@ export function CncRightInspector({
   partOrder: number[];
   startNodesByPart: Record<number, number>;
   defaultStartNodes?: Record<number, number>;
+  resolvedStartPointsByPart?: Record<number, ResolvedPartStartPoint>;
+  onResetAllStartPoints?: () => void;
   focusBoard: number | null;
   onFocusBoard: (idx: number | null) => void;
   onMovePartOrder: (idx: number, delta: -1 | 1) => void;
@@ -1175,14 +1180,33 @@ export function CncRightInspector({
                           )}
                         </div>
                       )}
-                      {onResetPartStartNode && defaultStartNodes && startNodesByPart[focusBoard] !== defaultStartNodes[focusBoard] && (
-                        <div className="col-span-2 flex items-center justify-between pt-0.5">
-                          <span className="text-[10.5px] text-ink-300">Start point: N{(startNodesByPart[focusBoard] ?? 0) + 1}</span>
-                          <Btn size="sm" variant="ghost" className="!py-0.5 !px-2 text-[10.5px]" onClick={() => onResetPartStartNode(focusBoard)}>
-                            Reset Bottom Midpoint
-                          </Btn>
-                        </div>
-                      )}
+                      {onResetPartStartNode && (() => {
+                        const rStart = resolvedStartPointsByPart?.[focusBoard];
+                        const isManual = rStart?.source === "manual" || Boolean(defaultStartNodes && startNodesByPart[focusBoard] !== defaultStartNodes[focusBoard]);
+                        const isAutoHole = rStart?.source === "manual-hole-auto";
+                        if (!isManual && !isAutoHole && !onResetAllStartPoints) return null;
+                        return (
+                          <div className="col-span-2 flex flex-wrap items-center justify-between gap-1 pt-0.5">
+                            <span className="text-[10.5px] text-ink-300">
+                              Start:{" "}
+                              {isManual ? (
+                                <strong className="text-amber-600 dark:text-amber-300">
+                                  Custom{rStart ? ` (${Math.round(rStart.pointSheet[0])}, ${Math.round(rStart.pointSheet[1])})` : ` N${(startNodesByPart[focusBoard] ?? 0) + 1}`}
+                                </strong>
+                              ) : isAutoHole ? (
+                                <strong className="text-emerald-600 dark:text-emerald-300">Auto (clamp hole)</strong>
+                              ) : (
+                                <span>Default</span>
+                              )}
+                            </span>
+                            {isManual && (
+                              <Btn size="sm" variant="warn" className="!py-0.5 !px-2 text-[10.5px]" onClick={() => onResetPartStartNode(focusBoard)}>
+                                Reset to Auto
+                              </Btn>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })()}
