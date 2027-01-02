@@ -87,8 +87,11 @@ import {
   assignCabinetsToGroupWithNames,
   nextGroupCabinetName,
   nextGroupName,
+  nextGroupNumber,
   renameGroupPrefixOnCabinets,
   renumberCabinetsInGroup,
+  resolveGroupNumber,
+  setGroupNumber,
   stripGroupPrefix,
   type ViewGroupFilter,
 } from "./lib/cabinetGroups";
@@ -1896,11 +1899,23 @@ export default function App() {
               })),
             };
           });
-          showToast(`Deleted ${target.name}`, "warn", { actionLabel: "Undo", undoGlobal: true });
+          setPanels((prev) =>
+            prev.some((pn) => pn.linkedCabId === id)
+              ? prev.map((pn) => (pn.linkedCabId === id ? { ...pn, linkedCabId: null } : pn))
+              : prev,
+          );
+          const unlinkedCount = panels.filter((pn) => pn.linkedCabId === id).length;
+          showToast(
+            unlinkedCount > 0
+              ? `Deleted ${target.name} (${unlinkedCount} extra part${unlinkedCount === 1 ? "" : "s"} set to Free)`
+              : `Deleted ${target.name}`,
+            "warn",
+            { actionLabel: "Undo", undoGlobal: true },
+          );
         },
       });
     },
-    [cabinets, selectedId, showToast],
+    [cabinets, panels, selectedId, showToast],
   );
 
   const handleToggleCheckCabinet = useCallback((id: string) => {
@@ -1962,11 +1977,23 @@ export default function App() {
         }
         return next;
       });
+      const unlinkedCount = panels.filter((pn) => pn.linkedCabId && idSet.has(pn.linkedCabId)).length;
+      if (unlinkedCount > 0) {
+        setPanels((prev) =>
+          prev.map((pn) => (pn.linkedCabId && idSet.has(pn.linkedCabId) ? { ...pn, linkedCabId: null } : pn)),
+        );
+      }
       setCheckedCabinetIds(new Set());
       setCutListOnlyChecked(false);
-      showToast(`Deleted ${count} unit${count === 1 ? "" : "s"}`, "warn", { actionLabel: "Undo", undoGlobal: true });
+      showToast(
+        unlinkedCount > 0
+          ? `Deleted ${count} unit${count === 1 ? "" : "s"} (${unlinkedCount} extra part${unlinkedCount === 1 ? "" : "s"} set to Free)`
+          : `Deleted ${count} unit${count === 1 ? "" : "s"}`,
+        "warn",
+        { actionLabel: "Undo", undoGlobal: true },
+      );
     },
-    [cabinets, selectedId, showToast],
+    [cabinets, panels, selectedId, showToast],
   );
 
   const handleBulkChangeType = useCallback(
@@ -1998,20 +2025,22 @@ export default function App() {
     const newId = uid();
     const fallbackName = typeof customName === "string" ? customName.trim() : "";
     const existingNow = project.cabinetGroups ?? [];
+    const predictedNum = nextGroupNumber(existingNow);
     const predictedName = fallbackName || nextGroupName(existingNow);
     setProjectState((prev) => {
       const existing = prev.cabinetGroups ?? [];
+      const number = nextGroupNumber(existing);
       const name = fallbackName || nextGroupName(existing);
       return {
         ...prev,
         cabinetGroups: [
           ...existing,
-          { id: newId, name, collapsed: false, visible: true, order: existing.length },
+          { id: newId, name, number, collapsed: false, visible: true, order: number - 1 },
         ],
       };
     });
     setActiveGroupId(newId);
-    showToast(`Created ${predictedName}.`, "ok");
+    showToast(`Created #${predictedNum} ${predictedName}.`, "ok");
     return newId;
   }, [project.cabinetGroups, showToast]);
 
@@ -2021,14 +2050,30 @@ export default function App() {
     const oldName = project.cabinetGroups?.find((g) => g.id === groupId)?.name ?? "";
     setProjectState((prev) => ({
       ...prev,
-      cabinetGroups: (prev.cabinetGroups ?? []).map((g) =>
-        g.id === groupId ? { ...g, name: trimmed } : g,
+      cabinetGroups: (prev.cabinetGroups ?? []).map((g, idx) =>
+        g.id === groupId ? { ...g, name: trimmed, number: resolveGroupNumber(g, idx) } : g,
       ),
     }));
     if (oldName && oldName !== trimmed) {
       setCabinetsState((curr) => renameGroupPrefixOnCabinets(curr, groupId, oldName, trimmed));
     }
   }, [project.cabinetGroups]);
+
+  const handleChangeGroupNumber = useCallback(
+    (groupId: string, desiredNumber: number) => {
+      const existing = project.cabinetGroups ?? [];
+      const grp = existing.find((g) => g.id === groupId);
+      if (!grp || existing.length < 2) return;
+      const clamped = Math.max(1, Math.min(existing.length, Math.round(Number(desiredNumber))));
+      if (!Number.isFinite(clamped)) return;
+      setProjectState((prev) => ({
+        ...prev,
+        cabinetGroups: setGroupNumber(prev.cabinetGroups ?? [], groupId, clamped),
+      }));
+      showToast(`Moved "${grp.name}" to group #${clamped}.`, "ok");
+    },
+    [project.cabinetGroups, showToast],
+  );
 
   const handleRenumberGroup = useCallback(
     (groupId: string) => {
@@ -2130,13 +2175,25 @@ export default function App() {
             : c,
         ),
       );
+      const unlinkedCount = panels.filter((pn) => pn.groupId === groupId && !pn.linkedCabId).length;
+      if (unlinkedCount > 0) {
+        setPanels((prev) =>
+          prev.map((pn) => (pn.groupId === groupId ? { ...pn, groupId: null } : pn)),
+        );
+      }
       setActiveGroupId((prev) => (prev === groupId ? null : prev));
-      showToast("Deleted group (cabinets moved to Ungrouped).", "warn", {
-        actionLabel: "Undo",
-        undoGlobal: true,
-      });
+      showToast(
+        unlinkedCount > 0
+          ? `Deleted group (cabinets moved to Ungrouped; ${unlinkedCount} extra part${unlinkedCount === 1 ? "" : "s"} set to Free).`
+          : "Deleted group (cabinets moved to Ungrouped).",
+        "warn",
+        {
+          actionLabel: "Undo",
+          undoGlobal: true,
+        },
+      );
     },
-    [project.cabinetGroups, showToast],
+    [panels, project.cabinetGroups, showToast],
   );
 
   const handleAssignCabinetGroup = useCallback(
@@ -3414,6 +3471,8 @@ export default function App() {
         open={customPartModalOpen}
         settings={settings}
         editingPanel={editingCustomPanel}
+        groups={project.cabinetGroups ?? []}
+        cabinets={cabinets}
         onSave={(item, isEdit) => {
           setPanels((prev) => (isEdit ? prev.map((x) => (x.id === item.id ? item : x)) : [...prev, item]));
           setCustomPartModalOpen(false);
@@ -4291,10 +4350,9 @@ export default function App() {
         {/* BAND 2: Compact Workspace, Contextual Sub-tabs & Studio Tools */}
         <nav
           aria-label="Workbench navigation"
-          className="cad-toolbar justify-between flex-nowrap overflow-x-auto gap-1.5"
-          style={{ scrollbarWidth: "none" }}
+          className="cad-toolbar justify-between flex-wrap gap-x-2 gap-y-1 py-1"
         >
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex flex-wrap min-w-0 items-center gap-1">
             <div role="group" aria-label="Workspaces" className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-slate-200/75 p-0.5 dark:bg-white/[0.05]">
               {STAGES.map((workspace) => {
                 const active = stage === workspace.id;
@@ -4315,7 +4373,7 @@ export default function App() {
               })}
             </div>
             <div aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-slate-300 dark:bg-white/[0.12]" />
-            <div className="flex shrink-0 items-center gap-0.5">
+            <div className="flex flex-wrap min-w-0 items-center gap-0.5">
               {DOC_TABS.filter((tab) => tab.stage === stage).map((tab) => {
                 const active = activeDocId === tab.id;
                 return (
@@ -4349,7 +4407,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex flex-wrap shrink-0 items-center gap-1.5">
             <div className="inline-flex items-center gap-0.5">
               <button
                 type="button"
@@ -4461,10 +4519,9 @@ export default function App() {
           return (
             <nav
               aria-label="Production pipeline steps"
-              className="flex items-center justify-between gap-2 border-t border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-ink-900 px-2.5 sm:px-3 py-1 overflow-x-auto"
-              style={{ scrollbarWidth: "none" }}
+              className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-ink-900 px-2.5 sm:px-3 py-1"
             >
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex flex-wrap min-w-0 items-center gap-1">
                 {pipelineSteps.map((s, idx) => {
                   const isActive = s.num === activeNum;
                   const isDone = s.num < activeNum;
@@ -4658,6 +4715,7 @@ export default function App() {
             }}
             onCreateGroup={handleCreateGroup}
             onRenameGroup={handleRenameGroup}
+            onChangeGroupNumber={handleChangeGroupNumber}
             onRenumberGroup={handleRenumberGroup}
             onMarkGroupCut={handleMarkGroupCut}
             onToggleGroupCollapse={handleToggleGroupCollapse}

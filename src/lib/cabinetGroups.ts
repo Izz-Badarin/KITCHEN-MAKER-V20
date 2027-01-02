@@ -170,10 +170,101 @@ export function renumberCabinetsInGroup(
   return { cabinets: next, count };
 }
 
+export function resolveGroupNumber(
+  group: Pick<CabinetGroup, "number" | "order">,
+  fallbackIndex = 0,
+): number {
+  if (typeof group.number === "number" && Number.isFinite(group.number) && group.number >= 1) {
+    return Math.floor(group.number);
+  }
+  if (typeof group.order === "number" && Number.isFinite(group.order) && group.order >= 0) {
+    return Math.floor(group.order) + 1;
+  }
+  return Math.max(1, fallbackIndex + 1);
+}
+
+export function nextGroupNumber(existing: CabinetGroup[]): number {
+  const used = new Set<number>();
+  existing.forEach((g, idx) => {
+    used.add(resolveGroupNumber(g, idx));
+  });
+  let n = 1;
+  while (used.has(n)) n++;
+  return n;
+}
+
+export function formatGroupNumberLabel(
+  group: Pick<CabinetGroup, "name" | "number" | "order">,
+  fallbackIndex = 0,
+): string {
+  const num = resolveGroupNumber(group, fallbackIndex);
+  return `#${num} ${group.name}`;
+}
+
+export function setGroupNumber(
+  groups: CabinetGroup[],
+  groupId: string,
+  desiredNumber: number,
+): CabinetGroup[] {
+  if (!Array.isArray(groups) || groups.length === 0) return groups;
+  const sorted = getCabinetGroups({ name: "", cabinetGroups: groups } as ProjectInfo);
+  const currentIdx = sorted.findIndex((g) => g.id === groupId);
+  if (currentIdx < 0) return groups;
+  const rawNum = Math.round(Number(desiredNumber));
+  if (!Number.isFinite(rawNum)) return groups;
+  const targetIdx = Math.max(0, Math.min(sorted.length - 1, rawNum - 1));
+  if (targetIdx === currentIdx) {
+    return sorted.map((g, idx) =>
+      g.number === idx + 1 && g.order === idx ? g : { ...g, number: idx + 1, order: idx },
+    );
+  }
+  const reordered = [...sorted];
+  const [moved] = reordered.splice(currentIdx, 1);
+  reordered.splice(targetIdx, 0, moved);
+  return reordered.map((g, idx) => ({
+    ...g,
+    number: idx + 1,
+    order: idx,
+  }));
+}
+
 export function getCabinetGroups(project?: ProjectInfo | null): CabinetGroup[] {
   const raw = project?.cabinetGroups;
   if (!Array.isArray(raw)) return [];
-  return [...raw].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const indexed = raw.map((g, idx) => ({ g, idx }));
+  indexed.sort((a, b) => {
+    const aHasExplicit = typeof a.g.number === "number" && Number.isFinite(a.g.number) && a.g.number >= 1;
+    const bHasExplicit = typeof b.g.number === "number" && Number.isFinite(b.g.number) && b.g.number >= 1;
+    if (aHasExplicit && bHasExplicit && a.g.number !== b.g.number) {
+      return a.g.number! - b.g.number!;
+    }
+    const aNum = resolveGroupNumber(a.g, a.idx);
+    const bNum = resolveGroupNumber(b.g, b.idx);
+    if (aNum !== bNum) return aNum - bNum;
+    const aOrd = a.g.order ?? a.idx;
+    const bOrd = b.g.order ?? b.idx;
+    if (aOrd !== bOrd) return aOrd - bOrd;
+    return a.idx - b.idx;
+  });
+  const usedNumbers = new Set<number>();
+  for (const { g } of indexed) {
+    if (typeof g.number === "number" && Number.isFinite(g.number) && g.number >= 1) {
+      usedNumbers.add(Math.floor(g.number));
+    }
+  }
+  let nextFallback = 1;
+  return indexed.map(({ g, idx }) => {
+    if (typeof g.number === "number" && Number.isFinite(g.number) && g.number >= 1) {
+      return g;
+    }
+    let candidate = resolveGroupNumber(g, idx);
+    if (usedNumbers.has(candidate)) {
+      while (usedNumbers.has(nextFallback)) nextFallback++;
+      candidate = nextFallback;
+    }
+    usedNumbers.add(candidate);
+    return { ...g, number: candidate };
+  });
 }
 
 export function buildGroupByIdMap(groups?: CabinetGroup[] | null): Map<string, CabinetGroup> {
@@ -188,15 +279,20 @@ export function buildGroupByIdMap(groups?: CabinetGroup[] | null): Map<string, C
 export function buildGroupNameByCabId(
   cabs: Cabinet[],
   groups?: CabinetGroup[] | null,
-): Map<string, { groupId: string; groupName: string }> {
-  const out = new Map<string, { groupId: string; groupName: string }>();
+): Map<string, { groupId: string; groupName: string; groupNumber: number }> {
+  const out = new Map<string, { groupId: string; groupName: string; groupNumber: number }>();
   if (!groups || groups.length === 0) return out;
-  const byId = buildGroupByIdMap(groups);
+  const normalized = getCabinetGroups({ name: "", cabinetGroups: groups } as ProjectInfo);
+  const byId = buildGroupByIdMap(normalized);
   for (const cab of cabs) {
     if (!cab.groupId) continue;
     const grp = byId.get(cab.groupId);
     if (grp) {
-      out.set(cab.id, { groupId: grp.id, groupName: grp.name });
+      out.set(cab.id, {
+        groupId: grp.id,
+        groupName: grp.name,
+        groupNumber: resolveGroupNumber(grp),
+      });
     }
   }
   return out;
@@ -213,7 +309,7 @@ export function stampPartGroups(
   return parts.map((p) => {
     const info = byCab.get(p.cabId);
     if (!info) return p;
-    return { ...p, groupId: info.groupId, groupName: info.groupName };
+    return { ...p, groupId: info.groupId, groupName: info.groupName, groupNumber: info.groupNumber };
   });
 }
 
@@ -239,7 +335,7 @@ export function filterVisibleCabinets(
 
 export function nextGroupName(existing: CabinetGroup[]): string {
   const names = new Set(existing.map((g) => g.name.trim().toLowerCase()));
-  let n = existing.length + 1;
+  let n = nextGroupNumber(existing);
   while (names.has(`group ${n}`)) n++;
   return `Group ${n}`;
 }

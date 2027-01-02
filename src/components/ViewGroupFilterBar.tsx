@@ -1,6 +1,6 @@
 import { Eye, EyeOff, Filter } from "lucide-react";
 import type { Cabinet, CabinetGroup } from "../types";
-import type { ViewGroupFilter } from "../lib/cabinetGroups";
+import { formatGroupNumberLabel, resolveGroupNumber, type ViewGroupFilter } from "../lib/cabinetGroups";
 
 export function ViewGroupFilterBar({
   cabinets,
@@ -47,11 +47,11 @@ export function ViewGroupFilterBar({
             {ungroupedCount > 0 && (
               <option value="__ungrouped__">Ungrouped ({ungroupedCount})</option>
             )}
-            {groups.map((g) => {
+            {groups.map((g, idx) => {
               const count = cabinets.filter((c) => c.groupId === g.id).length;
               return (
                 <option key={g.id} value={g.id}>
-                  {g.name} ({count})
+                  {formatGroupNumberLabel(g, idx)} ({count})
                 </option>
               );
             })}
@@ -83,15 +83,16 @@ export function ViewGroupFilterBar({
             </button>
           )}
           <div className="flex flex-wrap items-center gap-1">
-            {groups.map((g) => {
+            {groups.map((g, idx) => {
               const isVis = g.visible !== false;
+              const num = resolveGroupNumber(g, idx);
               const count = cabinets.filter((c) => c.groupId === g.id).length;
               return (
                 <button
                   key={g.id}
                   type="button"
                   onClick={() => onToggleGroupVisible(g.id)}
-                  title={isVis ? `Hide ${g.name} in views` : `Show ${g.name} in views`}
+                  title={isVis ? `Hide #${num} ${g.name} in views` : `Show #${num} ${g.name} in views`}
                   className={`inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-0.5 text-[10.5px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isVis
                       ? "border-slate-300/80 bg-white text-ink-200 hover:border-sky-400/60 dark:border-white/[0.12] dark:bg-white/[0.04] dark:text-ink-200"
@@ -99,6 +100,7 @@ export function ViewGroupFilterBar({
                   }`}
                 >
                   {isVis ? <Eye size={10} /> : <EyeOff size={10} />}
+                  <span className="font-mono text-[9.5px] font-bold tabular-nums opacity-75">#{num}</span>
                   <span>{g.name}</span>
                   <span className="font-mono tabular-nums text-[9.5px] opacity-70">{count}</span>
                 </button>

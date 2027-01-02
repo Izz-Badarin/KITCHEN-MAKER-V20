@@ -301,7 +301,7 @@ assert.equal(qarnawiBatchRangeLabel(35), "30-39");
 
 // <= 20 sheets -> flat inside material folder
 assert.equal(buildQarnawiCncArchivePath("plywood", 1, 20, "S1.TXT"), "polybords/S1.TXT");
-assert.equal(buildQarnawiCncArchivePath("back", 5, 12, "B5.TXT"), "vanner back/B5.TXT");
+assert.equal(buildQarnawiCncArchivePath("back", 5, 12, "B5.TXT"), "Back Vanner/B5.TXT");
 assert.equal(buildQarnawiCncArchivePath("mdf", 3, 8, "M3.TXT"), "MDF/M3.TXT");
 
 // > 20 sheets -> batch range subfolders per material independently
@@ -309,7 +309,7 @@ assert.equal(buildQarnawiCncArchivePath("plywood", 1, 21, "S1.TXT"), "polybords/
 assert.equal(buildQarnawiCncArchivePath("plywood", 9, 21, "S9.TXT"), "polybords/polybords 1-9/S9.TXT");
 assert.equal(buildQarnawiCncArchivePath("plywood", 10, 21, "S10.TXT"), "polybords/polybords 10-19/S10.TXT");
 assert.equal(buildQarnawiCncArchivePath("plywood", 21, 21, "S21.TXT"), "polybords/polybords 20-29/S21.TXT");
-assert.equal(buildQarnawiCncArchivePath("back", 22, 25, "B22.TXT"), "vanner back/vanner back 20-29/B22.TXT");
+assert.equal(buildQarnawiCncArchivePath("back", 22, 25, "B22.TXT"), "Back Vanner/Back Vanner 20-29/B22.TXT");
 assert.equal(buildQarnawiCncArchivePath("mdf", 30, 31, "M30.TXT"), "MDF/MDF 30-39/M30.TXT");
 
 const counted = countSheetsByMaterial([
@@ -325,7 +325,7 @@ const nestedZip = createZipArchive(
   [
     { name: "export-manifest.json", content: "{}" },
     { name: "polybords/polybords 1-9/S1.TXT", content: "G21\r\n" },
-    { name: "vanner back/B1.TXT", content: "G21\r\n" },
+    { name: "Back Vanner/B1.TXT", content: "G21\r\n" },
     { name: "MDF/M1.TXT", content: "G21\r\n" },
   ],
   { allowSubdirs: true },

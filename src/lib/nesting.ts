@@ -83,7 +83,7 @@ export function nestingPartsSig(parts: Part[]): string {
           .sort()
           .join(",")
       : "";
-    s += `${p.cabId}:${p.name}:${p.w}x${p.h}:${p.qty}:${p.material}:${p.matId ?? ""}:${p.thickness ?? ""}:${p.grain ? 1 : 0}:${p.noRotate ? 1 : 0}:${p.skipNest ? 1 : 0}:${bandCount}:${p.holes.length}:${p.grooves.length}:${p.drawerSlideLengthMm ?? ""}:${p.drawerSlideAxis ?? ""}:${p.drawerSlideGrooveOverhangMm ?? ""}:${miterSig}:${p.groupId ?? ""}:${p.groupName ?? ""}`;
+    s += `${p.cabId}:${p.name}:${p.w}x${p.h}:${p.qty}:${p.material}:${p.matId ?? ""}:${p.thickness ?? ""}:${p.grain ? 1 : 0}:${p.noRotate ? 1 : 0}:${p.skipNest ? 1 : 0}:${bandCount}:${p.holes.length}:${p.grooves.length}:${p.drawerSlideLengthMm ?? ""}:${p.drawerSlideAxis ?? ""}:${p.drawerSlideGrooveOverhangMm ?? ""}:${miterSig}:${p.groupId ?? ""}:${p.groupName ?? ""}:${p.groupNumber ?? ""}:${p.linkedCabId ?? ""}`;
     if (p.sizeOverride) {
       s += `:ov${p.sizeOverride.w}x${p.sizeOverride.h}`;
     }
@@ -4490,11 +4490,11 @@ export interface QarnawiGroupNestRule {
 }
 
 /**
- * Identifies extra / custom panels (`panel:*`) and ungrouped cabinet parts
- * that belong to the trailing Extra Parts bucket in group+extra modes.
+ * Identifies truly free extra / ungrouped parts (including unlinked `panel:*` custom parts)
+ * that belong to the free Extra Parts pool and fill leftover pockets in all group modes.
+ * Custom panels linked to a group or a grouped cabinet stay inside that group's bucket.
  */
 export function isExtraNestPart(p: Part): boolean {
-  if (p.cabId.startsWith("panel:")) return true;
   return !(p.groupId ?? "").trim() && !(p.groupName ?? "").trim();
 }
 
@@ -4582,18 +4582,19 @@ function isQarnawiSequentialGroupNest(S: Settings): boolean {
   return resolveQarnawiGroupNestMode(S) !== "mix";
 }
 
-function cabinetGroupBucketKey(p: Part): { key: string; label: string; isUngrouped: boolean } {
-  if (p.cabId.startsWith("panel:")) {
-    return { key: UNGROUPED_NEST_BUCKET_KEY, label: "Extra Parts", isUngrouped: true };
-  }
+function cabinetGroupBucketKey(p: Part): { key: string; label: string; number?: number; isUngrouped: boolean } {
   const name = (p.groupName ?? "").trim();
   const id = (p.groupId ?? "").trim();
   if (!id && !name) {
     return { key: UNGROUPED_NEST_BUCKET_KEY, label: "Extra Parts", isUngrouped: true };
   }
+  const num = typeof p.groupNumber === "number" && Number.isFinite(p.groupNumber) && p.groupNumber >= 1
+    ? Math.floor(p.groupNumber)
+    : undefined;
   return {
     key: id || `name:${name.toLowerCase()}`,
     label: name || id,
+    number: num,
     isUngrouped: false,
   };
 }
@@ -4601,6 +4602,7 @@ function cabinetGroupBucketKey(p: Part): { key: string; label: string; isUngroup
 interface CabinetGroupBucket {
   key: string;
   label: string;
+  number?: number;
   isUngrouped: boolean;
   parts: Part[];
   fill: "fill" | "no_fill";
@@ -4622,18 +4624,25 @@ function partitionPartsByCabinetGroup(
       bucket = {
         key: info.key,
         label: info.label,
+        number: info.number,
         isUngrouped: info.isUngrouped,
         parts: [],
         fill: rule.fill,
         extra: rule.extra,
       };
       map.set(info.key, bucket);
+    } else if (bucket.number === undefined && info.number !== undefined) {
+      bucket.number = info.number;
     }
     bucket.parts.push(p);
   }
   return [...map.values()].sort((a, b) => {
     if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
     if (a.extra !== b.extra) return a.extra ? 1 : -1;
+    const aHasNum = a.number !== undefined && Number.isFinite(a.number);
+    const bHasNum = b.number !== undefined && Number.isFinite(b.number);
+    if (aHasNum && bHasNum && a.number !== b.number) return a.number! - b.number!;
+    if (aHasNum !== bHasNum) return aHasNum ? -1 : 1;
     const byName = GROUP_NAME_COLLATOR.compare(a.label, b.label);
     if (byName !== 0) return byName;
     return a.key.localeCompare(b.key);
@@ -4872,14 +4881,14 @@ function finalizeSequentialWaveGroup(
   curItems: Item[],
   mode: QarnawiGroupNestMode,
 ): { pulledCount: number; updatedFuture: Item[][] | null } {
-  const allowExtraFillOnly = mode === "group_extra_no_fill" && !bucket.isUngrouped;
+  const allowExtraFillOnly = !bucket.isUngrouped && (mode === "group_extra_no_fill" || mode === "group_strict" || bucket.fill === "no_fill");
   const allowCrossGroupFill = bucket.fill === "fill" || allowExtraFillOnly;
   const modeTag =
     mode === "group_extra_no_fill"
       ? "grp-ext-nofill"
       : mode === "group_extra_fill"
         ? "grp-ext-fill"
-        : allowCrossGroupFill
+        : bucket.fill === "fill"
           ? "grp-seq"
           : "grp-only";
   const sheetRule: NonNullable<Sheet["groupNestRule"]> =
@@ -4888,20 +4897,25 @@ function finalizeSequentialWaveGroup(
       : mode === "group_extra_fill"
         ? "extra_fill"
         : bucket.extra
-          ? allowCrossGroupFill
+          ? bucket.fill === "fill"
             ? "extra_fill"
             : "extra_no_fill"
-          : allowCrossGroupFill
+          : bucket.fill === "fill"
             ? "fill"
             : "no_fill";
+  const bucketLabel = bucket.isUngrouped
+    ? "Extra Parts"
+    : bucket.number !== undefined
+      ? `#${bucket.number} ${bucket.label}`
+      : bucket.label;
   const sheetRuleLabel =
     mode === "group_extra_no_fill"
-      ? `${bucket.isUngrouped ? "Extra Parts" : bucket.label} · +Extra · No Fill`
+      ? `${bucketLabel} · +Extra · No Fill`
       : mode === "group_extra_fill"
-        ? `${bucket.isUngrouped ? "Extra Parts" : bucket.label} · +Extra · Fill`
-        : `${bucket.isUngrouped ? "Extra Parts" : bucket.label} · ${
+        ? `${bucketLabel} · +Extra · Fill`
+        : `${bucketLabel} · ${
             bucket.extra && !bucket.isUngrouped ? "Extra · " : ""
-          }${allowCrossGroupFill ? "Fill" : "No Fill"}`;
+          }${bucket.fill === "fill" ? "Fill" : "No Fill"}`;
 
   let optimizedWave = waveGroup;
   if (optimizedWave.sheets.length > 0) {
@@ -4975,10 +4989,9 @@ function sequentialStrategyLabel(
 
 /**
  * Selects eligible future bucket indices to pull into wave `gi`'s leftover pockets:
- *  - `group_extra_no_fill`: pulls ONLY from the Extra Parts (`__ungrouped__`) bucket — ZERO cross-group cabinet parts!
- *  - `group_extra_fill`: pulls from Extra Parts FIRST, then later cabinet groups.
- *  - `group_fill` / `group_extra`: pulls only from later `fill` waves (two-way isolation for `no_fill`).
- *  - `group_strict`: pulls nothing.
+ *  - Truly free Extra Parts (`__ungrouped__`) are eligible to fill leftover pockets in ALL group modes.
+ *  - `group_strict` / `group_extra_no_fill` / `no_fill` waves: pull ONLY from Extra Parts (`__ungrouped__`) — ZERO cross-group cabinet parts!
+ *  - `group_fill` / `group_extra_fill` / `fill` waves: pull from Extra Parts FIRST, then later `fill`-eligible cabinet groups (two-way isolation for `no_fill`).
  */
 function selectFillableFutureIndices(
   mode: QarnawiGroupNestMode,
@@ -4987,30 +5000,20 @@ function selectFillableFutureIndices(
   gi: number,
 ): number[] {
   const bucket = buckets[gi];
-  if (mode === "group_extra_no_fill") {
-    if (bucket.isUngrouped) return [];
-    const out: number[] = [];
-    for (let fj = gi + 1; fj < buckets.length; fj++) {
-      if (buckets[fj].isUngrouped && remainingByBucket[fj].length > 0) out.push(fj);
-    }
-    return out;
-  }
-  if (mode === "group_extra_fill") {
-    const extraIdxs: number[] = [];
-    const groupIdxs: number[] = [];
-    for (let fj = gi + 1; fj < buckets.length; fj++) {
-      if (remainingByBucket[fj].length === 0) continue;
-      if (buckets[fj].isUngrouped) extraIdxs.push(fj);
-      else groupIdxs.push(fj);
-    }
-    return [...extraIdxs, ...groupIdxs];
-  }
-  if (bucket.fill !== "fill") return [];
-  const out: number[] = [];
+  if (bucket.isUngrouped) return [];
+  const extraIdxs: number[] = [];
   for (let fj = gi + 1; fj < buckets.length; fj++) {
-    if (buckets[fj].fill === "fill" && remainingByBucket[fj].length > 0) out.push(fj);
+    if (buckets[fj].isUngrouped && remainingByBucket[fj].length > 0) extraIdxs.push(fj);
   }
-  return out;
+  if (mode === "group_strict" || mode === "group_extra_no_fill" || bucket.fill !== "fill") {
+    return extraIdxs;
+  }
+  const groupIdxs: number[] = [];
+  for (let fj = gi + 1; fj < buckets.length; fj++) {
+    if (buckets[fj].isUngrouped || remainingByBucket[fj].length === 0) continue;
+    if (mode === "group_extra_fill" || buckets[fj].fill === "fill") groupIdxs.push(fj);
+  }
+  return [...extraIdxs, ...groupIdxs];
 }
 
 function packSequentialByCabinetGroup(
@@ -10459,11 +10462,19 @@ export function stampGroupInstanceKeys(group: NestGroup): NestGroup {
   return {
     ...group,
     sheets: group.sheets.map((sheet) => {
-      const seenGroups = new Set<string>();
+      const seenGroups = new Map<string, number | undefined>();
       const placed = sheet.placed.map((pp) => {
         if (!pp.part.cabId.startsWith("spare:")) {
           const gName = (pp.part.groupName ?? "").trim();
-          if (gName) seenGroups.add(gName);
+          if (gName) {
+            const gNum = typeof pp.part.groupNumber === "number" && Number.isFinite(pp.part.groupNumber) && pp.part.groupNumber >= 1
+              ? Math.floor(pp.part.groupNumber)
+              : undefined;
+            const prev = seenGroups.get(gName);
+            if (!seenGroups.has(gName) || (prev === undefined && gNum !== undefined)) {
+              seenGroups.set(gName, gNum);
+            }
+          }
         }
         if (pp.instanceKey) return pp;
         const baseId = pp.part.canonicalId ?? nestingPartKey(pp.part);
@@ -10473,7 +10484,15 @@ export function stampGroupInstanceKeys(group: NestGroup): NestGroup {
       });
       const groupNames =
         seenGroups.size > 0
-          ? [...seenGroups].sort((a, b) => GROUP_NAME_COLLATOR.compare(a, b))
+          ? [...seenGroups.entries()]
+              .sort(([aName, aNum], [bName, bNum]) => {
+                const aHas = aNum !== undefined;
+                const bHas = bNum !== undefined;
+                if (aHas && bHas && aNum !== bNum) return aNum! - bNum!;
+                if (aHas !== bHas) return aHas ? -1 : 1;
+                return GROUP_NAME_COLLATOR.compare(aName, bName);
+              })
+              .map(([name, num]) => (num !== undefined ? `#${num} ${name}` : name))
           : undefined;
       return { ...sheet, placed, groupNames };
     }),

@@ -6,7 +6,7 @@ export const QARNAWI_CNC_ZIP_METHOD_ID = "method-mohammad-qarnawi";
 /** Material subfolders used in محمد القرناوي CNC ZIP exports. */
 export const QARNAWI_ZIP_MATERIAL_FOLDERS: Record<PartMaterial, string> = {
   plywood: "polybords",
-  back: "vanner back",
+  back: "Back Vanner",
   mdf: "MDF",
   glass: "glass",
 };
@@ -43,7 +43,7 @@ export function countSheetsByMaterial(
 
 /**
  * Build the archive path for one CNC sheet file under محمد القرناوي:
- * - Always inside its material folder (`polybords`, `vanner back`, or `MDF`).
+ * - Always inside its material folder (`polybords`, `Back Vanner`, or `MDF`).
  * - When that material has strictly > 20 sheets total, nests inside
  *   `<folder> 1-9/`, `<folder> 10-19/`, `<folder> 20-29/`, ...
  */

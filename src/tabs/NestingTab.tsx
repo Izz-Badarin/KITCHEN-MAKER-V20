@@ -16,7 +16,7 @@ import {
 import { emitToast } from "../lib/toast";
 import type { UndoRedoControls } from "../lib/projectHistory";
 import { buildMergeSpareToeKicksUpdate, buildMovePartToSheetUpdate, buildSwapPlacementUpdate, consumeSavedRemnant, DEFAULT_REMNANT_MIN_H, DEFAULT_REMNANT_MIN_W, filterSavedRemnants, findSwapCandidate, mergeDetectedRemnants, remnantLabelsHtml, remnantQtyOf } from "../lib/workshopSpeed";
-import { NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, NEST_SHIFT_HEADROOM_MM, QARNAWI_SPARE_METHOD_ID, UNGROUPED_NEST_BUCKET_KEY, applyManualPlacementsToGroups, applyManualSheetCutBit, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, compareNestGroups, computeSafeWholeSheetShift, computeSheetShiftSlack, deleteSheetToUnplacedInGroup, effectiveRotDeg, evaluateSheetPlacements, filterNestGroupsByMaterial, formatSheetBitReason, insertUnplacedPartsIntoGroup, isCncPlacementLocked, isNonRectPolygonPart, isSpareToeKickFillEnabled, isSpareToeKickPart, offsetPolygonOutward, planLargestPartBottomLeft, renestSingleSheetInGroup, resolveGroupNestRuleForBucket, resolveQarnawiGroupNestMode, resolveSheetCutParams, resolveSheetTargetSpacing, resolveSpareToeKickWidthMm, roundMm2, runNesting, nestingPartKey, nestingPartsSig, nestingSettingsSig, nestingMaterialGroupKey, nestingMaterialSortRank, partColor, placedDisplayOutline, placedFeaturePoint, grainAxisOnSheet, primeNestCache, solveManualMoveWithPush, verifyNestConservation, weightedGroupsAvgUtil, type NestGroup, type NestRunProgress, type PlacedPart, type PushedNeighborMove, type QarnawiGroupNestMode, type QarnawiGroupNestRule, type RotDeg, type Sheet } from "../lib/nesting";
+import { NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, NEST_SHIFT_HEADROOM_MM, QARNAWI_SPARE_METHOD_ID, UNGROUPED_NEST_BUCKET_KEY, applyManualPlacementsToGroups, applyManualSheetCutBit, auditSheetPlacementsDetailed, autoSpaceSheetPlacements, canonicalNestableParts, compareNestGroups, computeSafeWholeSheetShift, computeSheetShiftSlack, deleteSheetToUnplacedInGroup, effectiveRotDeg, evaluateSheetPlacements, filterNestGroupsByMaterial, formatSheetBitReason, insertUnplacedPartsIntoGroup, isCncPlacementLocked, isExtraNestPart, isNonRectPolygonPart, isSpareToeKickFillEnabled, isSpareToeKickPart, offsetPolygonOutward, planLargestPartBottomLeft, renestSingleSheetInGroup, resolveGroupNestRuleForBucket, resolveQarnawiGroupNestMode, resolveSheetCutParams, resolveSheetTargetSpacing, resolveSpareToeKickWidthMm, roundMm2, runNesting, nestingPartKey, nestingPartsSig, nestingSettingsSig, nestingMaterialGroupKey, nestingMaterialSortRank, partColor, placedDisplayOutline, placedFeaturePoint, grainAxisOnSheet, primeNestCache, solveManualMoveWithPush, verifyNestConservation, weightedGroupsAvgUtil, type NestGroup, type NestRunProgress, type PlacedPart, type PushedNeighborMove, type QarnawiGroupNestMode, type QarnawiGroupNestRule, type RotDeg, type Sheet } from "../lib/nesting";
 import { partCanonicalKey } from "../lib/camEngine";
 import { getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, subscribeSavedNesting, type SavedNestingSnapshot } from "../lib/savedNesting";
 import { buildCabinetCutStatusSummaries, buildRenestPlan, computeCutSheetDiff, deferUnplacedPartsFromGroups, emptyCutSheetState, filterGroupsForExport, filterManualPlacementsForFrozenSheets, hasPendingCutStageChanges, isFrozenPlacedPartKey, isReplacementPart, isSheetFrozen, isSheetKeyCut, isSheetKeyFrozen, mergeFrozenWithUncutGroups, normalizeCutSheetState, sheetKeyOf, skipNestSignature, toggleStagedCutSheet } from "../lib/cutSheets";
@@ -44,7 +44,7 @@ import {
   visualArrowToCanonDelta,
   type NestStepMode,
 } from "../lib/sheetMirror";
-import { getCabinetGroups } from "../lib/cabinetGroups";
+import { getCabinetGroups, resolveGroupNumber, setGroupNumber } from "../lib/cabinetGroups";
 import { useUiTheme } from "../lib/theme";
 import { FileArchive, Tags } from "lucide-react";
 import { useI18n } from "../lib/i18n";
@@ -3220,32 +3220,37 @@ export function NestingTab({
                   const groupMode = resolveQarnawiGroupNestMode(settings);
                   const modeHint =
                     groupMode === "group_strict"
-                      ? "Polyboard only: each cabinet group nests strictly on its own sheets with zero parts from other groups (spare toe-kick strips remain allowed). Veneer backs, MDF & other materials always mix."
+                      ? "Polyboard only: each cabinet group blocks other cabinet groups; free extra parts (and spare toe-kick strips) still fill leftover pockets. Veneer backs, MDF & other materials always mix."
                       : groupMode === "group_fill"
-                        ? "Polyboard only: packs Group 1 first, then fills leftover space on Group 1 sheets from Group 2+, and repeats. Veneer backs, MDF & other materials always mix."
+                        ? "Polyboard only: packs Group 1 first, fills leftover pockets with free extra parts first, then fills from Group 2+, and repeats. Veneer backs, MDF & other materials always mix."
                         : groupMode === "group_extra_fill"
-                          ? "Polyboard only: packs group-by-group, fills leftover pockets with Extra Parts first, then fills from later groups. Veneer backs, MDF & other materials always mix."
+                          ? "Polyboard only: packs group-by-group, fills leftover pockets with free Extra Parts first, then fills from later groups. Veneer backs, MDF & other materials always mix."
                           : groupMode === "group_extra_no_fill"
-                            ? "Polyboard only: each cabinet group blocks all other cabinet groups, while Extra Parts may still fill leftover pockets (spare toe-kick strips remain allowed). Veneer backs, MDF & other materials always mix."
+                            ? "Polyboard only: each cabinet group blocks all other cabinet groups, while free Extra Parts may still fill leftover pockets (spare toe-kick strips remain allowed). Veneer backs, MDF & other materials always mix."
                             : groupMode === "group_extra"
-                              ? "Polyboard only: custom per-group Fill / No Fill rules. Veneer backs, MDF & other materials always mix."
+                              ? "Polyboard only: custom per-group Fill / No Fill rules (free extra parts may fill leftover pockets on all waves). Veneer backs, MDF & other materials always mix."
                               : "Ignores cabinet group boundaries and mixes all parts freely for minimum sheets.";
 
                   const plyCountByBucket = new Map<string, number>();
                   const labelByBucket = new Map<string, string>();
-                  for (const g of projectGroups) {
+                  const numberByBucket = new Map<string, number>();
+                  projectGroups.forEach((g, idx) => {
                     plyCountByBucket.set(g.id, 0);
                     labelByBucket.set(g.id, g.name);
-                  }
+                    numberByBucket.set(g.id, resolveGroupNumber(g, idx));
+                  });
                   for (const p of uncutNestableParts) {
                     if (p.material !== "plywood") continue;
-                    const isExtra = p.cabId.startsWith("panel:") || (!(p.groupId ?? "").trim() && !(p.groupName ?? "").trim());
+                    const isExtra = isExtraNestPart(p);
                     const gId = (p.groupId ?? "").trim();
                     const gName = (p.groupName ?? "").trim();
                     const key = isExtra ? UNGROUPED_NEST_BUCKET_KEY : gId || `name:${gName.toLowerCase()}`;
                     plyCountByBucket.set(key, (plyCountByBucket.get(key) ?? 0) + p.qty);
                     if (!labelByBucket.has(key)) {
                       labelByBucket.set(key, key === UNGROUPED_NEST_BUCKET_KEY ? "Extra Parts" : gName || gId);
+                    }
+                    if (!isExtra && !numberByBucket.has(key) && typeof p.groupNumber === "number" && p.groupNumber >= 1) {
+                      numberByBucket.set(key, Math.floor(p.groupNumber));
                     }
                   }
                   const ruleRows = [...plyCountByBucket.entries()]
@@ -3256,6 +3261,7 @@ export function NestingTab({
                       return {
                         key: k,
                         label: labelByBucket.get(k) ?? k,
+                        number: isUngrouped ? undefined : numberByBucket.get(k),
                         isUngrouped,
                         partCount: cnt,
                         fill: rule.fill,
@@ -3265,6 +3271,10 @@ export function NestingTab({
                     .sort((a, b) => {
                       if (a.isUngrouped !== b.isUngrouped) return a.isUngrouped ? 1 : -1;
                       if (a.extra !== b.extra) return a.extra ? 1 : -1;
+                      const aHasNum = a.number !== undefined;
+                      const bHasNum = b.number !== undefined;
+                      if (aHasNum && bHasNum && a.number !== b.number) return a.number! - b.number!;
+                      if (aHasNum !== bHasNum) return aHasNum ? -1 : 1;
                       return a.label.localeCompare(b.label, undefined, { numeric: true, sensitivity: "base" });
                     });
 
@@ -3335,12 +3345,12 @@ export function NestingTab({
                               next === "mix"
                                 ? "Group Nest: Mix — ignores group boundaries for minimum sheets. Re-nest to apply."
                                 : next === "group_fill"
-                                  ? "Group Nest: Group fill — polyboard fills from later groups. Backs & MDF always mix. Re-nest to apply."
+                                  ? "Group Nest: Group fill — free extra parts fill first, then later groups. Backs & MDF always mix. Re-nest to apply."
                                   : next === "group_strict"
-                                    ? "Group Nest: Group no fill — polyboard groups strictly isolated. Backs & MDF always mix. Re-nest to apply."
+                                    ? "Group Nest: Group no fill — other cabinet groups blocked; free extra parts still fill open pockets. Backs & MDF always mix. Re-nest to apply."
                                     : next === "group_extra_fill"
-                                      ? "Group Nest: Group + extra part + fill — extra parts fill first, then later groups. Backs & MDF always mix. Re-nest to apply."
-                                      : "Group Nest: Group + extra part + no fill — extra parts may fill, other groups blocked. Backs & MDF always mix. Re-nest to apply.",
+                                      ? "Group Nest: Group + extra part + fill — free extra parts fill first, then later groups. Backs & MDF always mix. Re-nest to apply."
+                                      : "Group Nest: Group + extra part + no fill — free extra parts may fill, other groups blocked. Backs & MDF always mix. Re-nest to apply.",
                               "ok",
                             );
                           }}
@@ -3376,7 +3386,7 @@ export function NestingTab({
                       )}
 
                       {groupMode === "group_extra" && groupRulesOpen && (
-                        <div className="absolute left-0 top-full z-50 mt-1.5 w-[330px] rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-ink-900 shadow-xl p-2.5 text-[11.5px]">
+                        <div className="absolute left-0 top-full z-50 mt-1.5 w-[330px] max-w-[calc(100vw-2rem)] rounded-lg border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-ink-900 shadow-xl p-2.5 text-[11.5px]">
                           <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-white/[0.08]">
                             <span className="font-semibold text-ink-100">Polyboard Group Rules</span>
                             {ruleRows.length > 0 && (
@@ -3416,6 +3426,37 @@ export function NestingTab({
                                 >
                                   <div className="min-w-0 flex-1">
                                     <div className="flex items-center gap-1.5">
+                                      {row.number !== undefined && (
+                                        setProject && project && !row.isUngrouped && projectGroups.length > 1 && projectGroups.some((g) => g.id === row.key) ? (
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            max={projectGroups.length}
+                                            defaultValue={row.number}
+                                            key={`${row.key}-${row.number}`}
+                                            aria-label={`Order number for ${row.label}`}
+                                            title={`Change order number for ${row.label} (1–${projectGroups.length})`}
+                                            onBlur={(e) => {
+                                              const nextNum = Number.parseInt(e.target.value, 10);
+                                              if (!Number.isFinite(nextNum) || nextNum === row.number) {
+                                                e.target.value = String(row.number);
+                                                return;
+                                              }
+                                              const nextGroups = setGroupNumber(project.cabinetGroups ?? [], row.key, nextNum);
+                                              setProject({ ...project, cabinetGroups: nextGroups });
+                                              emitToast(`Moved "${row.label}" to group #${Math.max(1, Math.min(projectGroups.length, nextNum))}. Click Re-nest to apply.`, "ok");
+                                            }}
+                                            onKeyDown={(e) => {
+                                              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                                            }}
+                                            className="w-[34px] shrink-0 rounded border border-sky-500/40 bg-white dark:bg-ink-900 px-0.5 py-px text-center font-mono text-[9.5px] font-bold tabular-nums text-sky-800 dark:text-sky-200 outline-none focus:border-sky-500"
+                                          />
+                                        ) : (
+                                          <span className="shrink-0 rounded bg-sky-600/15 dark:bg-sky-400/20 px-1 font-mono text-[9.5px] font-bold tabular-nums text-sky-800 dark:text-sky-200">
+                                            #{row.number}
+                                          </span>
+                                        )
+                                      )}
                                       <span className="truncate font-medium text-ink-100" title={row.label}>
                                         {row.label}
                                       </span>
@@ -4525,17 +4566,45 @@ export function NestingTab({
           {setCutListOverrides && (
             <section className="border-b border-slate-200 dark:border-white/[0.07]" aria-label="Existing nesting part quantities">
               <div className="cad-prop-header">
-                <span>Added Standalone Panels ({addedPanelParts.length})</span>
+                <span>
+                  Custom Extra Parts ({addedPanelParts.length})
+                  {addedPanelParts.length > 0 && (() => {
+                    const freeCount = addedPanelParts.filter((pt) => isExtraNestPart(pt)).length;
+                    const linkedCount = addedPanelParts.length - freeCount;
+                    return (
+                      <span className="ml-1.5 font-mono text-[9.5px] font-normal text-ink-400">
+                        {freeCount} free{linkedCount > 0 ? ` · ${linkedCount} linked` : ""}
+                      </span>
+                    );
+                  })()}
+                </span>
               </div>
               {addedPanelParts.length > 0 ? (
                 <div className="max-h-48 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.05]">
                   {addedPanelParts.map((part) => {
                     const quantity = Math.max(1, Math.round(part.qty));
                     const id = partToggleId(part);
+                    const isFree = isExtraNestPart(part);
+                    const ownerLabel = part.linkedCabName
+                      ? part.linkedCabName
+                      : part.groupName
+                        ? `${part.groupNumber ? `#${part.groupNumber} ` : ""}${part.groupName}`
+                        : "Free";
                     return (
                       <div key={id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white dark:bg-ink-850">
                         <div className="min-w-0">
-                          <div className="truncate text-[11px] font-medium text-ink-100">{part.name}</div>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate text-[11px] font-medium text-ink-100">{part.name}</span>
+                            <span
+                              className={`shrink-0 rounded border px-1 py-px text-[9px] font-medium ${
+                                isFree
+                                  ? "border-slate-300/70 bg-slate-100/80 text-ink-400 dark:border-white/[0.1] dark:bg-white/[0.05]"
+                                  : "border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-200"
+                              }`}
+                            >
+                              {ownerLabel}
+                            </span>
+                          </div>
                           <div className="truncate text-[10px] font-mono tabular-nums text-ink-400">
                             {part.w}×{part.h}mm · {partMatName(settings, { material: part.material, matId: part.matId ?? null })}
                           </div>

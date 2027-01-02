@@ -1,6 +1,6 @@
 import { isCuttablePart } from "../types";
 import type { Banding, Cabinet, CabinetGroup, CabinetType, ColumnSpec, CoverPanel, CutoutGeometry, DrawerLengthParameters, DrawerSlideProfile, DrawerSpec, DoorSpec, MdfFinish, PanelItem, Part, ProjectInfo, RowSpec, Settings } from "../types";
-import { stampPartGroups } from "./cabinetGroups";
+import { getCabinetGroups, resolveGroupNumber, stampPartGroups } from "./cabinetGroups";
 import { archFrameArea, archPanelArea, archPanelOutline, makePartArch } from "./archPart";
 import { buildMiterPartsForProject } from "./miterDesigner";
 import {
@@ -3972,8 +3972,29 @@ export function applyManualRotation(parts: Part[], rot: RotationOverrides = {}):
  *  · MDF banding follows the finish (oak = banded, white = none); plywood is banded
  *  · grain lock: grain-bearing plywood; MDF only when oak (or an explicit PanelItem.grain)
  */
-export function generatePanelParts(panels: PanelItem[], S: Settings): Part[] {
+export function generatePanelParts(
+  panels: PanelItem[],
+  S: Settings,
+  cabs?: Cabinet[],
+  cabinetGroups?: CabinetGroup[] | null,
+): Part[] {
   const out: Part[] = [];
+  const cabById = new Map<string, Cabinet>();
+  if (Array.isArray(cabs)) {
+    for (const c of cabs) {
+      if (c && c.id) cabById.set(c.id, c);
+    }
+  }
+  const normalizedGroups =
+    cabinetGroups && cabinetGroups.length > 0
+      ? getCabinetGroups({ name: "", cabinetGroups } as ProjectInfo)
+      : [];
+  const groupById = new Map<string, { id: string; name: string; number: number }>();
+  normalizedGroups.forEach((g, idx) => {
+    if (g && g.id) {
+      groupById.set(g.id, { id: g.id, name: g.name, number: resolveGroupNumber(g, idx) });
+    }
+  });
   // cut-list part numbers ("P5", "P12" …) — duplicate numbers get auto suffixes
   const usedNumbers = new Set<string>();
   for (const pn of panels ?? []) {
@@ -4009,9 +4030,19 @@ export function generatePanelParts(panels: PanelItem[], S: Settings): Part[] {
         : mat === "back"
           ? `raw panel · veneer ${thk}mm`
           : `raw panel · plywood ${thk}mm · banding: LWLW`) + shapeNote;
+    const linkedCab = pn.linkedCabId ? cabById.get(pn.linkedCabId) : undefined;
+    const targetGroupId = linkedCab ? (linkedCab.groupId ?? null) : (pn.groupId ?? null);
+    const targetGroup = targetGroupId ? groupById.get(targetGroupId) : undefined;
+    const linkNote = linkedCab
+      ? ` · linked: ${linkedCab.name}`
+      : targetGroup
+        ? ` · group: #${targetGroup.number} ${targetGroup.name}`
+        : "";
     out.push({
       cabId: `panel:${pn.id}`,
-      cabName: "Panel",
+      cabName: linkedCab ? linkedCab.name : "Panel",
+      ...(targetGroup ? { groupId: targetGroup.id, groupName: targetGroup.name, groupNumber: targetGroup.number } : {}),
+      ...(linkedCab ? { linkedCabId: linkedCab.id, linkedCabName: linkedCab.name } : {}),
       name: numLabel ? `${numLabel} · ${baseName}` : baseName,
       w: Math.max(5, Math.round(finalW * 10) / 10),
       h: Math.max(5, Math.round(finalH * 10) / 10),
@@ -4027,7 +4058,7 @@ export function generatePanelParts(panels: PanelItem[], S: Settings): Part[] {
       shape: normPoly ? "poly" : "rect",
       outline: normPoly ? normPoly.outline : [],
       grain,
-      note: pack > 1 ? `${note} · pack ×${pack}` : note,
+      note: `${note}${pack > 1 ? ` · pack ×${pack}` : ""}${linkNote}`,
     });
   }
   return out;
@@ -4130,7 +4161,7 @@ export function allParts(
 ): Part[] {
   // panels are top-level project parts (oak MDF panel, plyboard panel, etc.) that sit
   // outside any cabinet — they flow through cut list / nesting / DXF / BOM like cabinet parts.
-  const panelParts = generatePanelParts(panels, S).map(rotatePartOnce);
+  const panelParts = generatePanelParts(panels, S, cabs, cabinetGroups).map(rotatePartOnce);
   const rotated = cabs.flatMap((c) => generateCabinetParts(c, S)).map(rotatePartOnce);
   // manual cut-list 90° rotation goes BEFORE grain lock and merging, so every
   // downstream consumer (cut list merge, nesting, DXF, drilling, reports)

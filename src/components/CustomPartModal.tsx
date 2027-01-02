@@ -10,7 +10,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { MdfFinish, PanelItem, PartMaterial, Settings } from "../types";
+import type { Cabinet, CabinetGroup, MdfFinish, PanelItem, PartMaterial, ProjectInfo, Settings } from "../types";
+import { formatGroupNumberLabel, getCabinetGroups, resolveGroupNumber } from "../lib/cabinetGroups";
 import { plyMaterialsOf, uid } from "../lib/defaults";
 import {
   buildPolygonFromSegments,
@@ -163,16 +164,24 @@ export function CustomPartModal({
   open,
   settings,
   editingPanel = null,
+  groups = [],
+  cabinets = [],
   onSave,
   onClose,
 }: {
   open: boolean;
   settings: Settings;
   editingPanel?: PanelItem | null;
+  groups?: CabinetGroup[];
+  cabinets?: Cabinet[];
   onSave: (item: PanelItem, isEdit: boolean) => void;
   onClose: () => void;
 }) {
   const plyOptions = useMemo(() => plyMaterialsOf(settings), [settings]);
+  const sortedGroups = useMemo(
+    () => getCabinetGroups({ name: "", cabinetGroups: groups } as ProjectInfo),
+    [groups],
+  );
   const [name, setName] = useState("");
   const [mat, setMat] = useState<PartMaterial>("plywood");
   const [matId, setMatId] = useState("");
@@ -181,6 +190,9 @@ export function CustomPartModal({
   const [qty, setQty] = useState("1");
   const [partNum, setPartNum] = useState("");
   const [grain, setGrain] = useState(false);
+  const [assignMode, setAssignMode] = useState<"free" | "group" | "cabinet">("free");
+  const [assignGroupId, setAssignGroupId] = useState("");
+  const [assignCabId, setAssignCabId] = useState("");
 
   const [preset, setPreset] = useState<ShapePresetId>("rect");
   const [isPolyMode, setIsPolyMode] = useState(false);
@@ -217,6 +229,21 @@ export function CustomPartModal({
       setRectH(String(Math.round(editingPanel.h || norm.d)));
       setSegments(outlineToSegments(norm.outline));
       setPreset(poly ? "chamfer-rect" : "rect");
+      const validCab = editingPanel.linkedCabId ? cabinets.find((c) => c.id === editingPanel.linkedCabId) : undefined;
+      const validGrp = editingPanel.groupId ? sortedGroups.find((g) => g.id === editingPanel.groupId) : undefined;
+      if (validCab) {
+        setAssignMode("cabinet");
+        setAssignCabId(validCab.id);
+        setAssignGroupId(validCab.groupId ?? "");
+      } else if (validGrp) {
+        setAssignMode("group");
+        setAssignGroupId(validGrp.id);
+        setAssignCabId("");
+      } else {
+        setAssignMode("free");
+        setAssignGroupId("");
+        setAssignCabId("");
+      }
     } else {
       setName("");
       setMat("plywood");
@@ -226,6 +253,9 @@ export function CustomPartModal({
       setQty("1");
       setPartNum("");
       setGrain(false);
+      setAssignMode("free");
+      setAssignGroupId("");
+      setAssignCabId("");
       setIsPolyMode(false);
       setPreset("rect");
       setRectW("600");
@@ -237,7 +267,7 @@ export function CustomPartModal({
     setEditorTab("canvas");
     setSelectedIdx(0);
     setError(null);
-  }, [open, editingPanel, settings.bodyThk]);
+  }, [open, editingPanel, settings.bodyThk, cabinets, sortedGroups]);
 
   useEffect(() => {
     if (!open) return;
@@ -455,6 +485,8 @@ export function CustomPartModal({
     if (!Number.isFinite(thkVal) || thkVal <= 0) return setError("Thickness must be greater than 0 mm.");
     if (!Number.isInteger(qtyVal) || qtyVal < 1) return setError("Quantity must be a whole number ≥ 1.");
     if (numVal !== null && (!Number.isInteger(numVal) || numVal < 1)) return setError("Part number must be a positive whole number.");
+    const resolvedGroupId = assignMode === "group" && assignGroupId ? assignGroupId : null;
+    const resolvedCabId = assignMode === "cabinet" && assignCabId ? assignCabId : null;
     if (!isPolyMode) {
       const w = Number(rectW);
       const h = Number(rectH);
@@ -477,6 +509,8 @@ export function CustomPartModal({
         plan: editingPanel?.plan ?? null,
         shape: "rect",
         outline: undefined,
+        groupId: resolvedGroupId,
+        linkedCabId: resolvedCabId,
       };
       onSave(item, Boolean(editingPanel));
       return;
@@ -500,6 +534,8 @@ export function CustomPartModal({
       plan: editingPanel?.plan ?? null,
       shape: "poly",
       outline: norm.outline,
+      groupId: resolvedGroupId,
+      linkedCabId: resolvedCabId,
     };
     onSave(item, Boolean(editingPanel));
   };
@@ -667,6 +703,100 @@ export function CustomPartModal({
               <input type="checkbox" className="chk" checked={grain} onChange={(e) => setGrain(e.target.checked)} />
               <span>Lock grain direction (no 90°/180° flip)</span>
             </label>
+
+            {/* Assignment: Free / Group / Specific Cabinet */}
+            <div className="space-y-1.5 rounded border border-slate-200 bg-slate-50/70 p-2 dark:border-white/[0.08] dark:bg-white/[0.03]">
+              <span className="block text-[10.5px] font-semibold uppercase tracking-wide text-ink-400">
+                Assignment
+              </span>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: "free", label: "Free", disabled: false },
+                    { id: "group", label: "Group", disabled: sortedGroups.length === 0 },
+                    { id: "cabinet", label: "Cabinet", disabled: cabinets.length === 0 },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={opt.disabled}
+                    onClick={() => {
+                      setAssignMode(opt.id);
+                      if (opt.id === "group" && !assignGroupId && sortedGroups[0]) {
+                        setAssignGroupId(sortedGroups[0].id);
+                      }
+                      if (opt.id === "cabinet" && !assignCabId && cabinets[0]) {
+                        setAssignCabId(cabinets[0].id);
+                      }
+                    }}
+                    title={
+                      opt.disabled
+                        ? opt.id === "group"
+                          ? "Create a group first in Project Explorer"
+                          : "Add a cabinet first to link an extra part to it"
+                        : undefined
+                    }
+                    className={`rounded border px-1.5 py-1 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                      assignMode === opt.id
+                        ? "border-sky-500 bg-sky-500/15 text-sky-900 dark:border-sky-400 dark:text-sky-100"
+                        : "border-slate-200 bg-white text-ink-300 hover:bg-slate-100 dark:border-white/[0.1] dark:bg-ink-900 dark:hover:bg-white/[0.05]"
+                    } disabled:cursor-not-allowed disabled:opacity-45`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {assignMode === "group" && sortedGroups.length > 0 && (
+                <select
+                  aria-label="Target group for extra part"
+                  className="inp w-full text-[11px]"
+                  value={assignGroupId}
+                  onChange={(e) => setAssignGroupId(e.target.value)}
+                >
+                  {sortedGroups.map((g, idx) => (
+                    <option key={g.id} value={g.id}>
+                      {formatGroupNumberLabel(g, idx)}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {assignMode === "cabinet" && cabinets.length > 0 && (
+                <select
+                  aria-label="Target cabinet for extra part"
+                  className="inp w-full text-[11px]"
+                  value={assignCabId}
+                  onChange={(e) => setAssignCabId(e.target.value)}
+                >
+                  {cabinets.map((c) => {
+                    const grpIdx = c.groupId ? sortedGroups.findIndex((g) => g.id === c.groupId) : -1;
+                    const grpTag = grpIdx >= 0 ? ` (#${resolveGroupNumber(sortedGroups[grpIdx], grpIdx)})` : "";
+                    return (
+                      <option key={c.id} value={c.id}>
+                        {c.name}{grpTag}
+                      </option>
+                    );
+                  })}
+                </select>
+              )}
+              <p className="text-[10px] leading-snug text-ink-400">
+                {assignMode === "free" && "Free extra part: fills leftover space on group sheets in every group nesting mode."}
+                {assignMode === "group" && (() => {
+                  const grpIdx = sortedGroups.findIndex((g) => g.id === assignGroupId);
+                  return grpIdx >= 0
+                    ? `Nests with ${formatGroupNumberLabel(sortedGroups[grpIdx], grpIdx)} and counts inside that group.`
+                    : "Select a group to nest this part with.";
+                })()}
+                {assignMode === "cabinet" && (() => {
+                  const cab = cabinets.find((c) => c.id === assignCabId);
+                  if (!cab) return "Select a cabinet to follow.";
+                  const grpIdx = cab.groupId ? sortedGroups.findIndex((g) => g.id === cab.groupId) : -1;
+                  return grpIdx >= 0
+                    ? `Follows ${cab.name} and nests inside ${formatGroupNumberLabel(sortedGroups[grpIdx], grpIdx)}.`
+                    : `Linked to ${cab.name} (currently ungrouped — fills leftover space in nesting).`;
+                })()}
+              </p>
+            </div>
 
             {/* Quick Shape Presets */}
             <div className="space-y-1.5 pt-1">

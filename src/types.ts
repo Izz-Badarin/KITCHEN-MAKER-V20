@@ -662,6 +662,10 @@ export interface PanelItem {
   shape?: "rect" | "poly";
   /** Closed normalized polygon vertices [x, y][] (mm, origin at 0,0) when shape === "poly". */
   outline?: [number, number][];
+  /** Optional linked project group id so this extra part nests with that group. null/undefined = free (unless linkedCabId is set). */
+  groupId?: string | null;
+  /** Optional linked cabinet id so this extra part follows that cabinet (and its group/number). null/undefined = not linked to a cabinet. */
+  linkedCabId?: string | null;
 }
 
 export interface FrozenCutPartEntry {
@@ -1072,6 +1076,8 @@ export interface CabinetGroup {
   collapsed?: boolean;
   /** Visibility in 2D and 3D views (default true) */
   visible?: boolean;
+  /** Persistent 1-based group number (kept even when renamed) */
+  number?: number;
   /** Optional sort order */
   order?: number;
 }
@@ -2403,6 +2409,10 @@ export interface Part {
   /** Optional parent project group id & name (propagated to cut lists, labels, nesting, DXF). */
   groupId?: string;
   groupName?: string;
+  groupNumber?: number;
+  /** Optional linked cabinet reference when an extra custom part is attached to a specific cabinet unit. */
+  linkedCabId?: string;
+  linkedCabName?: string;
   name: string;
   w: number;
   h: number;

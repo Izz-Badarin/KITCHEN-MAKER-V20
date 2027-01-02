@@ -32,7 +32,7 @@ import {
   X,
 } from "lucide-react";
 import type { Cabinet, CabinetType, PanelItem, ProjectInfo, Settings } from "../types";
-import { getCabinetGroups } from "../lib/cabinetGroups";
+import { formatGroupNumberLabel, getCabinetGroups, resolveGroupNumber } from "../lib/cabinetGroups";
 import { TYPE_META } from "../lib/defaults";
 import { appliedBackThickness, appliedFrontThickness, boxHeight, kickH, totalCabinetDepth, validateCabinet } from "../lib/model";
 import {
@@ -104,6 +104,7 @@ export function ProjectExplorer({
   onDeleteCustomPart,
   onCreateGroup,
   onRenameGroup,
+  onChangeGroupNumber,
   onRenumberGroup,
   onMarkGroupCut,
   onToggleGroupCollapse,
@@ -146,6 +147,7 @@ export function ProjectExplorer({
   onDeleteCustomPart?: (panelId: string) => void;
   onCreateGroup?: () => void;
   onRenameGroup?: (groupId: string, name: string) => void;
+  onChangeGroupNumber?: (groupId: string, nextNumber: number) => void;
   onRenumberGroup?: (groupId: string) => void;
   onMarkGroupCut?: (groupId: string) => void;
   onToggleGroupCollapse?: (groupId: string) => void;
@@ -167,6 +169,8 @@ export function ProjectExplorer({
   const [ungroupedCollapsed, setUngroupedCollapsed] = useState<boolean>(false);
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [editingGroupName, setEditingGroupName] = useState<string>("");
+  const [editingGroupNumId, setEditingGroupNumId] = useState<string | null>(null);
+  const [editingGroupNumValue, setEditingGroupNumValue] = useState<string>("");
   const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const projectGroups = useMemo(() => getCabinetGroups(project), [project]);
@@ -177,6 +181,15 @@ export function ProjectExplorer({
     if (trimmed && onRenameGroup) onRenameGroup(editingGroupId, trimmed);
     setEditingGroupId(null);
     setEditingGroupName("");
+  };
+  const commitGroupNumber = () => {
+    if (!editingGroupNumId) return;
+    const parsed = Number.parseInt(editingGroupNumValue.trim(), 10);
+    if (Number.isFinite(parsed) && parsed >= 1 && onChangeGroupNumber) {
+      onChangeGroupNumber(editingGroupNumId, parsed);
+    }
+    setEditingGroupNumId(null);
+    setEditingGroupNumValue("");
   };
   const [localChecked, setLocalChecked] = useState<Set<string>>(() => new Set());
   const checkedIds = externalCheckedIds ?? localChecked;
@@ -343,14 +356,14 @@ export function ProjectExplorer({
   return (
     <aside className="explorer-aside flex h-auto lg:h-full lg:min-h-0 lg:overflow-hidden shrink-0 flex-col border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-white/[0.08] bg-ink-900 dark:bg-[#0b121e]">
       {/* Dock Header */}
-      <div className="cad-pane-header">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className="cad-pane-header flex-wrap gap-1.5 !h-auto min-h-[34px] py-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <ListTree size={12} className="text-sky-600 dark:text-sky-400 shrink-0" />
           <span className="truncate font-semibold text-ink-200">
             {project.name || "Structure Explorer"}
           </span>
         </div>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
           {onOpenCustomBuilder && (
             <button
               type="button"
@@ -377,7 +390,7 @@ export function ProjectExplorer({
             type="button"
             onClick={onOpenWizard}
             title="Launch 3-step Guided Kitchen & Wardrobe Builder"
-            className="inline-flex items-center gap-1 rounded-[4px] bg-sky-600 dark:bg-sky-400 px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-slate-950 transition-colors hover:brightness-105"
+            className="inline-flex items-center gap-1 rounded-[4px] bg-sky-600 dark:bg-sky-400 px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-slate-950 whitespace-nowrap shrink-0 transition-colors hover:brightness-105"
           >
             <Sparkles size={11} />
             <span>Wizard</span>
@@ -386,7 +399,8 @@ export function ProjectExplorer({
             type="button"
             onClick={onToggleCollapse}
             title="Collapse sidebar"
-            className="hidden lg:inline-flex cad-toolbtn !p-1"
+            aria-label="Collapse sidebar"
+            className="hidden lg:inline-flex cad-toolbtn !p-1 shrink-0"
           >
             <PanelLeftClose size={13} />
           </button>
@@ -605,9 +619,9 @@ export function ProjectExplorer({
                       className="rounded-[4px] border border-sky-400/50 dark:border-sky-400/35 bg-white dark:bg-[#1e1b18] px-1.5 py-1 text-[11px] font-medium text-ink-100 outline-none"
                     >
                       <option value="">Move to group...</option>
-                      {projectGroups.map((g) => (
+                      {projectGroups.map((g, idx) => (
                         <option key={g.id} value={g.id}>
-                          {g.name}
+                          {formatGroupNumberLabel(g, idx)}
                         </option>
                       ))}
                       <option value="__ungrouped__">Ungrouped</option>
@@ -762,11 +776,11 @@ export function ProjectExplorer({
                     if (onAssignCabinetGroup && projectGroups.length > 0) {
                       items.push({ kind: "separator", id: `exp-sep-grp-${cab.id}` });
                       items.push({ kind: "label", id: `exp-lbl-grp-${cab.id}`, label: "Move to Group" });
-                      projectGroups.forEach((grp) => {
+                      projectGroups.forEach((grp, idx) => {
                         const inGroup = cab.groupId === grp.id;
                         items.push({
                           id: `exp-grp-${cab.id}-${grp.id}`,
-                          label: grp.name,
+                          label: formatGroupNumberLabel(grp, idx),
                           icon: <FolderKanban size={13} />,
                           checked: inGroup,
                           onSelect: () => onAssignCabinetGroup(cab.id, grp.id),
@@ -944,7 +958,8 @@ export function ProjectExplorer({
               };
               return (
                 <>
-                  {projectGroups.map((group) => {
+                  {projectGroups.map((group, groupIdx) => {
+                    const groupNum = resolveGroupNumber(group, groupIdx);
                     const items = filteredCabs.filter((c) => c.groupId === group.id);
                     const totalQty = items.reduce((sum, c) => sum + Math.max(1, c.qty ?? 1), 0);
                     const isCollapsed = group.collapsed ?? false;
@@ -976,6 +991,47 @@ export function ProjectExplorer({
                             >
                               {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
                             </button>
+                            {editingGroupNumId === group.id ? (
+                              <input
+                                type="number"
+                                min={1}
+                                max={Math.max(1, projectGroups.length)}
+                                autoFocus
+                                value={editingGroupNumValue}
+                                onChange={(e) => setEditingGroupNumValue(e.target.value)}
+                                onBlur={commitGroupNumber}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") commitGroupNumber();
+                                  else if (e.key === "Escape") {
+                                    setEditingGroupNumId(null);
+                                    setEditingGroupNumValue("");
+                                  }
+                                }}
+                                aria-label={`Order number for ${group.name}`}
+                                className="w-[38px] rounded border border-sky-500 bg-white dark:bg-[#0b121e] px-1 py-px text-center font-mono text-[10px] font-bold tabular-nums text-ink-100 outline-none shrink-0"
+                              />
+                            ) : onChangeGroupNumber && projectGroups.length > 1 ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingGroupNumId(group.id);
+                                  setEditingGroupNumValue(String(groupNum));
+                                }}
+                                aria-label={`Change order number for ${group.name} (currently #${groupNum})`}
+                                title={`Group #${groupNum} — click to change order number (1–${projectGroups.length})`}
+                                className="inline-flex min-w-[20px] items-center justify-center rounded bg-sky-600/15 dark:bg-sky-400/20 px-1 py-px font-mono text-[10px] font-bold tabular-nums text-sky-800 dark:text-sky-200 hover:bg-sky-500/25 hover:ring-1 hover:ring-sky-500/60 shrink-0 cursor-pointer transition-colors"
+                              >
+                                {groupNum}
+                              </button>
+                            ) : (
+                              <span
+                                className="inline-flex min-w-[18px] items-center justify-center rounded bg-sky-600/15 dark:bg-sky-400/20 px-1 py-px font-mono text-[10px] font-bold tabular-nums text-sky-800 dark:text-sky-200 shrink-0"
+                                title={`Group #${groupNum} (kept even when renamed)`}
+                              >
+                                {groupNum}
+                              </span>
+                            )}
                             {isRenaming ? (
                               <input
                                 autoFocus
@@ -1267,50 +1323,79 @@ export function ProjectExplorer({
             </div>
             {panels.length > 0 && (
               <div className="divide-y divide-slate-200/60 dark:divide-white/[0.04] pb-1">
-                {panels.map((pn) => (
-                  <div
-                    key={pn.id}
-                    className="group flex items-center justify-between gap-1.5 px-3 py-1.5 text-[11.5px] hover:bg-slate-50 dark:hover:bg-white/[0.03]"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 truncate font-medium text-ink-200">
-                        <span className="truncate">{pn.name}</span>
-                        {pn.shape === "poly" && (
-                          <span className="shrink-0 rounded border border-sky-500/35 bg-sky-500/10 px-1 text-[9.5px] font-semibold text-sky-700 dark:text-sky-300">
-                            Poly {pn.outline?.length ?? ""}
+                {panels.map((pn) => {
+                  const linkedCab = pn.linkedCabId ? cabinets.find((c) => c.id === pn.linkedCabId) : undefined;
+                  const resolvedGroupId = linkedCab ? (linkedCab.groupId ?? null) : (pn.groupId ?? null);
+                  const grpIdx = resolvedGroupId ? projectGroups.findIndex((g) => g.id === resolvedGroupId) : -1;
+                  const linkLabel = linkedCab
+                    ? linkedCab.name
+                    : grpIdx >= 0
+                      ? formatGroupNumberLabel(projectGroups[grpIdx], grpIdx)
+                      : "Free";
+                  const isLinked = Boolean(linkedCab) || grpIdx >= 0;
+                  return (
+                    <div
+                      key={pn.id}
+                      className="group flex items-center justify-between gap-1.5 px-3 py-1.5 text-[11.5px] hover:bg-slate-50 dark:hover:bg-white/[0.03]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0 font-medium text-ink-200">
+                          <span className="truncate">{pn.name}</span>
+                          {pn.shape === "poly" && (
+                            <span className="shrink-0 rounded border border-sky-500/35 bg-sky-500/10 px-1 text-[9.5px] font-semibold text-sky-700 dark:text-sky-300">
+                              Poly {pn.outline?.length ?? ""}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                          <span className="font-mono text-[10px] text-ink-400 tabular-nums whitespace-nowrap">
+                            {Math.round(pn.w)}×{Math.round(pn.h)}×{pn.thk} · {pn.pack ?? 1}×
                           </span>
+                          <span
+                            className={`max-w-full truncate rounded border px-1 py-px text-[9.5px] font-medium ${
+                              isLinked
+                                ? "border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-200"
+                                : "border-slate-300/70 bg-slate-100/80 text-ink-400 dark:border-white/[0.1] dark:bg-white/[0.05]"
+                            }`}
+                            title={
+                              linkedCab
+                                ? `Linked to cabinet ${linkedCab.name}${grpIdx >= 0 ? ` (${formatGroupNumberLabel(projectGroups[grpIdx], grpIdx)})` : " (ungrouped)"}`
+                                : grpIdx >= 0
+                                  ? `Linked to group ${formatGroupNumberLabel(projectGroups[grpIdx], grpIdx)}`
+                                  : "Free extra part — fills leftover space on group sheets in every mode"
+                            }
+                          >
+                            {linkLabel}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {onEditCustomPart && (
+                          <button
+                            type="button"
+                            onClick={() => onEditCustomPart(pn)}
+                            title={`Edit ${pn.name}`}
+                            aria-label={`Edit ${pn.name}`}
+                            className="rounded p-1 text-sky-700 hover:bg-sky-500/15 dark:text-sky-300"
+                          >
+                            <Pencil size={11} />
+                          </button>
+                        )}
+                        {onDeleteCustomPart && (
+                          <button
+                            type="button"
+                            onClick={() => onDeleteCustomPart(pn.id)}
+                            title={`Delete ${pn.name}`}
+                            aria-label={`Delete ${pn.name}`}
+                            className="rounded p-1 text-rose-600 hover:bg-rose-500/15 dark:text-rose-300"
+                          >
+                            <Trash2 size={11} />
+                          </button>
                         )}
                       </div>
-                      <div className="font-mono text-[10px] text-ink-400 tabular-nums">
-                        {Math.round(pn.w)}×{Math.round(pn.h)}×{pn.thk} · {pn.pack ?? 1}×
-                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      {onEditCustomPart && (
-                        <button
-                          type="button"
-                          onClick={() => onEditCustomPart(pn)}
-                          title={`Edit ${pn.name}`}
-                          aria-label={`Edit ${pn.name}`}
-                          className="rounded p-1 text-sky-700 hover:bg-sky-500/15 dark:text-sky-300"
-                        >
-                          <Pencil size={11} />
-                        </button>
-                      )}
-                      {onDeleteCustomPart && (
-                        <button
-                          type="button"
-                          onClick={() => onDeleteCustomPart(pn.id)}
-                          title={`Delete ${pn.name}`}
-                          aria-label={`Delete ${pn.name}`}
-                          className="rounded p-1 text-rose-600 hover:bg-rose-500/15 dark:text-rose-300"
-                        >
-                          <Trash2 size={11} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1409,13 +1494,13 @@ export function ProjectExplorer({
           </div>
 
           {/* Category Filter Tabs */}
-          <div className="flex items-center gap-0.5 border-b border-slate-200 dark:border-white/[0.08] px-1.5 py-1 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
+          <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 dark:border-white/[0.08] px-1.5 py-1">
             {CATALOG_CATEGORIES.map((c) => (
               <button
                 key={c.id}
                 type="button"
                 onClick={() => setCategory(c.id)}
-                className={`cad-toolbtn ${category === c.id ? "active" : ""}`}
+                className={`cad-toolbtn whitespace-nowrap shrink-0 ${category === c.id ? "active" : ""}`}
               >
                 {getCatalogCategoryLabel(c.id, lang)}
               </button>

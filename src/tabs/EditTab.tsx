@@ -1114,8 +1114,8 @@ export function EditTab({
       {/* RIGHT: Polyboard Docked Parametric Properties Inspector */}
       {!inspectorCollapsed && (
       <div className="flex min-w-0 min-h-0 flex-col lg:overflow-hidden border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-white/[0.08] bg-ink-900 dark:bg-[#0b121e]">
-        <div className="shrink-0 flex h-9 items-center justify-between gap-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#0b1322] px-2">
-          <div className="flex items-center gap-0.5 flex-1 min-w-0 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
+        <div className="shrink-0 flex flex-wrap min-h-9 items-center justify-between gap-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#0b1322] px-2 py-1">
+          <div className="flex flex-wrap items-center gap-0.5 flex-1 min-w-0">
             {([
               { id: "box", label: "Box" },
               { id: "divisions", label: "Divisions" },

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS, defaultPlyId, makeCabinet, migrateSettings } from "../src/lib/defaults";
 import { nestingCsv } from "../src/lib/export";
 import { generateCabinetParts, generatePanelParts } from "../src/lib/model";
-import { applyLargestPartBottomLeftInPlace, deleteSheetToUnplacedInGroup, grainAxisOnSheet, insertUnplacedPartsIntoGroup, isPolyboardMaterialKey, isSpareToeKickPart, isToeKickPart, layoutIsValid, nestingPartKey, nestingMaterialGroupKey, nestingSettingsSig, nestParts, nestSheetEdgeMargins, NEST_BOTTOM_LEFT_TARGET_MARGIN, NEST_MIN_EDGE_MARGIN_MM, NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, placedFeaturePoint, QARNAWI_SPARE_METHOD_ID, renestSingleSheetInGroup, resolveQarnawiGroupNestMode, runNesting, serializeQarnawiGroupNestRules, type NestRunProgress } from "../src/lib/nesting";
+import { applyLargestPartBottomLeftInPlace, deleteSheetToUnplacedInGroup, grainAxisOnSheet, insertUnplacedPartsIntoGroup, isPolyboardMaterialKey, isSpareToeKickPart, isToeKickPart, layoutIsValid, nestingPartKey, nestingPartsSig, nestingMaterialGroupKey, nestingSettingsSig, nestParts, nestSheetEdgeMargins, NEST_BOTTOM_LEFT_TARGET_MARGIN, NEST_MIN_EDGE_MARGIN_MM, NEST_ORIGIN_EDGE_CLEARANCE, NEST_OTHER_EDGE_CLEARANCE, placedFeaturePoint, QARNAWI_SPARE_METHOD_ID, renestSingleSheetInGroup, resolveQarnawiGroupNestMode, runNesting, serializeQarnawiGroupNestRules, type NestRunProgress } from "../src/lib/nesting";
 import type { Part, Settings } from "../src/types";
 
 const settings: Settings = {
@@ -970,6 +970,74 @@ void runNesting(lockedParts, { ...settings, maxSheets: 1 }, () => {}, () => fals
             assert.equal(exG4.placed.filter((p) => p.part.groupId !== "g4").length, 0, "Extra No Fill G4 sheet contains only G4 parts");
             // Wave order: primary (g1, g2) come before extra (g3, g4)
             assert.ok(exG1.index < exG3.index && exG2.index < exG3.index && exG2.index < exG4.index, "extra waves follow primary waves");
+
+            // 5b) Persistent groupNumber (1..n) controls nesting order even when names sort alphabetically opposite
+            const renamedOrderParts: Part[] = [
+              gPart("Alpha-Big", 1500, 1100, "g-two", "Alpha", { groupNumber: 2 }),
+              gPart("Alpha-Small", 400, 300, "g-two", "Alpha", { groupNumber: 2 }),
+              gPart("Zebra-Main", 1400, 1100, "g-one", "Zebra", { groupNumber: 1 }),
+            ];
+            for (const mode of ["group_fill", "group_strict"] as const) {
+              const ordRes = nestParts(renamedOrderParts, { ...qBase, qarnawiGroupNestMode: mode });
+              assert.equal(ordRes[0].sheets[0].groupNestBucketKey, "g-one", `${mode}: group #1 (Zebra) MUST nest on Sheet 1 before group #2 (Alpha)`);
+              assert.ok(
+                ordRes[0].sheets[0].groupNestRuleLabel?.startsWith("#1 Zebra"),
+                `${mode}: Sheet 1 rule label should show #1 Zebra, got ${ordRes[0].sheets[0].groupNestRuleLabel}`,
+              );
+              const secondSheet = ordRes[0].sheets.find((s) => s.groupNestBucketKey === "g-two")!;
+              assert.ok(secondSheet && secondSheet.index > ordRes[0].sheets[0].index, `${mode}: group #2 (Alpha) follows group #1`);
+            }
+
+            // 5c) Free extra parts fill leftover pockets in ALL group modes (including group_strict & group_extra no_fill),
+            //     while group-linked custom panels stay inside their assigned group & update nestingPartsSig.
+            const freeVsLinkedParts: Part[] = [
+              gPart("G1-Main", 1400, 1100, "g1", "Group 1", { groupNumber: 1 }),
+              gPart("G2-Big", 1500, 1100, "g2", "Group 2", { groupNumber: 2 }),
+              gPart("G2-Small", 400, 300, "g2", "Group 2", { groupNumber: 2 }),
+              {
+                ...part("Free-Extra-Small", 450, 300),
+                cabId: "panel:free-1",
+                cabName: "Panel",
+                matId: qBase.defaultPlyId,
+              },
+              {
+                ...part("Linked-G2-Panel", 380, 260),
+                cabId: "panel:linked-g2",
+                cabName: "Panel",
+                groupId: "g2",
+                groupName: "Group 2",
+                groupNumber: 2,
+                matId: qBase.defaultPlyId,
+              },
+            ];
+            for (const mode of ["group_strict", "group_fill", "group_extra_fill", "group_extra_no_fill", "group_extra"] as const) {
+              const resAll = nestParts(freeVsLinkedParts, {
+                ...qBase,
+                qarnawiGroupNestMode: mode,
+                qarnawiGroupNestRules: { g1: { fill: "no_fill" }, g2: { fill: "no_fill" } },
+              });
+              const g1Sheet = resAll[0].sheets.find((s) => s.groupNestBucketKey === "g1")!;
+              assert.ok(g1Sheet, `${mode}: produces G1 sheet`);
+              assert.ok(
+                g1Sheet.placed.some((p) => p.part.name === "Free-Extra-Small"),
+                `${mode}: free extra part fills leftover space on Group 1 sheet`,
+              );
+              if (mode === "group_strict" || mode === "group_extra_no_fill" || mode === "group_extra") {
+                assert.equal(
+                  g1Sheet.placed.filter((p) => p.part.groupId === "g2").length,
+                  0,
+                  `${mode}: blocks BOTH G2 cabinet parts and G2-linked custom panel from G1 sheet`,
+                );
+                const g2Sheet = resAll[0].sheets.find((s) => s.groupNestBucketKey === "g2")!;
+                assert.ok(
+                  g2Sheet && g2Sheet.placed.some((p) => p.part.name === "Linked-G2-Panel"),
+                  `${mode}: linked custom panel nests inside its assigned Group 2 sheet`,
+                );
+              }
+            }
+            const freeSig = nestingPartsSig([{ ...part("X", 300, 200), cabId: "panel:s1", cabName: "Panel" }]);
+            const cabSig = nestingPartsSig([{ ...part("X", 300, 200), cabId: "panel:s1", cabName: "Cab 1", linkedCabId: "c1" }]);
+            assert.notEqual(freeSig, cabSig, "nestingPartsSig invalidates cache when extra part links to a cabinet");
 
             // 6) Async parity for group_strict, group_extra, and non-polyboard mixed
             let asyncStrictRes: NestRunProgress | null = null;

@@ -304,7 +304,7 @@ export function CncExportPanel({
           </div>
           {mode === "nesting" && isQarnawiMethod(settings) && (
             <div className="pl-[22px] text-[10px] text-sky-800 dark:text-sky-200/90">
-              ZIP folders: <strong>polybords</strong>, <strong>vanner back</strong>, <strong>MDF</strong> (materials over {QARNAWI_ZIP_BATCH_THRESHOLD} sheets split into <code>1-9</code>, <code>10-19</code>, <code>20-29</code>…).
+              ZIP folders: <strong>polybords</strong>, <strong>Back Vanner</strong>, <strong>MDF</strong> (materials over {QARNAWI_ZIP_BATCH_THRESHOLD} sheets split into <code>1-9</code>, <code>10-19</code>, <code>20-29</code>…).
             </div>
           )}
         </div>

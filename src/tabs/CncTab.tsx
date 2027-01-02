@@ -110,7 +110,7 @@ import {
   resolveSheetSafeBounds,
 } from "../lib/sheetMirror";
 import { clearSavedNesting, getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, subscribeSavedNesting, type SavedNestingSnapshot } from "../lib/savedNesting";
-import { getCabinetGroups } from "../lib/cabinetGroups";
+import { formatGroupNumberLabel, getCabinetGroups } from "../lib/cabinetGroups";
 import {
   buildCabinetCutStatusSummaries,
   buildCabinetMeasurementSignature,
@@ -4254,7 +4254,7 @@ export function CncTab({
     const safeZip = sanitizeExportFilename(projectLabel, zipSuffix, "zip");
     downloadBlob(safeZip, new Blob([zipBytes as unknown as BlobPart], { type: "application/zip" }));
     setBatchExportMessage(
-      `Exported ${manifestRecords.length} ready NC files + export-manifest.json into ${safeZip}${useQarnawiFolders ? " (organized by polybords / vanner back / MDF)" : ""}.`,
+      `Exported ${manifestRecords.length} ready NC files + export-manifest.json into ${safeZip}${useQarnawiFolders ? " (organized by polybords / Back Vanner / MDF)" : ""}.`,
     );
     emitToast(
       `Exported ${manifestRecords.length} NC files${useQarnawiFolders ? " into material folders" : ""} in ${safeZip}.`,
@@ -4469,7 +4469,7 @@ export function CncTab({
           </div>
 
           {/* Center: Clean 4-Step Workflow Bar */}
-          <nav className="inline-flex items-center rounded-[5px] border border-stone-200 dark:border-white/[0.09] bg-stone-50/90 dark:bg-black/20 p-0.5 gap-0.5 min-w-0 overflow-x-auto" aria-label="CNC 4-Step Workflow">
+          <nav className="inline-flex flex-wrap items-center rounded-[5px] border border-stone-200 dark:border-white/[0.09] bg-stone-50/90 dark:bg-black/20 p-0.5 gap-0.5 min-w-0" aria-label="CNC 4-Step Workflow">
             {CNC_PRIMARY_STEPS.map((s) => {
               const active = step === s.id;
               const hasErr = stepErrors(s.id);
@@ -4549,8 +4549,8 @@ export function CncTab({
                         onChange={(e) => setGroupFilter(e.target.value)}
                       >
                         <option value="all">All groups</option>
-                        {projectGroups.map((g) => (
-                          <option key={g.id} value={g.id}>{g.name}</option>
+                        {projectGroups.map((g, idx) => (
+                          <option key={g.id} value={g.id}>{formatGroupNumberLabel(g, idx)}</option>
                         ))}
                         <option value="__ungrouped__">Ungrouped</option>
                       </select>

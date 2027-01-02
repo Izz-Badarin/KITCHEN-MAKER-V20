@@ -1292,6 +1292,13 @@ export function CutListTab({
                               {p.cabId.startsWith("panel:") && (
                                 <span className="inline-flex items-center gap-1 rounded border border-sky-500/40 bg-sky-50 dark:bg-sky-500/10 px-1 text-[10px] text-sky-700 dark:text-sky-300">
                                   {p.shape === "poly" ? "Poly" : "Custom"}
+                                  <span className="rounded bg-white/80 dark:bg-white/[0.08] px-1 text-[9px] font-medium text-ink-300">
+                                    {p.linkedCabName
+                                      ? p.linkedCabName
+                                      : p.groupName
+                                        ? `${p.groupNumber ? `#${p.groupNumber} ` : ""}${p.groupName}`
+                                        : "Free"}
+                                  </span>
                                   {setPanels && (
                                     <>
                                       <button
