@@ -172,7 +172,7 @@ export const CornerControlsPanel: React.FC<Props> = ({
             >
               <StyleThumb style={id} active={active} />
               <span className="mt-0.5 text-[10px] font-semibold leading-tight whitespace-nowrap">{m.label}</span>
-              <span className="font-mono text-[8.5px] opacity-70 leading-tight">{m.sidesHint}</span>
+              <span className="font-mono text-[9.5px] opacity-75 leading-tight">{m.sidesHint}</span>
             </button>
           );
         })}

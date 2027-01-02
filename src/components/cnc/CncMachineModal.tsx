@@ -237,7 +237,7 @@ export function CncMachineModal({
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="truncate text-[11.5px] font-semibold text-ink-100">{p.name}</span>
-                    {isAct && <span className="shrink-0 rounded-[3px] bg-teal-600 dark:bg-teal-400 px-1 py-0.5 font-mono text-[8.5px] font-bold text-white dark:text-slate-950">ACTIVE</span>}
+                    {isAct && <span className="shrink-0 rounded-[3px] bg-teal-600 dark:bg-teal-400 px-1 py-0.5 font-mono text-[9.5px] font-bold text-white dark:text-slate-950">ACTIVE</span>}
                   </div>
                   <div className="mt-0.5 truncate font-mono text-[9.5px] text-ink-400">
                     {p.controllerModel ?? p.controller} · {p.workAreaX ?? 1220}×{p.workAreaY ?? 3050}mm

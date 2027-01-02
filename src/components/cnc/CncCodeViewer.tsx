@@ -244,7 +244,7 @@ export function CncCodeViewer({
                   <div key={item.id} className="rounded-[3px] border border-white/[0.07] bg-black/30 px-2 py-1 text-[9.5px]">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-slate-100">{item.label}</span>
-                      <span className={`shrink-0 rounded-[2px] border px-1 py-0.5 font-mono text-[8.5px] font-bold ${badge.cls}`}>
+                      <span className={`shrink-0 rounded-[2px] border px-1 py-0.5 font-mono text-[9.5px] font-bold ${badge.cls}`}>
                         {badge.label}
                       </span>
                     </div>

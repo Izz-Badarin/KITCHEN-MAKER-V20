@@ -138,17 +138,17 @@ export function PropSection({
   const [open, setOpen] = useState(defaultOpen);
   return (
     <section className="cad-prop-section">
-      <div className="cad-prop-header">
+      <div className="cad-prop-header flex-wrap gap-x-2 gap-y-1">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+          className="flex min-w-0 items-center gap-1.5 text-left whitespace-nowrap"
         >
           {open ? <ChevronDown size={12} className="text-ink-400 shrink-0" /> : <ChevronRight size={12} className="text-ink-400 shrink-0" />}
           {icon}
-          <span className="truncate">{title}</span>
+          <span>{title}</span>
         </button>
-        {right && <div className="flex items-center gap-1.5 shrink-0">{right}</div>}
+        {right && <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1">{right}</div>}
       </div>
       {open && <div>{children}</div>}
     </section>

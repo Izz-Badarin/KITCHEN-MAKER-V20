@@ -109,7 +109,7 @@ export function ViewportDock({
   const explodePct = Math.round(explodeAmount * 100);
 
   const controlsStrip = (
-    <div ref={barRef} className="flex w-full min-w-0 items-center gap-1 overflow-visible">
+    <div ref={barRef} className="flex w-full min-w-0 flex-wrap items-center gap-1 overflow-visible">
       {/* Camera View Dropdown */}
       <div className="relative shrink-0">
         <button
@@ -208,7 +208,7 @@ export function ViewportDock({
       </button>
 
       {/* Right-aligned Popovers: Explode & Layers/Options */}
-      <div className="ml-auto flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 flex-wrap items-center gap-1 sm:ml-auto">
         <div className="relative">
           <button
             type="button"
@@ -319,7 +319,7 @@ export function ViewportDock({
 
   if (docked) {
     return (
-      <div className="shrink-0 flex h-9 items-center gap-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#0b1322] px-2.5">
+      <div className="shrink-0 flex min-h-9 items-center gap-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#0b1322] px-2.5 py-1">
         {!collapsed ? (
           controlsStrip
         ) : (

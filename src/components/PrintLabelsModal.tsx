@@ -226,7 +226,7 @@ export function PrintLabelsModal({
   return (
     <div
       data-esc-layer="modal"
-      className="fixed inset-0 z-[92] flex items-center justify-center bg-slate-900/60 dark:bg-black/70 p-3 sm:p-5"
+      className="fixed inset-0 z-[1050] flex items-center justify-center bg-slate-900/60 dark:bg-black/70 p-3 sm:p-5"
       role="dialog"
       aria-modal="true"
       aria-label="Print labels"

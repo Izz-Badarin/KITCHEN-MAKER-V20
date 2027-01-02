@@ -495,7 +495,7 @@ assert.equal(qarnawiProfile.tools.find((t) => t.toolNumber === 11)?.diameter, 32
 assert.equal(qarnawiProfile.tools.find((t) => t.toolNumber === 11)?.toolShape, "v-bit");
 assert.equal(qarnawiProfile.tools.find((t) => t.toolNumber === 12)?.diameter, 31.75, "محمد T12 = Hand Double-Curve Finger Bit Ø31.75mm");
 assert.equal(qarnawiProfile.tools.find((t) => t.toolNumber === 12)?.toolShape, "hand");
-assert.equal(qarnawiProfile.tools.find((t) => t.toolNumber === 12)?.imageUrl, "/assets/aistudio/image_a60397e0.png");
+assert.equal(qarnawiProfile.tools.find((t) => t.toolNumber === 12)?.imageUrl, "./assets/image_a60397e0.png");
 assert.equal(qarnawiProfile.tools.find((t) => t.toolNumber === 13)?.diameter, 38, "محمد T13 = V90 Ø38mm");
 assert.equal(qarnawiProfile.tools.find((t) => t.toolNumber === 13)?.toolShape, "v-bit");
 assert.equal(qarnawiProfile.tools.find((t) => t.toolNumber === 14)?.diameter, 40, "محمد T14 = Ø40mm Clearance End Mill");

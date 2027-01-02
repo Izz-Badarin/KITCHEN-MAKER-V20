@@ -1057,7 +1057,7 @@ export function ToolpathPreview({
           <input type="checkbox" className="chk mt-0.5 !h-3 !w-3" checked={programAcknowledged} onChange={(event) => setProgramAcknowledged(event.target.checked)} />
           I verified the Syntec post, TDB tool numbers, material, work offset and hold-down setup; I will air-run the program and check clearances before cutting.
         </label>
-        <p className="mt-2 text-[8.5px] leading-relaxed text-amber-900/75 dark:text-amber-100/65">
+        <p className="mt-2 text-[10px] leading-relaxed text-amber-900/80 dark:text-amber-100/75">
           This is provisional Syntec controller-style G-code, not machine-certified output. Confirm the arc and ATC tool-change syntax against your machine's post manual, then backplot and air-run the downloaded file before cutting.
         </p>
         <details className="mt-2 rounded-md border border-slate-200 dark:border-white/[0.07] bg-white dark:bg-black/20 p-2">
@@ -1445,7 +1445,7 @@ function PartDrillPreview({ part, dimMode, grid32 }: { part: Part; dimMode: "cha
           onPointerUp={onKeyPointerUp}
           onPointerLeave={onKeyPointerUp}
         >
-          <div className="mb-1 flex cursor-grab items-center gap-1.5 text-[8px] uppercase tracking-wide text-ink-400 active:cursor-grabbing">
+          <div className="mb-1 flex cursor-grab items-center gap-1.5 text-[9.5px] uppercase tracking-wide text-ink-400 active:cursor-grabbing">
             <Move size={10} className="text-ink-500" />
             <span className="flex-1">Dimensions</span>
             <button
@@ -1458,7 +1458,7 @@ function PartDrillPreview({ part, dimMode, grid32 }: { part: Part; dimMode: "cha
           </div>
           {legend.map((l) => (
             <div key={l.sym}>
-              <span className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-slate-400 dark:border-[#5c7291] text-[8px] text-slate-800 dark:text-[#a9bddb]">
+              <span className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-slate-400 dark:border-[#5c7291] text-[9.5px] text-slate-800 dark:text-[#a9bddb]">
                 {l.sym}
               </span>{" "}
               <span className="text-slate-800 dark:text-[#a9bddb]">{r2(l.val)}</span>

@@ -496,8 +496,8 @@ export function CadSplit2DCanvas({
   return (
     <div className="flex h-full min-h-0 flex-col bg-ink-900 dark:bg-[#08101c] blueprint-grid select-none">
       {/* Top 2D Drafting Bar */}
-      <div className="shrink-0 flex h-9 items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#0b1322] px-2.5">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="shrink-0 flex min-h-9 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#0b1322] px-2.5 py-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <div className="inline-flex shrink-0 rounded-[4px] border border-slate-300/80 dark:border-white/[0.1] bg-white/80 dark:bg-[#08101c] p-0.5 text-[11px]">
             <button
               type="button"
@@ -558,7 +558,7 @@ export function CadSplit2DCanvas({
             </button>
           </div>
 
-          <div className="hidden xl:flex min-w-0 items-center gap-1.5 truncate text-[11px] text-ink-400">
+          <div className="hidden 2xl:flex min-w-0 items-center gap-1.5 truncate text-[11px] text-ink-400">
             <span className="truncate">{method.name}</span>
             {isPolyCorner && (
               <>
@@ -574,9 +574,9 @@ export function CadSplit2DCanvas({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <span
-            className="hidden sm:inline max-w-[150px] truncate text-[11px] font-medium text-ink-300 mr-1"
+            className="hidden sm:inline max-w-[160px] truncate text-[11px] font-medium text-ink-300 mr-1 whitespace-nowrap"
             title={selectedLabel}
           >
             {selectedLabel}

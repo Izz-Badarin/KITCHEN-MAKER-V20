@@ -45,13 +45,13 @@ export function WorkshopAuditModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-lg border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-850 shadow-2xl overflow-hidden"
+        className="flex max-h-[calc(100vh-2rem)] w-full max-w-2xl flex-col rounded-lg border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-850 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="workshop-audit-title"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-ink-800 px-4 py-3">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-ink-800 px-4 py-3">
           <div className="min-w-0">
             <h2 id="workshop-audit-title" className="flex items-center gap-2 text-sm font-semibold text-ink-100">
               {report.blocking > 0 ? (
@@ -77,7 +77,7 @@ export function WorkshopAuditModal({
           </button>
         </div>
 
-        <div className="max-h-[60vh] overflow-y-auto p-4 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4">
           {report.issues.length === 0 ? (
             <div className="flex items-center gap-2.5 rounded-md border border-emerald-300/80 dark:border-emerald-500/35 bg-emerald-50 dark:bg-emerald-500/10 px-4 py-3 text-xs text-emerald-900 dark:text-emerald-200">
               <CheckCircle2 className="h-4 w-4 shrink-0" />
@@ -137,7 +137,7 @@ export function WorkshopAuditModal({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-ink-800 px-4 py-2.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-ink-800 px-4 py-2.5">
           <span className="text-[11px] text-ink-400">
             {canProceed
               ? report.warnings > 0

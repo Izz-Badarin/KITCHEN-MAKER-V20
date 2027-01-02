@@ -1,0 +1,43 @@
+name: CI Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund --prefer-offline
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript type check
+        run: npm run lint
+
+      - name: Firestore security rules lint
+        run: npx eslint firestore.rules
+
+      - name: Regression test suites (fast)
+        run: npm test
+
+      - name: Single-file offline production build
+        run: npm run build
+
+      - name: Split-chunk web production build
+        run: npm run build:web

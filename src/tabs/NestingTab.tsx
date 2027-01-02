@@ -3856,7 +3856,7 @@ export function NestingTab({
 
       {/* Live solver progress strip — visible when running, searching, printing error, or Options expanded */}
       {(prog.running || printError || Boolean(partTarget && targetSheetKey) || showOptions) && (
-        <div className="shrink-0 flex items-center gap-3 border-b border-slate-200 dark:border-white/[0.07] bg-slate-50/70 dark:bg-ink-900 px-4 py-1.5">
+        <div className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-slate-200 dark:border-white/[0.07] bg-slate-50/70 dark:bg-ink-900 px-4 py-1.5">
           <div className="h-1.5 w-36 sm:w-48 overflow-hidden rounded-[2px] bg-slate-200 dark:bg-ink-700 shrink-0">
             <div
               className={`h-full transition-all duration-300 ${prog.running ? "bg-sky-500" : "bg-teal-500"}`}
@@ -3904,7 +3904,7 @@ export function NestingTab({
             </button>
           </div>
           {deferredOpen && (
-            <div className="max-h-52 overflow-y-auto border-t border-amber-500/25 bg-white/60 dark:bg-[#0d1420]/70 px-3 py-2">
+            <div className="max-h-52 overflow-auto border-t border-amber-500/25 bg-white/60 dark:bg-[#0d1420]/70 px-3 py-2">
               <table className="tbl w-full">
                 <thead>
                   <tr>
@@ -3933,7 +3933,7 @@ export function NestingTab({
       )}
 
       {parts.some((p) => p.sizeOverride) && (
-        <div className="shrink-0 flex items-center gap-2 border-b border-amber-500/35 bg-amber-50 dark:bg-amber-400/10 px-3 py-1.5 text-[11.5px] text-amber-900 dark:text-amber-200">
+        <div className="shrink-0 flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-amber-500/35 bg-amber-50 dark:bg-amber-400/10 px-3 py-1.5 text-[11.5px] text-amber-900 dark:text-amber-200">
           <TriangleAlert size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
             <b>Nest-only size overrides active.</b> Nesting &amp; DXF use overridden dimensions while 3D model and drilling keep real geometry.

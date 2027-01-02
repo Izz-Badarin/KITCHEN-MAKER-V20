@@ -32,7 +32,7 @@ export function RoleChooserModal({
       onMouseDown={(e) => {
         if (closable && e.target === e.currentTarget) onClose?.();
       }}
-      className="fixed inset-0 z-[108] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[1075] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
     >
       <div className="w-full max-w-[780px] max-h-[92dvh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-6 sm:p-8 shadow-2xl">
         <div className="flex items-start justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">

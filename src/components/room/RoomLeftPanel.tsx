@@ -224,7 +224,7 @@ export function RoomLeftPanel({
   }
 
   return (
-    <aside className="flex w-full max-h-[300px] lg:max-h-none lg:w-[256px] xl:w-[276px] min-h-0 shrink-0 flex-col border-b lg:border-b-0 lg:border-r border-slate-300/70 bg-ink-900 dark:border-white/[0.08] dark:bg-[#0b121e]">
+    <aside className="flex w-full max-h-[300px] lg:max-h-none lg:w-[272px] xl:w-[288px] min-h-0 shrink-0 flex-col border-b lg:border-b-0 lg:border-r border-slate-300/70 bg-ink-900 dark:border-white/[0.08] dark:bg-[#0b121e]">
       {/* Header + Tabs */}
       <div className="flex items-center justify-between border-b border-slate-300/70 px-2.5 py-2 dark:border-white/[0.08]">
         <span className="text-[11px] font-bold uppercase tracking-wider text-ink-300">
@@ -254,7 +254,7 @@ export function RoomLeftPanel({
             key={tab.id}
             type="button"
             onClick={() => onTabChange(tab.id)}
-            className={`whitespace-nowrap rounded-[4px] px-1.5 py-1.5 text-[11px] font-semibold transition-colors ${
+            className={`min-w-0 truncate rounded-[4px] px-1 py-1.5 text-[10.5px] font-semibold transition-colors ${
               activeTab === tab.id
                 ? "bg-sky-600 text-white shadow-sm dark:bg-sky-400 dark:text-slate-950"
                 : "text-ink-400 hover:bg-slate-200/60 hover:text-ink-100 dark:hover:bg-white/[0.06]"

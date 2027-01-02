@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
@@ -171,7 +171,7 @@ import { APP_VERSION } from "./lib/appVersion";
 import { MethodsModal } from "./components/MethodsModal";
 import { StartModeModal } from "./components/StartModeModal";
 import { RoleChooserModal } from "./components/RoleChooserModal";
-import { EasyModeWorkspace } from "./components/EasyModeWorkspace";
+import { TabErrorBoundary } from "./components/TabErrorBoundary";
 import { type AppUiMode } from "./lib/easyMode";
 import { GuidedModeBar } from "./components/GuidedModeBar";
 import { toggleUiDensity, useGuidedMode, useUiDensity } from "./lib/density";
@@ -179,23 +179,25 @@ import { getCabinetTypeLabel } from "./lib/workshopTypes";
 import { buildFromCatalogPreset, CATALOG_DRAG_MIME, findCatalogPreset, snapCabinetNextInRun, type CatalogDragPayload } from "./lib/catalog";
 import { layoutCabs } from "./lib/layout2d";
 import { ProjectTab } from "./tabs/ProjectTab";
-import { EditTab } from "./tabs/EditTab";
-import { View3DTab } from "./tabs/View3DTab";
-import { AssemblyStudioTab } from "./tabs/AssemblyStudioTab";
-import { MiterDesignerTab } from "./tabs/MiterDesignerTab";
 import { View2DTab } from "./tabs/View2DTab";
 import { CutListTab } from "./tabs/CutListTab";
-import { NestingTab } from "./tabs/NestingTab";
 import { DrillTab } from "./tabs/DrillTab";
-import { CncTab } from "./tabs/CncTab";
-import { DxfTab } from "./tabs/DxfTab";
-import { SettingsTab } from "./tabs/SettingsTab";
 import { BomTab } from "./tabs/BomTab";
 import { PlanTab } from "./tabs/PlanTab";
-import { RoomPlannerTab } from "./tabs/RoomPlannerTab";
 import { ShopFloorTab } from "./tabs/ShopFloorTab";
-import { ClampHolesTab } from "./tabs/ClampHolesTab";
-import { DrawingImportTab } from "./tabs/DrawingImportTab";
+
+const EasyModeWorkspace = lazy(() => import("./components/EasyModeWorkspace").then((m) => ({ default: m.EasyModeWorkspace })));
+const EditTab = lazy(() => import("./tabs/EditTab").then((m) => ({ default: m.EditTab })));
+const View3DTab = lazy(() => import("./tabs/View3DTab").then((m) => ({ default: m.View3DTab })));
+const MiterDesignerTab = lazy(() => import("./tabs/MiterDesignerTab").then((m) => ({ default: m.MiterDesignerTab })));
+const DxfTab = lazy(() => import("./tabs/DxfTab").then((m) => ({ default: m.DxfTab })));
+const SettingsTab = lazy(() => import("./tabs/SettingsTab").then((m) => ({ default: m.SettingsTab })));
+const ClampHolesTab = lazy(() => import("./tabs/ClampHolesTab").then((m) => ({ default: m.ClampHolesTab })));
+const AssemblyStudioTab = lazy(() => import("./tabs/AssemblyStudioTab").then((m) => ({ default: m.AssemblyStudioTab })));
+const NestingTab = lazy(() => import("./tabs/NestingTab").then((m) => ({ default: m.NestingTab })));
+const CncTab = lazy(() => import("./tabs/CncTab").then((m) => ({ default: m.CncTab })));
+const RoomPlannerTab = lazy(() => import("./tabs/RoomPlannerTab").then((m) => ({ default: m.RoomPlannerTab })));
+const DrawingImportTab = lazy(() => import("./tabs/DrawingImportTab").then((m) => ({ default: m.DrawingImportTab })));
 import { sanitizeDrawingImportState } from "./lib/drawingImport";
 import {
   HISTORY_COALESCE_MS,
@@ -304,6 +306,28 @@ interface PersistState {
   manualSheetPlacements: ManualSheetPlacementMap;
 }
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+}
+
+async function downloadGroup2RemainingJson(onError: (msg: string) => void): Promise<void> {
+  const fileName = "GROUP_2_S45_S49_REMAINING.json";
+  try {
+    const r = await fetch("/api/download/group-2-remaining");
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    downloadRaw(fileName, await r.text(), "application/json");
+  } catch {
+    try {
+      const r2 = await fetch(`./assets/${fileName}`);
+      if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
+      downloadRaw(fileName, await r2.text(), "application/json");
+    } catch {
+      onError(`Could not download ${fileName}`);
+    }
+  }
+}
+
 const defaultProject = (): ProjectInfo => ({
   name: "Untitled Project",
   type: PROJECT_TYPES[0],
@@ -360,7 +384,7 @@ function demoCabinets(settings: Settings = DEFAULT_SETTINGS): Cabinet[] {
 function parsePersisted(raw: string | null): PersistState | null {
   if (!raw) return null;
   try {
-    const data = safeParse<any>(raw);
+    const data = safeParse<Partial<PersistState>>(raw);
     if (!data) return null;
     const saved: LibraryItem[] = Array.isArray(data.library) ? data.library.filter((l: LibraryItem) => !l.builtin) : [];
     return {
@@ -931,7 +955,7 @@ export default function App() {
     startModeOpen,
     wizardOpen,
   ]);
-  const [installPrompt, setInstallPrompt] = useState<any>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const lastFileRef = useRef<string | null>(null);
   const [clipboard, setClipboard] = useState<{ kind: "column"; col: ColumnSpec } | null>(null);
@@ -940,7 +964,7 @@ export default function App() {
   useEffect(() => {
     const handler = (e: Event) => {
       e.preventDefault();
-      setInstallPrompt(e as Event & { prompt?: () => Promise<void> });
+      setInstallPrompt(e as BeforeInstallPromptEvent);
     };
     window.addEventListener("beforeinstallprompt", handler);
     return () => window.removeEventListener("beforeinstallprompt", handler);
@@ -3284,37 +3308,41 @@ export default function App() {
           }
         }}
       >
-        <EasyModeWorkspace
-          key={activeUserId}
-          cabinets={cabinets}
-          settings={settings}
-          project={project}
-          room={migrateRoomConfig(project.room)}
-          selectedId={selectedId}
-          onSelectCabinet={setSelectedId}
-          onSetCabinets={(next) => setCabinetsState(next)}
-          onSetProject={(next) => setProjectState(next)}
-          onSetSettings={(next) => setSettingsState(next)}
-          onSwitchToPro={() => {
-            setUiMode("pro");
-            showToast("Switched to Pro Workshop", "ok");
-          }}
-          onSaveProject={() => performExportProject(project.name || "cabinet-project")}
-          onOpenProjectFile={() => fileRef.current?.click()}
-          onOpenAudit={() => setGlobalAuditOpen(true)}
-          onOpenPack={() => setWorkshopPackOpen(true)}
-          auditAlertLevel={
-            projectPreflight.blocking > 0 ? "err" : projectPreflight.warningCount > 0 ? "warn" : "ok"
-          }
-          onShareLink={performShareLink}
-          onUndo={performGlobalUndo}
-          onRedo={performGlobalRedo}
-          canUndo={historyCounts.past > 0}
-          canRedo={historyCounts.future > 0}
-          undoLabel={historyCounts.undoLabel}
-          redoLabel={historyCounts.redoLabel}
-          onToast={(msg, tone) => showToast(msg, tone ?? "ok")}
-        />
+        <TabErrorBoundary resetKey="easy-mode">
+          <Suspense fallback={<div className="flex flex-1 items-center justify-center p-8 text-sm text-ink-400">Loading Easy Mode…</div>}>
+            <EasyModeWorkspace
+              key={activeUserId}
+              cabinets={cabinets}
+              settings={settings}
+              project={project}
+              room={migrateRoomConfig(project.room)}
+              selectedId={selectedId}
+              onSelectCabinet={setSelectedId}
+              onSetCabinets={(next) => setCabinetsState(next)}
+              onSetProject={(next) => setProjectState(next)}
+              onSetSettings={(next) => setSettingsState(next)}
+              onSwitchToPro={() => {
+                setUiMode("pro");
+                showToast("Switched to Pro Workshop", "ok");
+              }}
+              onSaveProject={() => performExportProject(project.name || "cabinet-project")}
+              onOpenProjectFile={() => fileRef.current?.click()}
+              onOpenAudit={() => setGlobalAuditOpen(true)}
+              onOpenPack={() => setWorkshopPackOpen(true)}
+              auditAlertLevel={
+                projectPreflight.blocking > 0 ? "err" : projectPreflight.warningCount > 0 ? "warn" : "ok"
+              }
+              onShareLink={performShareLink}
+              onUndo={performGlobalUndo}
+              onRedo={performGlobalRedo}
+              canUndo={historyCounts.past > 0}
+              canRedo={historyCounts.future > 0}
+              undoLabel={historyCounts.undoLabel}
+              redoLabel={historyCounts.redoLabel}
+              onToast={(msg, tone) => showToast(msg, tone ?? "ok")}
+            />
+          </Suspense>
+        </TabErrorBoundary>
         <WorkshopPackModal
           key={`easy-pack-${activeUserId}`}
           open={workshopPackOpen}
@@ -3365,7 +3393,7 @@ export default function App() {
           items={commandPaletteItems}
         />
         {dragOver && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center bg-ink-950/90 dark:bg-ink-950/85 pointer-events-none">
+          <div className="fixed inset-0 z-[1150] flex items-center justify-center bg-ink-950/90 dark:bg-ink-950/85 pointer-events-none">
             <div className="rounded-md border-2 border-dashed border-sky-500 bg-sky-500/10 px-10 py-12 text-center">
               <FolderOpen size={32} className="mx-auto text-sky-600 dark:text-sky-400 mb-3" />
               <p className="font-display font-bold text-sky-900 dark:text-sky-100">Drop project .json to load</p>
@@ -3376,7 +3404,7 @@ export default function App() {
         {toast && (
           <div
             role="status"
-            className={`fixed bottom-20 left-1/2 -translate-x-1/2 z-[1300] flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg ${
+            className={`fixed bottom-20 left-1/2 -translate-x-1/2 z-[1400] flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg ${
               toast.tone === "err"
                 ? "border-red-300 bg-red-50 text-red-900 dark:border-red-400/35 dark:bg-red-950 dark:text-red-100"
                 : toast.tone === "warn"
@@ -3779,7 +3807,7 @@ export default function App() {
       )}
 
       {dragOver && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-ink-950/90 dark:bg-ink-950/85 pointer-events-none">
+        <div className="fixed inset-0 z-[1150] flex items-center justify-center bg-ink-950/90 dark:bg-ink-950/85 pointer-events-none">
           <div className="rounded-md border-2 border-dashed border-sky-500 bg-sky-500/10 px-10 py-12 text-center">
             <FolderOpen size={32} className="mx-auto text-sky-600 dark:text-sky-400 mb-3" />
             <p className="font-display font-bold text-sky-900 dark:text-sky-100">Drop project .json to load</p>
@@ -4007,23 +4035,9 @@ export default function App() {
                     <button type="button" onClick={() => { setCadMenuOpen(null); saveProject(true); }} className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><Save size={13} /> Save As…</button>
                     <button
                       type="button"
-                      onClick={async () => {
+                      onClick={() => {
                         setCadMenuOpen(null);
-                        try {
-                          const r = await fetch("/api/download/group-2-remaining");
-                          if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                          const text = await r.text();
-                          downloadRaw("GROUP_2_S45_S49_REMAINING.json", text, "application/json");
-                        } catch {
-                          try {
-                            const r2 = await fetch("/assets/aistudio/GROUP_2_S45_S49_REMAINING.json");
-                            if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
-                            const text = await r2.text();
-                            downloadRaw("GROUP_2_S45_S49_REMAINING.json", text, "application/json");
-                          } catch {
-                            showToast("Could not download GROUP_2_S45_S49_REMAINING.json", "err");
-                          }
-                        }
+                        void downloadGroup2RemainingJson((msg) => showToast(msg, "err"));
                       }}
                       className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-sky-700 dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
                     ><FolderDown size={13} /> Download S45–S49 JSON</button>
@@ -4213,22 +4227,8 @@ export default function App() {
             <Btn
               size="sm"
               variant="ghost"
-              onClick={async () => {
-                try {
-                  const r = await fetch("/api/download/group-2-remaining");
-                  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                  const text = await r.text();
-                  downloadRaw("GROUP_2_S45_S49_REMAINING.json", text, "application/json");
-                } catch {
-                  try {
-                    const r2 = await fetch("/assets/aistudio/GROUP_2_S45_S49_REMAINING.json");
-                    if (!r2.ok) throw new Error(`HTTP ${r2.status}`);
-                    const text = await r2.text();
-                    downloadRaw("GROUP_2_S45_S49_REMAINING.json", text, "application/json");
-                  } catch {
-                    showToast("Could not download GROUP_2_S45_S49_REMAINING.json", "err");
-                  }
-                }
+              onClick={() => {
+                void downloadGroup2RemainingJson((msg) => showToast(msg, "err"));
               }}
               title="Download GROUP_2_S45_S49_REMAINING.json"
             >
@@ -4752,6 +4752,8 @@ export default function App() {
               : "lg:overflow-y-auto lg:overscroll-y-contain [&>*]:shrink-0 p-2.5 sm:p-3 lg:p-4"
           }`}
         >
+          <TabErrorBoundary resetKey={`${stage}:${designView}:${camView}`}>
+          <Suspense fallback={<div className="flex flex-1 items-center justify-center p-8 text-sm text-ink-400">Loading workspace module…</div>}>
           {stage === "design" && designView === "studio" && (
             cabinets.length === 0 ? (
               <div
@@ -5264,6 +5266,8 @@ export default function App() {
               onNavigateToIssue={navigateToProductionIssue}
             />
           )}
+          </Suspense>
+          </TabErrorBoundary>
         </div>
       </main>
 
@@ -5404,12 +5408,12 @@ export default function App() {
         const checksumStatus = updateCtrl.downloadState?.checksumStatus || updateCtrl.readyUpdate?.checksumStatus;
         return (
           <div
-            className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]"
+            className="fixed inset-0 z-[1090] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]"
             role="dialog"
             aria-modal="true"
             aria-labelledby="update-confirm-title"
           >
-            <div className="w-full max-w-md rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-ink-850 p-5 shadow-2xl space-y-4">
+            <div className="w-full max-w-md max-h-[calc(100vh-2rem)] overflow-y-auto rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-ink-850 p-5 shadow-2xl space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 id="update-confirm-title" className="text-[15px] font-bold text-ink-100">
@@ -5456,12 +5460,12 @@ export default function App() {
       })()}
       {pendingProjectImport && (
         <div
-          className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-[1095] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
           aria-labelledby="import-settings-diff-title"
         >
-          <div className="w-full max-w-lg rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-ink-850 p-5 shadow-2xl space-y-4">
+          <div className="w-full max-w-lg max-h-[calc(100vh-2rem)] overflow-y-auto rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-ink-850 p-5 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 id="import-settings-diff-title" className="text-[15px] font-bold text-ink-100">

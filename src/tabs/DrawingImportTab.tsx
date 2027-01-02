@@ -1335,29 +1335,29 @@ export function DrawingImportTab({
                   placeholder={aiDesktopStatus?.configured ? "Saved — paste to replace" : "Paste key once"}
                   value={aiKeyInput}
                   onChange={(e) => setAiKeyInput(e.target.value)}
-                  className="w-52 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
+                  className="w-full sm:w-52 max-w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
                 />
               </label>
             </>
           ) : (
-            <label className="flex items-center gap-1.5 text-slate-300">
+            <label className="flex flex-wrap items-center gap-1.5 text-slate-300">
               AI server address
               <input
                 type="text"
                 placeholder="https://your-server.example (empty = this website)"
                 value={aiServerUrlInput}
                 onChange={(e) => setAiServerUrlInput(e.target.value)}
-                className="w-72 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
+                className="w-full sm:w-72 max-w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
               />
             </label>
           )}
-          <label className="flex items-center gap-1.5 text-slate-300">
+          <label className="flex flex-wrap items-center gap-1.5 text-slate-300">
             Model
             <input
               type="text"
               value={aiModelInput}
               onChange={(e) => setAiModelInput(e.target.value)}
-              className="w-44 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
+              className="w-full sm:w-44 max-w-full px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100"
             />
           </label>
           <button
@@ -1450,9 +1450,9 @@ export function DrawingImportTab({
       />
 
       {/* ===== Main Three-Pane Studio Workspace ===== */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
         {/* ---------- LEFT PANEL: Pages + Detected Cabinet Checklist ---------- */}
-        <aside className="w-[300px] shrink-0 flex flex-col bg-[#12171e] border-r border-slate-800/80 overflow-hidden">
+        <aside className="w-full max-h-[240px] lg:max-h-none lg:w-[290px] xl:w-[300px] shrink-0 flex flex-col bg-[#12171e] border-b lg:border-b-0 lg:border-r border-slate-800/80 overflow-hidden">
           {/* Upload Dropzone */}
           <div className="p-2.5 border-b border-slate-800/80 shrink-0">
             <button
@@ -1677,7 +1677,7 @@ export function DrawingImportTab({
                           {item.qty > 1 ? ` · ×${item.qty}` : ""}
                         </div>
                         <div className="flex flex-wrap items-center gap-1 mt-1">
-                          <span className={`px-1 py-0.2 rounded border text-[8.5px] font-semibold ${badge.cls}`}>
+                          <span className={`px-1 py-0.2 rounded border text-[9.5px] font-semibold ${badge.cls}`}>
                             {badge.label}
                           </span>
                           <span className="text-[9px] text-slate-500">
@@ -1703,7 +1703,7 @@ export function DrawingImportTab({
         </aside>
 
         {/* ---------- CENTER PANE: Interactive Drawing Viewer OR Side-by-Side 3D Verify ---------- */}
-        <section className="flex-1 min-w-0 flex flex-col bg-[#0b0e12] overflow-hidden">
+        <section className="flex-1 min-w-0 min-h-[360px] lg:min-h-0 flex flex-col bg-[#0b0e12] overflow-hidden">
           {/* Center Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-[#12171e] border-b border-slate-800/80 shrink-0">
             <div className="flex items-center gap-1">
@@ -2077,7 +2077,7 @@ export function DrawingImportTab({
         </section>
 
         {/* ---------- RIGHT PANEL: Selected Cabinet Inspector ---------- */}
-        <aside className="w-[330px] shrink-0 flex flex-col bg-[#12171e] border-l border-slate-800/80 overflow-hidden">
+        <aside className="w-full max-h-[300px] lg:max-h-none lg:w-[300px] xl:w-[330px] shrink-0 flex flex-col bg-[#12171e] border-t lg:border-t-0 lg:border-l border-slate-800/80 overflow-hidden">
           {!activeCab ? (
             <div className="flex-1 flex items-center justify-center p-6 text-center text-xs text-slate-500">
               Select a cabinet from the list or click a boundary box on the drawing to inspect and edit its specifications.

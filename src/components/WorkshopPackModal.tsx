@@ -169,18 +169,18 @@ export function WorkshopPackModal({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[1080] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[1px]"
       onClick={onClose}
       dir={isRtl ? "rtl" : "ltr"}
     >
       <div
-        className="w-full max-w-lg rounded-lg border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#0d1626] shadow-2xl overflow-hidden"
+        className="flex max-h-[calc(100vh-2rem)] w-full max-w-lg flex-col rounded-lg border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#0d1626] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="workshop-pack-title"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#101a2c] px-4 py-3">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#101a2c] px-4 py-3">
           <div className="min-w-0">
             <h2 id="workshop-pack-title" className="flex items-center gap-2 text-sm font-semibold text-ink-100">
               <FileArchive className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />
@@ -198,7 +198,7 @@ export function WorkshopPackModal({
           </button>
         </div>
 
-        <div className="p-4 space-y-3">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
           {!hasContent ? (
             <div className="rounded-md border border-dashed border-slate-300 dark:border-white/[0.15] p-6 text-center text-xs text-ink-300">
               {t("pack.emptyProject")}
@@ -296,7 +296,7 @@ export function WorkshopPackModal({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#101a2c] px-4 py-2.5">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#101a2c] px-4 py-2.5">
           <button
             type="button"
             onClick={onClose}

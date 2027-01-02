@@ -83,7 +83,7 @@ export function CommandPaletteModal({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-start justify-center bg-slate-950/55 pt-[12vh] px-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[1300] flex items-start justify-center bg-slate-950/55 pt-[12vh] px-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label="Command palette"
@@ -235,7 +235,7 @@ export function KeyboardShortcutsModal({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/55 px-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[1300] flex items-center justify-center bg-slate-950/55 px-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label={t("shortcuts.title")}

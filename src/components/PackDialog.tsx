@@ -83,7 +83,7 @@ export function PackDialog({
             <h2 className="card-h"><Layers size={17} className="text-sky-600 dark:text-sky-400" /> Add Pack of Cabinets</h2>
             <p className="hint mt-1">Enter Box Height and Toe Kick (0 or blank = no toe kick) — Total Height = Box + Kick.</p>
           </div>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-ink-400 hover:bg-slate-100 dark:hover:bg-white/5 hover:text-ink-100">
+          <button type="button" onClick={onClose} aria-label="Close add pack dialog" className="rounded-lg p-1.5 text-ink-400 hover:bg-slate-100 dark:hover:bg-white/5 hover:text-ink-100">
             <X size={18} />
           </button>
         </div>

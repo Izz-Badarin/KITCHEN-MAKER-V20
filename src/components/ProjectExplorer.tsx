@@ -359,20 +359,31 @@ export function ProjectExplorer({
   return (
     <aside className="explorer-aside flex h-auto lg:h-full lg:min-h-0 lg:overflow-hidden shrink-0 flex-col border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-white/[0.08] bg-ink-900 dark:bg-[#0b121e]">
       {/* Dock Header */}
-      <div className="cad-pane-header flex-wrap gap-1.5 !h-auto min-h-[34px] py-1.5">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <ListTree size={12} className="text-sky-600 dark:text-sky-400 shrink-0" />
-          <span className="truncate font-semibold text-ink-200">
-            {project.name || "Structure Explorer"}
-          </span>
+      <div className="cad-pane-header flex-col !items-stretch gap-1.5 !h-auto py-1.5">
+        <div className="flex min-w-0 items-center justify-between gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <ListTree size={12} className="text-sky-600 dark:text-sky-400 shrink-0" />
+            <span className="truncate font-semibold text-ink-200" title={project.name || "Structure Explorer"}>
+              {project.name || "Structure Explorer"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+            className="hidden lg:inline-flex cad-toolbtn !p-1 shrink-0"
+          >
+            <PanelLeftClose size={13} />
+          </button>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1">
           {onOpenCustomBuilder && (
             <button
               type="button"
               onClick={onOpenCustomBuilder}
               title="Design a custom cabinet from scratch"
-              className="cad-toolbtn !px-1.5 !py-0.5 text-[10.5px] font-semibold whitespace-nowrap shrink-0 text-amber-700 dark:text-amber-300"
+              className="cad-toolbtn !px-2 !py-0.5 text-[10.5px] font-semibold whitespace-nowrap shrink-0 text-amber-700 dark:text-amber-300"
             >
               <SlidersHorizontal size={11} />
               <span>Custom</span>
@@ -383,7 +394,7 @@ export function ProjectExplorer({
               type="button"
               onClick={onOpenCornerBuilder}
               title="Open Corner Cabinet Studio (4/5-Side Calc, Chamfer & Free-Draw)"
-              className="cad-toolbtn !px-1.5 !py-0.5 text-[10.5px] font-semibold whitespace-nowrap shrink-0 text-teal-700 dark:text-teal-300"
+              className="cad-toolbtn !px-2 !py-0.5 text-[10.5px] font-semibold whitespace-nowrap shrink-0 text-teal-700 dark:text-teal-300"
             >
               <PencilRuler size={11} />
               <span>Corner</span>
@@ -393,19 +404,10 @@ export function ProjectExplorer({
             type="button"
             onClick={onOpenWizard}
             title="Launch 3-step Guided Kitchen & Wardrobe Builder"
-            className="inline-flex items-center gap-1 rounded-[4px] bg-sky-600 dark:bg-sky-400 px-2 py-0.5 text-[10.5px] font-semibold text-white dark:text-slate-950 whitespace-nowrap shrink-0 transition-colors hover:brightness-105"
+            className="ml-auto inline-flex items-center gap-1 rounded-[4px] bg-sky-600 dark:bg-sky-400 px-2.5 py-0.5 text-[10.5px] font-semibold text-white dark:text-slate-950 whitespace-nowrap shrink-0 transition-colors hover:brightness-105"
           >
             <Sparkles size={11} />
             <span>Wizard</span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleCollapse}
-            title="Collapse sidebar"
-            aria-label="Collapse sidebar"
-            className="hidden lg:inline-flex cad-toolbtn !p-1 shrink-0"
-          >
-            <PanelLeftClose size={13} />
           </button>
         </div>
       </div>

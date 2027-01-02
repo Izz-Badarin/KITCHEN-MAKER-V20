@@ -753,9 +753,9 @@ export function MiterDesignerTab({
           </div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row overflow-y-auto lg:overflow-hidden">
           {/* Left Panel — Design Structure (~270px) */}
-          <aside className="w-[270px] shrink-0 overflow-y-auto border-r border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b1322] p-3 space-y-4">
+          <aside className="w-full max-h-[260px] lg:max-h-none lg:w-[270px] shrink-0 overflow-y-auto border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b1322] p-3 space-y-4">
             <div className="space-y-2">
               <div className="text-[10.5px] font-bold uppercase tracking-wider text-ink-400">Design Structure</div>
               <input
@@ -1040,9 +1040,9 @@ export function MiterDesignerTab({
           </aside>
 
           {/* Center Interactive Viewport */}
-          <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <main className="flex min-w-0 min-h-[360px] lg:min-h-0 flex-1 flex-col overflow-hidden">
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 bg-white/80 dark:bg-[#0d1626]/80 px-3 py-1.5">
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 {([
                   { id: "2d", label: "2D Layout", icon: <LayoutGrid size={12} /> },
                   { id: "3d", label: "3D Assembly", icon: <Box size={12} /> },
@@ -1429,7 +1429,10 @@ export function MiterDesignerTab({
               {contextMenu && (
                 <div
                   className="fixed z-50 w-44 rounded-md border border-slate-300 dark:border-white/[0.15] bg-white dark:bg-[#0d1626] p-1 shadow-xl text-[11px]"
-                  style={{ left: contextMenu.x, top: contextMenu.y }}
+                  style={{
+                    left: typeof window !== "undefined" ? Math.max(8, Math.min(contextMenu.x, window.innerWidth - 188)) : contextMenu.x,
+                    top: typeof window !== "undefined" ? Math.max(8, Math.min(contextMenu.y, window.innerHeight - 160)) : contextMenu.y,
+                  }}
                   onClick={(e) => e.stopPropagation()}
                 >
                   {(["miter-45", "straight", "none"] as MiterEdgeMode[]).map((mode) => (
@@ -1456,7 +1459,7 @@ export function MiterDesignerTab({
           </main>
 
           {/* Right Panel — Properties Inspector (~290px) */}
-          <aside className="w-[290px] shrink-0 overflow-y-auto border-l border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b1322] p-3 space-y-4">
+          <aside className="w-full max-h-[300px] lg:max-h-none lg:w-[290px] shrink-0 overflow-y-auto border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-white/10 bg-white dark:bg-[#0b1322] p-3 space-y-4">
             {/* Selected Panel & Edge Properties */}
             {selectedPanel && selectedEdge && (
               <div className="space-y-2 border-b border-slate-200 dark:border-white/10 pb-3">

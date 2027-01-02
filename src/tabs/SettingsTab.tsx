@@ -169,7 +169,7 @@ export function SettingsTab({
         if (!result.ok) throw new Error(result.error || "Browser storage rejected the save.");
       } else if (activeUserId) {
         const key = userStorageKey(activeUserId, SETTINGS_VERSION);
-        const blob = safeParse<any>(loadRaw(key)) ?? {};
+        const blob = safeParse<Record<string, unknown>>(loadRaw(key)) ?? {};
         const result = saveRaw(key, JSON.stringify({ ...blob, settings }));
         if (!result.ok) throw new Error(result.error || "Browser storage rejected the save.");
       }

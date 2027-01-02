@@ -45,8 +45,8 @@ async function startServer() {
   app.get("/api/download/group-2-remaining", (_req, res) => {
     const fileName = "GROUP_2_S45_S49_REMAINING.json";
     const candidates = [
-      path.resolve(__dirname, "public", "assets", "aistudio", fileName),
-      path.resolve(__dirname, "dist", "assets", "aistudio", fileName),
+      path.resolve(__dirname, "public", "assets", fileName),
+      path.resolve(__dirname, "dist", "assets", fileName),
     ];
     res.download(candidates[0], fileName, (err) => {
       if (err && !res.headersSent) {

@@ -115,7 +115,7 @@ export function RevisionHistoryModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/60 px-4 py-6 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[1085] flex items-center justify-center bg-slate-950/60 px-4 py-6 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label={t("rev.title")}

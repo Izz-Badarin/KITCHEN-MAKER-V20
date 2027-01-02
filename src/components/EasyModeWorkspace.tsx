@@ -1162,7 +1162,7 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
         {(room.openings ?? []).map((op) => (
           <div key={op.id} className="mt-2 rounded-lg bg-slate-50 p-2">
             <p className="mb-1.5 truncate text-[12px] font-extrabold text-slate-700">{op.label}</p>
-            <div className="grid grid-cols-4 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               <CmInput label={T("audit.position")} mm={op.offsetMm} minMm={0} maxMm={6000} onApply={(mm) => patchOpening(op.id, { offsetMm: mm })} />
               <CmInput label={T("audit.widthCm")} mm={op.widthMm} minMm={300} maxMm={4000} onApply={(mm) => patchOpening(op.id, { widthMm: mm })} />
               <CmInput label={T("audit.heightCm")} mm={op.heightMm} minMm={300} maxMm={3000} onApply={(mm) => patchOpening(op.id, { heightMm: mm })} />
@@ -2132,7 +2132,7 @@ export function EasyModeWorkspace(props: EasyModeWorkspaceProps) {
       )}
       {editOpen && selected && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/55 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white p-4 shadow-2xl">
+          <div className="max-h-[88dvh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl">
             <div className="mb-3 flex items-center gap-2">
               <Pencil className="h-5 w-5 text-amber-600" />
               <h2 className="min-w-0 flex-1 truncate text-[15px] font-extrabold">{T("action.edit")} · {selected.name}</h2>

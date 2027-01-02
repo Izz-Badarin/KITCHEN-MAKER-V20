@@ -710,7 +710,7 @@ export function createIzzat12ToolPreset(id = IZZAT_MACHINE_PROFILE_ID): MachineT
   };
 }
 
-export const QARNAWI_FINGER_BIT_IMAGE_URL = "/assets/aistudio/image_a60397e0.png";
+export const QARNAWI_FINGER_BIT_IMAGE_URL = "./assets/image_a60397e0.png";
 
 /**
  * Exact ATC tool rack for محمد القرناوي (20-Tool magazine):

@@ -172,7 +172,7 @@ export function WhatsNewModal({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4"
+      className="fixed inset-0 z-[1080] flex items-center justify-center bg-slate-950/60 p-4"
     >
       <div className="flex max-h-[88dvh] w-full max-w-[680px] flex-col overflow-hidden rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-[#0b1322] shadow-2xl">
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 dark:border-white/[0.08] px-5 py-3.5">

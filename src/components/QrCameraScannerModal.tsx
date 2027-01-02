@@ -134,14 +134,14 @@ export function QrCameraScannerModal({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/65 px-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[1080] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-label="Camera QR scanner"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[440px] overflow-hidden rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-[#171512] shadow-2xl"
+        className="w-full max-w-[440px] max-h-[calc(100vh-2rem)] overflow-y-auto rounded-xl border border-slate-200 dark:border-white/15 bg-white dark:bg-[#171512] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 px-4 py-3">

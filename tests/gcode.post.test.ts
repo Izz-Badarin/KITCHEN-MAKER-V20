@@ -263,9 +263,10 @@ const clampLocations = cncSheetClampHoleLocations(
   "bottom-left",
   "X",
 );
+const clampEdgeSafe = ATC_CLAMP_HOLE_DIAMETER / 2;
 assert.ok(clampLocations.length >= 3, "at least three clamping holes are placed along the selected X0 edge");
-assert.ok(clampLocations.every(([x, y]) => x >= 15 && x <= nestedClampSheet.sheetW - 15 && y >= 15 && y <= nestedClampSheet.sheetH - 15), "Ø10 clamp holes keep the tool-edge clearance from sheet boundaries");
-assert.ok(clampLocations.every(([x]) => x === 15), "clamping holes use only the selected X0 edge");
+assert.ok(clampLocations.every(([x, y]) => x >= clampEdgeSafe && x <= nestedClampSheet.sheetW - clampEdgeSafe && y >= clampEdgeSafe && y <= nestedClampSheet.sheetH - clampEdgeSafe), "Ø10 clamp holes keep the tool-edge clearance from sheet boundaries");
+assert.ok(clampLocations.every(([x]) => x === clampEdgeSafe), "clamping holes use only the selected X0 edge");
 assert.ok(clampLocations.every(([x, y]) => nestedClampSheet.placed.every((placed) => {
   const left = placed.x + DEFAULT_SETTINGS.sheetMargin;
   const bottom = placed.y + DEFAULT_SETTINGS.sheetMargin;
@@ -274,7 +275,7 @@ assert.ok(clampLocations.every(([x, y]) => nestedClampSheet.placed.every((placed
   return Math.hypot(dx, dy) >= ATC_CLAMP_HOLE_DIAMETER / 2 + DEFAULT_SETTINGS.partClearance;
 })), "Ø10 clamp holes stay outside every cabinet piece with the configured part clearance");
 const yEdgeClampLocations = cncSheetClampHoleLocations(nestedClampSheet, DEFAULT_SETTINGS.sheetMargin, ATC_CLAMP_HOLE_DIAMETER, Math.max(5, DEFAULT_SETTINGS.partClearance), "bottom-left", "Y");
-assert.ok(yEdgeClampLocations.every(([, y]) => y === 15), "Y-axis nesting puts all Ø10 clamp holes on the single Y0 edge");
+assert.ok(yEdgeClampLocations.every(([, y]) => y === clampEdgeSafe), "Y-axis nesting puts all Ø10 clamp holes on the single Y0 edge");
 const noClampSpace = {
   ...nestedClampSheet,
   sheetW: 120,

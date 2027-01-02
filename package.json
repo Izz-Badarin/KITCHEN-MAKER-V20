@@ -21,7 +21,9 @@
     "dist:win": "npm run build && npm run desktop:icon && electron-builder --win --publish never",
     "version:bump": "node scripts/bump-version.mjs",
     "dist:win:bump": "npm run version:bump && npm run dist:win",
-    "test": "npm run test:geometry && npm run test:panels && npm run test:hardware && npm run test:nesting && npm run test:cutouts && npm run test:toolpath && npm run test:gcode && npm run test:syntec && npm run test:cncWorkflow && npm run test:tdb && npm run test:users && npm run test:preflight && npm run test:edit && npm run test:roomPlanner && npm run test:polyboard && npm run test:serverApi && npm run test:finishes && npm run test:workflowUpgrade && npm run test:khazana && npm run test:studioUpgrade && npm run test:workshopSpeed && npm run test:workshopRoadmap && npm run test:buttonAudit && npm run test:largeParts && npm run test:groupExcluded && npm run test:mirrorParity && npm run test:cabinetGrid && npm run test:cncV2 && npm run test:cornerGeometry && npm run test:customBuilder && npm run test:cutListArrange && npm run test:cutSheetsFeeds && npm run test:dividerRailGap && npm run test:divisionBackAlign && npm run test:polyNestCenter && npm run test:polySafetyCorner && npm run test:rotateMirrorDepth && npm run test:svgZoom && npm run test:drawerGrooveZip && npm run test:assembly && npm run test:criticalUpgrade && npm run test:assemblyQa && npm run test:drawingImport && npm run test:dxfImport && npm run test:roomAssembly && npm run test:doorDrawer && npm run test:explode && npm run test:easyLayers && npm run test:easyWizard && npm run test:easyI18n && npm run test:layerBuilder && npm run test:projectHistory && npm run test:backPanel && npm run test:archMaterialZoom && npm run test:easyPlaylist && npm run test:easyGap && npm run test:easySpaceBuilder && npm run test:easyKhazanaAudit && npm run test:sheetPrepSync && npm run test:cutStartPoint && npm run test:clampGuards && npm run test:clampHoles",
+    "test": "node scripts/run-tests.mjs",
+    "test:stress": "node scripts/run-tests.mjs --stress",
+    "test:all": "node scripts/run-tests.mjs --all",
     "test:geometry": "esbuild tests/geometry.smoke.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/smoke.cjs --log-level=warning && node .tmp/smoke.cjs",
     "test:panels": "esbuild tests/panelPack.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/panels.cjs --log-level=warning && node .tmp/panels.cjs",
     "test:hardware": "esbuild tests/drawerHardware.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/hardware.cjs --log-level=warning && node .tmp/hardware.cjs",
@@ -83,7 +85,10 @@
     "test:sheetPrepSync": "esbuild tests/sheetPrepSync.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/sheetPrepSync.cjs --log-level=warning && node .tmp/sheetPrepSync.cjs",
     "test:cutStartPoint": "esbuild tests/cutStartPoint.regression.test.ts --bundle --platform=node --format=esm --outfile=.tmp/cutStartPoint.mjs --log-level=warning && node .tmp/cutStartPoint.mjs",
     "test:clampGuards": "esbuild tests/stagingToeKickClampGuards.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/clampGuards.cjs --log-level=warning && node .tmp/clampGuards.cjs",
-    "test:clampHoles": "esbuild tests/qarnawiBottomClampHoles.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/clampHoles.cjs --log-level=warning && node .tmp/clampHoles.cjs"
+    "test:clampHoles": "esbuild tests/qarnawiBottomClampHoles.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/clampHoles.cjs --log-level=warning && node .tmp/clampHoles.cjs",
+    "test:mixedToolMiter": "esbuild tests/mixedToolAndMiter.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/mixedToolMiter.cjs --log-level=warning && node .tmp/mixedToolMiter.cjs",
+    "test:settingsPropagation": "esbuild tests/settingsPropagation.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/settingsPropagation.cjs --log-level=warning && node .tmp/settingsPropagation.cjs",
+    "test:tightMarginBack": "esbuild tests/tightMarginBack.regression.test.ts --bundle --platform=node --format=cjs --outfile=.tmp/tightMarginBack.cjs --log-level=warning && node .tmp/tightMarginBack.cjs"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

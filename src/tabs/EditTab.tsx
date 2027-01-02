@@ -675,8 +675,8 @@ export function EditTab({
     >
       {/* CENTER: Synchronized Side-by-Side Split 2D + 3D CAD Viewport */}
       <div className="flex min-w-0 min-h-0 flex-col lg:overflow-hidden bg-ink-900 dark:bg-[#0b121e]">
-        <div className="shrink-0 flex h-10 items-center justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0d1524] px-3">
-          <div className="flex min-w-0 items-center gap-2 text-[12px]">
+        <div className="shrink-0 flex min-h-10 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0d1524] px-3 py-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]">
             <span className="font-display text-[14px] font-bold text-ink-100 truncate">{cab.name}</span>
             <span aria-hidden="true" className="text-ink-500 hidden sm:inline">·</span>
             <span className="hidden sm:inline shrink-0 text-[11.5px] font-medium text-ink-300">
@@ -1222,7 +1222,7 @@ export function EditTab({
                     title="Unit & Method"
                     icon={<Wrench size={11} className="text-sky-600 dark:text-sky-400" />}
                     right={
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
                         <button
                           type="button"
                           onClick={() => setSwapOpen((v) => !v)}
@@ -1301,7 +1301,7 @@ export function EditTab({
                               </button>
                               <select
                                 aria-label="Active cabinet"
-                                className="inp !py-1.5 text-[12.5px] flex-1 min-w-0"
+                                className="inp !px-2 !py-1.5 text-[12px] flex-1 min-w-0"
                                 value={cab.id}
                                 onChange={(e) => setSelectedId(e.target.value)}
                               >
@@ -1537,7 +1537,7 @@ export function EditTab({
                                 }`}
                               >
                                 Bottom
-                                <span className="block font-mono text-[8.5px] opacity-75">H−33 · Y−16.5</span>
+                                <span className="block font-mono text-[9.5px] opacity-80">H−33 · Y−16.5</span>
                               </button>
                               <button
                                 type="button"
@@ -1550,7 +1550,7 @@ export function EditTab({
                                 }`}
                               >
                                 Top
-                                <span className="block font-mono text-[8.5px] opacity-75">W−33 · Y−0</span>
+                                <span className="block font-mono text-[9.5px] opacity-80">W−33 · Y−0</span>
                               </button>
                               <button
                                 type="button"
@@ -1567,7 +1567,7 @@ export function EditTab({
                                 }`}
                               >
                                 Sink
-                                <span className="block font-mono text-[8.5px] opacity-75">3×80 Top</span>
+                                <span className="block font-mono text-[9.5px] opacity-80">3×80 Top</span>
                               </button>
                             </div>
                             {izzatLocked && (

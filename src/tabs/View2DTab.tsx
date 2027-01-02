@@ -82,8 +82,8 @@ function PosInput({ value, onCommit, label }: { value: number; onCommit: (n: num
         }}
       />
       <span className="inline-flex flex-col leading-none">
-        <button className="text-[8px] text-ink-300 hover:text-amber-600 dark:hover:text-amber-300" onClick={() => onCommit(value + 5)}>▲</button>
-        <button className="text-[8px] text-ink-300 hover:text-amber-600 dark:hover:text-amber-300" onClick={() => onCommit(Math.max(0, value - 5))}>▼</button>
+        <button type="button" aria-label="Increase value by 5mm" className="px-0.5 text-[10px] leading-none text-ink-300 hover:text-amber-600 dark:hover:text-amber-300" onClick={() => onCommit(value + 5)}>▲</button>
+        <button type="button" aria-label="Decrease value by 5mm" className="px-0.5 text-[10px] leading-none text-ink-300 hover:text-amber-600 dark:hover:text-amber-300" onClick={() => onCommit(Math.max(0, value - 5))}>▼</button>
       </span>
     </span>
   );

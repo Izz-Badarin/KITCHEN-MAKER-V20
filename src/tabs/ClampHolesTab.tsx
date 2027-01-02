@@ -4279,8 +4279,8 @@ export function ClampHolesTab({
           </button>
         )}
         {trayOpen && (
-          <aside className="w-72 shrink-0 flex flex-col border-l border-slate-200 dark:border-white/10 bg-white dark:bg-ink-900">
-            <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 px-3 py-2">
+          <aside className="w-72 max-w-full shrink-0 flex flex-col border-l border-slate-200 dark:border-white/10 bg-white dark:bg-ink-900">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-slate-200 dark:border-white/10 px-3 py-2">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Inbox size={13} className="text-amber-600 dark:text-amber-400 shrink-0" />
                 <h2 className="text-[12.5px] font-semibold text-ink-100 whitespace-nowrap">

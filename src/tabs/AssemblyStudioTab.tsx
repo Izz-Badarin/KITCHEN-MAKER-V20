@@ -3531,7 +3531,7 @@ export function AssemblyStudioTab({
       )}
       </div>
       {/* Compact 3-Pane Status Bar */}
-      <footer className="shrink-0 flex items-center justify-between gap-3 px-3 py-1 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#070d18] text-[10.5px] font-mono text-ink-300">
+      <footer className="shrink-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#070d18] text-[10.5px] font-mono text-ink-300">
         <div className="flex items-center gap-3 truncate">
           <span className="truncate">
             <strong className="text-ink-100">Selected:</strong>{" "}

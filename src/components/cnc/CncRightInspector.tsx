@@ -413,7 +413,7 @@ export function CncRightInspector({
       aria-label="CNC Context Inspector"
     >
       {/* Inspector Header & Sub-Tabs with Live Status Badges */}
-      <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.08] bg-slate-100/90 dark:bg-[#201c18] px-2.5 py-2">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-100/90 dark:bg-[#201c18] px-2.5 py-2">
         <div className="flex items-center gap-0.5 rounded-[5px] border border-slate-300 dark:border-white/[0.12] bg-white dark:bg-black/25 p-0.5 text-[11px]">
           <button
             type="button"
@@ -628,7 +628,7 @@ export function CncRightInspector({
                       <span className="text-[10px] font-medium text-ink-300 shrink-0 flex items-center gap-1.5">
                         Cut Bit
                         {placedSheet.cutToolSource === "manual" && (
-                          <span className="rounded-[3px] border border-sky-500/40 bg-sky-50 dark:bg-sky-950/60 px-1 py-px text-[8.5px] font-semibold text-sky-700 dark:text-sky-300">
+                          <span className="rounded-[3px] border border-sky-500/40 bg-sky-50 dark:bg-sky-950/60 px-1 py-px text-[9.5px] font-semibold text-sky-700 dark:text-sky-300">
                             Manual
                           </span>
                         )}

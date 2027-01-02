@@ -28,9 +28,9 @@ export function StartModeModal({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[1070] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm"
     >
-      <div className="w-full max-w-[660px] rounded-lg border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#0b1322] p-6 shadow-2xl space-y-5">
+      <div className="w-full max-w-[660px] max-h-[calc(100vh-2rem)] overflow-y-auto rounded-lg border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#0b1322] p-6 shadow-2xl space-y-5">
         <div className="flex items-start justify-between gap-4 border-b border-slate-200 dark:border-white/[0.08] pb-3.5">
           <div>
             <div className="inline-flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-wider text-sky-700 dark:text-sky-400">

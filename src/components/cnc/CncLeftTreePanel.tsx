@@ -328,7 +328,7 @@ export function CncLeftTreePanel({
       aria-label="Manufacturing Project Tree"
     >
       {/* Panel Header */}
-      <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.08] bg-slate-100/90 dark:bg-[#201c18] px-3 py-2">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-100/90 dark:bg-[#201c18] px-3 py-2">
         <div className="min-w-0">
           <div className="text-[12px] font-semibold text-ink-100 truncate" title={projectName || "CNC Project Tree"}>
             {projectName?.trim() || "CNC Project Tree"}
@@ -691,7 +691,7 @@ export function CncLeftTreePanel({
                                   </span>
                                   {hasRedConflict && sheetAudit && (
                                     <span
-                                      className="shrink-0 inline-flex items-center gap-0.5 rounded-[3px] border border-red-500/70 bg-red-600 px-1 py-px font-mono text-[8.5px] font-bold text-white"
+                                      className="shrink-0 inline-flex items-center gap-0.5 rounded-[3px] border border-red-500/70 bg-red-600 px-1 py-px font-mono text-[9.5px] font-bold text-white"
                                       title={`${sheetAudit.totalConflicts} part(s) outside margin or overlapping — export blocked`}
                                     >
                                       <AlertTriangle size={8} /> {sheetAudit.totalConflicts} RED
@@ -714,7 +714,7 @@ export function CncLeftTreePanel({
                                     if (st.missingRequiredTool || st.incompatibleTools.length > 0) {
                                       return (
                                         <span
-                                          className="shrink-0 inline-flex items-center gap-0.5 rounded-[3px] border border-red-500/60 bg-red-50 dark:bg-red-500/15 px-1 py-px font-mono text-[8.5px] font-bold text-red-700 dark:text-red-300"
+                                          className="shrink-0 inline-flex items-center gap-0.5 rounded-[3px] border border-red-500/60 bg-red-50 dark:bg-red-500/15 px-1 py-px font-mono text-[9.5px] font-bold text-red-700 dark:text-red-300"
                                           title={st.missingToolReason || st.incompatibleTools[0]}
                                         >
                                           <AlertTriangle size={8} /> NO BIT
@@ -740,7 +740,7 @@ export function CncLeftTreePanel({
                                     );
                                     return (
                                       <span
-                                        className={`rounded-[3px] border px-1 py-px text-[8.5px] font-bold ${
+                                        className={`rounded-[3px] border px-1 py-px text-[9.5px] font-bold ${
                                           st.missingRequiredTool
                                             ? "border-red-500/50 bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-200"
                                             : cp.bitMm === 6

@@ -18,8 +18,15 @@
    Robust offline for plane mode: cache-first, navigation fallback, background sync safe.
    Works when served via http(s) — file:// can't use SW, but single-file build works there without SW.
 */
-const CACHE = "cnc-cabinet-designer-v29";
-const PRECACHE = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg"];
+const CACHE = "cnc-cabinet-designer-v30";
+const PRECACHE = [
+  "./",
+  "./index.html",
+  "./manifest.webmanifest",
+  "./icon.svg",
+  "./assets/image_a60397e0.png",
+  "./assets/GROUP_2_S45_S49_REMAINING.json",
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

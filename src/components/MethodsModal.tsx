@@ -191,7 +191,7 @@ export function MethodsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/60 p-4">
+    <div className="fixed inset-0 z-[1040] flex items-center justify-center bg-slate-950/60 p-4">
       <div className="flex max-h-[90dvh] w-full max-w-[960px] flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-[#0b1322] shadow-2xl">
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-slate-200 dark:border-white/[0.08] px-5 py-3.5">
@@ -206,6 +206,7 @@ export function MethodsModal({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close methods dialog"
             className="rounded-lg p-1.5 text-ink-400 hover:bg-slate-100 dark:hover:bg-white/[0.06] hover:text-ink-100"
           >
             <X size={16} />
