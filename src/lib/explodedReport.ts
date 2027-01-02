@@ -445,11 +445,11 @@ function buildExplodeParts(cab: Cabinet, S: Settings): XpPart[] {
     const raw = cab.fullDoor as string;
     const suffix = raw.includes("-") ? raw.split("-")[1] : "";
     const type: "double" | "single" = suffix === "double" ? "double" : suffix === "left" || suffix === "right" ? "single" : W > 620 ? "double" : "single";
-    const fd: any = {
+    const fd = {
       type, style: "overlay", swing: suffix === "right" ? "right" : "left",
       material: raw.startsWith("glass") ? "glass" : "mdf", mdfThk: S.mdfThk,
       hingeBrand: "Universal 35mm", hasHandle: false, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges,
-    };
+    } as Parameters<typeof doorDims>[2];
     const dd = doorDims(W, BH, fd, S);
     const fT = S.mdfThk;
     const pal = fd.material === "glass" ? XP_PAL.glass : XP_PAL.mdf;
@@ -464,7 +464,7 @@ function buildExplodeParts(cab: Cabinet, S: Settings): XpPart[] {
         { x: lx, y: kick + (BH - dd.h) / 2, z: D - fT, w: dd.w, h: dd.h, d: fT, ox: dd.count === 2 ? (j === 0 ? -0.1 : 0.1) * W : 0, oy: 0.08 * H, oz: 0.9 * D, c: pal },
         `Full door${dd.count === 2 ? (j === 0 ? " L" : " R") : ""}`,
       );
-      (parts[parts.length - 1] as any).hc = { n: nH, ys: cups, cx: cupL, dia: S.hingeCupDiameter };
+      (parts[parts.length - 1] as { hc?: { n: number; ys: number[]; cx: number; dia: number } }).hc = { n: nH, ys: cups, cx: cupL, dia: S.hingeCupDiameter };
     }
   }
 
@@ -773,11 +773,11 @@ function openDoorViewSvg(cab: Cabinet, S: Settings): string {
     const raw = cab.fullDoor as string;
     const suffix = raw.includes("-") ? raw.split("-")[1] : "";
     const isDouble = suffix === "double" || (suffix !== "left" && suffix !== "right" && W > 620);
-    const fdSpec: any = {
+    const fdSpec = {
       type: isDouble ? "double" : "single", style: "overlay", swing: suffix === "right" ? "right" : "left",
       material: raw.startsWith("glass") ? "glass" : "mdf", mdfThk: S.mdfThk,
       hingeBrand: "Universal 35mm", hasHandle: false, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges,
-    };
+    } as Parameters<typeof doorDims>[2];
     const fullH = modelStackedHeights(cab).reduce((a, h) => a + h, 0) - kick;
     const dd = doorDims(W, fullH, fdSpec, S);
     const nH = effectiveHingeCount(fdSpec, dd.h);
@@ -985,11 +985,11 @@ function perCabinetHardware(cab: Cabinet, S: Settings): string {
     const raw = cab.fullDoor as string;
     const suffix = raw.includes("-") ? raw.split("-")[1] : "";
     const isDouble = suffix === "double" || (suffix !== "left" && suffix !== "right" && cab.width > 620);
-    const fdSpec: any = {
+    const fdSpec = {
       type: isDouble ? "double" : "single", style: "overlay", swing: suffix === "right" ? "right" : "left",
       material: raw.startsWith("glass") ? "glass" : "mdf", mdfThk: S.mdfThk,
       hingeBrand: "Universal 35mm", hasHandle: false, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges,
-    };
+    } as Parameters<typeof doorDims>[2];
     const dd = doorDims(cab.width, fullSpan, fdSpec, S);
     hinges += dd.count * effectiveHingeCount(fdSpec, dd.h);
   }

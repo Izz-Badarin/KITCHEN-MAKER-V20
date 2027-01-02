@@ -312,7 +312,7 @@ export function BomTab({ cabinets, settings, setSettings, panels = [], grain = {
         const raw = cab.fullDoor as string;
         const fdSuffix = raw.includes("-") ? raw.split("-")[1] : "";
         const fdType = fdSuffix === "double" ? "double" : fdSuffix === "left" || fdSuffix === "right" ? "single" : cab.width > 620 ? "double" : "single";
-        const fdSpec: any = { type: fdType, style: "overlay", swing: fdSuffix === "right" ? "right" : "left", material: raw.startsWith("glass") ? "glass" : raw.startsWith("poly") || raw.startsWith("ply") ? "poly" : "mdf", mdfThk: settings.mdfThk, hingeBrand: "Universal 35mm", hasHandle: false, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges };
+        const fdSpec = { type: fdType, style: "overlay", swing: fdSuffix === "right" ? "right" : "left", material: raw.startsWith("glass") ? "glass" : raw.startsWith("poly") || raw.startsWith("ply") ? "poly" : "mdf", mdfThk: settings.mdfThk, hingeBrand: "Universal 35mm", hasHandle: false, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges } as Parameters<typeof doorDims>[2];
         const dd = doorDims(cab.width, fullSpan, fdSpec, settings);
         hinges += qty * dd.count * effectiveHingeCount(fdSpec, dd.h);
       }

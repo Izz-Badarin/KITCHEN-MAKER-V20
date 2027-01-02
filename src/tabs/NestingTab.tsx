@@ -400,6 +400,18 @@ export function NestingTab({
   const matSelEff = matSel !== "all" && !matGroups.some(([k]) => k === matSel) ? "all" : matSel;
   const nestedParts = matSelEff === "all" ? uncutNestableParts : uncutNestableParts.filter((p) => groupKeyOf(p) === matSelEff);
   const addedPanelParts = uncutNestableParts.filter((part) => part.cabId.startsWith("panel:"));
+  const freeExtraSheetKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (const g of prog.groups) {
+      for (const s of g.sheets) {
+        if (s.placed.some((pp) => isExtraNestPart(pp.part))) {
+          keys.push(`${g.key}#${s.index}`);
+        }
+      }
+    }
+    return keys;
+  }, [prog.groups]);
+  const [freeExtraJumpIdx, setFreeExtraJumpIdx] = useState(0);
   const partSearchResults = useMemo(() => {
     const q = partSearch.trim().toLowerCase();
     return q ? uncutNestableParts.filter((part) => `${part.groupName ?? ""} ${part.name} ${part.cabName}`.toLowerCase().includes(q)).slice(0, 10) : [];
@@ -4565,7 +4577,7 @@ export function NestingTab({
 
           {setCutListOverrides && (
             <section className="border-b border-slate-200 dark:border-white/[0.07]" aria-label="Existing nesting part quantities">
-              <div className="cad-prop-header">
+              <div className="cad-prop-header flex items-center justify-between gap-2">
                 <span>
                   Custom Extra Parts ({addedPanelParts.length})
                   {addedPanelParts.length > 0 && (() => {
@@ -4578,6 +4590,22 @@ export function NestingTab({
                     );
                   })()}
                 </span>
+                {freeExtraSheetKeys.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idx = freeExtraJumpIdx % freeExtraSheetKeys.length;
+                      const key = freeExtraSheetKeys[idx];
+                      setFreeExtraJumpIdx((n) => n + 1);
+                      setTargetSheetKey(key);
+                      document.getElementById(`nesting-sheet-${encodeURIComponent(key)}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    }}
+                    title="Jump through sheets that absorbed free extra parts"
+                    className="shrink-0 rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-sky-700 hover:bg-sky-500/20 dark:text-sky-300 whitespace-nowrap"
+                  >
+                    {freeExtraSheetKeys.length} sheet{freeExtraSheetKeys.length === 1 ? "" : "s"} →
+                  </button>
+                )}
               </div>
               {addedPanelParts.length > 0 ? (
                 <div className="max-h-48 overflow-y-auto divide-y divide-slate-200/70 dark:divide-white/[0.05]">
@@ -7775,6 +7803,10 @@ const SheetView = memo(function SheetView({
           {(sheet.spareKickCount ?? 0) > 0
             ? ` · +${sheet.spareKickCount} spare ${sheet.spareKickWidthsUsed?.length ? sheet.spareKickWidthsUsed.join("/") : sheet.spareKickWidthMm ?? resolveSpareToeKickWidthMm(S)}mm`
             : ""}
+          {(() => {
+            const freeExtraCnt = liveCanonicalSheet.placed.filter((pp) => isExtraNestPart(pp.part)).length;
+            return freeExtraCnt > 0 ? ` · +${freeExtraCnt} free extra` : "";
+          })()}
           {sheet.offcuts.length > 0 ? ` · ${sheet.offcuts.length} offcut${sheet.offcuts.length > 1 ? "s" : ""}` : ""}
           {outsideCount > 0 ? ` · ${outsideCount} outside sheet` : ""}
         </text>

@@ -102,6 +102,7 @@ export function ProjectExplorer({
   onAddCustomPart,
   onEditCustomPart,
   onDeleteCustomPart,
+  onBulkAssignPanels,
   onCreateGroup,
   onRenameGroup,
   onChangeGroupNumber,
@@ -145,6 +146,7 @@ export function ProjectExplorer({
   onAddCustomPart?: () => void;
   onEditCustomPart?: (panel: PanelItem) => void;
   onDeleteCustomPart?: (panelId: string) => void;
+  onBulkAssignPanels?: (panelIds: string[], target: { groupId: string | null; linkedCabId: string | null }) => void;
   onCreateGroup?: () => void;
   onRenameGroup?: (groupId: string, name: string) => void;
   onChangeGroupNumber?: (groupId: string, nextNumber: number) => void;
@@ -173,6 +175,7 @@ export function ProjectExplorer({
   const [editingGroupNumValue, setEditingGroupNumValue] = useState<string>("");
   const [dropTargetGroupId, setDropTargetGroupId] = useState<string | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+  const [checkedPanelIds, setCheckedPanelIds] = useState<Set<string>>(() => new Set());
   const projectGroups = useMemo(() => getCabinetGroups(project), [project]);
   const CAB_DRAG_MIME = "application/x-cnc-cabinet-id";
   const commitGroupRename = () => {
@@ -1321,58 +1324,150 @@ export function ProjectExplorer({
                 </button>
               )}
             </div>
-            {panels.length > 0 && (
-              <div className="divide-y divide-slate-200/60 dark:divide-white/[0.04] pb-1">
-                {panels.map((pn) => {
-                  const linkedCab = pn.linkedCabId ? cabinets.find((c) => c.id === pn.linkedCabId) : undefined;
-                  const resolvedGroupId = linkedCab ? (linkedCab.groupId ?? null) : (pn.groupId ?? null);
-                  const grpIdx = resolvedGroupId ? projectGroups.findIndex((g) => g.id === resolvedGroupId) : -1;
-                  const linkLabel = linkedCab
-                    ? linkedCab.name
-                    : grpIdx >= 0
-                      ? formatGroupNumberLabel(projectGroups[grpIdx], grpIdx)
-                      : "Free";
-                  const isLinked = Boolean(linkedCab) || grpIdx >= 0;
-                  return (
-                    <div
-                      key={pn.id}
-                      className="group flex items-center justify-between gap-1.5 px-3 py-1.5 text-[11.5px] hover:bg-slate-50 dark:hover:bg-white/[0.03]"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 min-w-0 font-medium text-ink-200">
-                          <span className="truncate">{pn.name}</span>
-                          {pn.shape === "poly" && (
-                            <span className="shrink-0 rounded border border-sky-500/35 bg-sky-500/10 px-1 text-[9.5px] font-semibold text-sky-700 dark:text-sky-300">
-                              Poly {pn.outline?.length ?? ""}
-                            </span>
+            {panels.length > 0 && (() => {
+              const activeCheckedIds = panels.filter((pn) => checkedPanelIds.has(pn.id)).map((pn) => pn.id);
+              const allChecked = activeCheckedIds.length > 0 && activeCheckedIds.length === panels.length;
+              return (
+                <>
+                  {onBulkAssignPanels && activeCheckedIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 border-y border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-[10.5px]">
+                      <span className="font-semibold text-sky-800 dark:text-sky-200 whitespace-nowrap">
+                        {activeCheckedIds.length} selected
+                      </span>
+                      <select
+                        defaultValue=""
+                        aria-label="Bulk assign selected custom parts"
+                        className="h-6 min-w-0 flex-1 rounded border border-sky-500/35 bg-white px-1.5 text-[10.5px] text-ink-900 dark:bg-ink-900 dark:text-ink-100"
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (!val) return;
+                          if (val === "__free__") {
+                            onBulkAssignPanels(activeCheckedIds, { groupId: null, linkedCabId: null });
+                          } else if (val.startsWith("grp:")) {
+                            onBulkAssignPanels(activeCheckedIds, { groupId: val.slice(4), linkedCabId: null });
+                          } else if (val.startsWith("cab:")) {
+                            const cabId = val.slice(4);
+                            const cab = cabinets.find((c) => c.id === cabId);
+                            onBulkAssignPanels(activeCheckedIds, { groupId: cab?.groupId ?? null, linkedCabId: cabId });
+                          }
+                          setCheckedPanelIds(new Set());
+                          e.target.value = "";
+                        }}
+                      >
+                        <option value="">Assign to…</option>
+                        <option value="__free__">Free (all group sheets)</option>
+                        {projectGroups.length > 0 && (
+                          <optgroup label="Groups">
+                            {projectGroups.map((g, gi) => (
+                              <option key={g.id} value={`grp:${g.id}`}>
+                                {formatGroupNumberLabel(g, gi)}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {cabinets.length > 0 && (
+                          <optgroup label="Cabinets">
+                            {cabinets.map((c) => (
+                              <option key={c.id} value={`cab:${c.id}`}>
+                                {c.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setCheckedPanelIds(new Set())}
+                        className="rounded px-1 text-ink-400 hover:text-ink-200"
+                        title="Clear selection"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                  {onBulkAssignPanels && panels.length > 1 && (
+                    <div className="flex items-center gap-1.5 px-3 pb-1 text-[10px] text-ink-400">
+                      <input
+                        type="checkbox"
+                        checked={allChecked}
+                        onChange={(e) => {
+                          if (e.target.checked) setCheckedPanelIds(new Set(panels.map((p) => p.id)));
+                          else setCheckedPanelIds(new Set());
+                        }}
+                        aria-label="Select all custom parts"
+                        className="h-3 w-3 accent-sky-600 cursor-pointer"
+                      />
+                      <span>Select all for bulk assign</span>
+                    </div>
+                  )}
+                  <div className="divide-y divide-slate-200/60 dark:divide-white/[0.04] pb-1">
+                    {panels.map((pn) => {
+                      const linkedCab = pn.linkedCabId ? cabinets.find((c) => c.id === pn.linkedCabId) : undefined;
+                      const resolvedGroupId = linkedCab ? (linkedCab.groupId ?? null) : (pn.groupId ?? null);
+                      const grpIdx = resolvedGroupId ? projectGroups.findIndex((g) => g.id === resolvedGroupId) : -1;
+                      const linkLabel = linkedCab
+                        ? linkedCab.name
+                        : grpIdx >= 0
+                          ? formatGroupNumberLabel(projectGroups[grpIdx], grpIdx)
+                          : "Free";
+                      const isLinked = Boolean(linkedCab) || grpIdx >= 0;
+                      const isPanelChecked = checkedPanelIds.has(pn.id);
+                      return (
+                        <div
+                          key={pn.id}
+                          className="group flex items-center justify-between gap-1.5 px-3 py-1.5 text-[11.5px] hover:bg-slate-50 dark:hover:bg-white/[0.03]"
+                        >
+                          {onBulkAssignPanels && (
+                            <input
+                              type="checkbox"
+                              checked={isPanelChecked}
+                              onChange={(e) => {
+                                setCheckedPanelIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.add(pn.id);
+                                  else next.delete(pn.id);
+                                  return next;
+                                });
+                              }}
+                              aria-label={`Select ${pn.name}`}
+                              className="h-3 w-3 shrink-0 accent-sky-600 cursor-pointer"
+                            />
                           )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                          <span className="font-mono text-[10px] text-ink-400 tabular-nums whitespace-nowrap">
-                            {Math.round(pn.w)}×{Math.round(pn.h)}×{pn.thk} · {pn.pack ?? 1}×
-                          </span>
-                          <span
-                            className={`max-w-full truncate rounded border px-1 py-px text-[9.5px] font-medium ${
-                              isLinked
-                                ? "border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-200"
-                                : "border-slate-300/70 bg-slate-100/80 text-ink-400 dark:border-white/[0.1] dark:bg-white/[0.05]"
-                            }`}
-                            title={
-                              linkedCab
-                                ? `Linked to cabinet ${linkedCab.name}${grpIdx >= 0 ? ` (${formatGroupNumberLabel(projectGroups[grpIdx], grpIdx)})` : " (ungrouped)"}`
-                                : grpIdx >= 0
-                                  ? `Linked to group ${formatGroupNumberLabel(projectGroups[grpIdx], grpIdx)}`
-                                  : "Free extra part — fills leftover space on group sheets in every mode"
-                            }
-                          >
-                            {linkLabel}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        {onEditCustomPart && (
-                          <button
-                            type="button"
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 min-w-0 font-medium text-ink-200">
+                              <span className="truncate">{pn.name}</span>
+                              {pn.shape === "poly" && (
+                                <span className="shrink-0 rounded border border-sky-500/35 bg-sky-500/10 px-1 text-[9.5px] font-semibold text-sky-700 dark:text-sky-300">
+                                  Poly {pn.outline?.length ?? ""}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                              <span className="font-mono text-[10px] text-ink-400 tabular-nums whitespace-nowrap">
+                                {Math.round(pn.w)}×{Math.round(pn.h)}×{pn.thk} · {pn.pack ?? 1}×
+                              </span>
+                              <span
+                                className={`max-w-full truncate rounded border px-1 py-px text-[9.5px] font-medium ${
+                                  isLinked
+                                    ? "border-sky-500/35 bg-sky-500/10 text-sky-800 dark:text-sky-200"
+                                    : "border-slate-300/70 bg-slate-100/80 text-ink-400 dark:border-white/[0.1] dark:bg-white/[0.05]"
+                                }`}
+                                title={
+                                  linkedCab
+                                    ? `Linked to cabinet ${linkedCab.name}${grpIdx >= 0 ? ` (${formatGroupNumberLabel(projectGroups[grpIdx], grpIdx)})` : " (ungrouped)"}`
+                                    : grpIdx >= 0
+                                      ? `Linked to group ${formatGroupNumberLabel(projectGroups[grpIdx], grpIdx)}`
+                                      : "Free extra part — fills leftover space on group sheets in every mode"
+                                }
+                              >
+                                {linkLabel}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            {onEditCustomPart && (
+                              <button
+                                type="button"
                             onClick={() => onEditCustomPart(pn)}
                             title={`Edit ${pn.name}`}
                             aria-label={`Edit ${pn.name}`}
@@ -1397,7 +1492,9 @@ export function ProjectExplorer({
                   );
                 })}
               </div>
-            )}
+                </>
+              );
+            })()}
           </div>
           </div>
         </div>

@@ -86,6 +86,7 @@ import {
   NEST_SHIFT_HEADROOM_MM,
   applyManualPlacementsToGroups,
   applyManualSheetCutBit,
+  autoFitQarnawiClampSpaceForGroup,
   autoSpaceSheetPlacements,
   canonicalNestableParts,
   compareNestGroups,
@@ -949,6 +950,102 @@ export function ClampHolesTab({
     activePartOrder,
     commitManualHoles,
     editorMode,
+  ]);
+
+  const handleMakeRoomForClamps = useCallback(() => {
+    if (!activeEntry || !setSettings || !canEditParts) return;
+    if (activeSheetFrozen) {
+      showNotice("This board is marked Cut (Frozen) — unmark to make room.", "warn");
+      return;
+    }
+    if (!activeEntry.eligible) {
+      showNotice("This sheet cannot receive clamp holes (check tool setup & thickness).", "warn");
+      return;
+    }
+    const clonedSheet: Sheet = {
+      ...activeEntry.sheet,
+      placed: activeEntry.sheet.placed.map((p) => ({ ...p })),
+    };
+    autoFitQarnawiClampSpaceForGroup([clonedSheet], {
+      ...settings,
+      qarnawiBottomClampHolesEnabled: true,
+    });
+    const patch: ManualSheetPlacementMap = {};
+    let movedCount = 0;
+    for (let i = 0; i < clonedSheet.placed.length; i++) {
+      const prev = activeEntry.sheet.placed[i];
+      const next = clonedSheet.placed[i];
+      if (!prev?.instanceKey || !next || cncLockedInstanceKeys.has(prev.instanceKey)) continue;
+      if (Math.abs(prev.x - next.x) < 0.01 && Math.abs(prev.y - next.y) < 0.01) continue;
+      const deg = effectiveRotDeg(next);
+      patch[prev.instanceKey] = {
+        ...(manualSheetPlacements[prev.instanceKey] ?? {}),
+        sheetIndex: activeEntry.sheet.index,
+        x: roundMm2(next.x),
+        y: roundMm2(next.y),
+        rotated: deg === 90 || deg === 270,
+        rotDeg: deg,
+        ...(next.mirrorX ? { mirrorX: true } : {}),
+        ...(next.mirrorY ? { mirrorY: true } : {}),
+      };
+      movedCount += 1;
+    }
+    if (movedCount > 0) {
+      commitPlacementsWithUndo((prev) => ({ ...prev, ...patch }));
+    }
+    const flatSheets = liveGroups.flatMap((g) => g.sheets.map((sheet) => ({ group: g, sheet })));
+    const sheetCutBitsMm = flatSheets.map(({ sheet }) => resolveSheetCutParams(sheet, settings).bitMm);
+    const endingBitSeq = resolveEndingBitForSheetSequence(sheetCutBitsMm, activeMachineProfile);
+    const endingBit = endingBitSeq[activeEntry.flatIndex];
+    const targetSheet = movedCount > 0 ? clonedSheet : activeEntry.sheet;
+    const cp = resolveSheetCutParams(targetSheet, settings);
+    const targetOrder = cncSheetPartOrder(targetSheet, [], margin);
+    const res = autoFitManualClampHolesForSheet(
+      targetSheet,
+      activeMachineProfile,
+      margin,
+      targetOrder,
+      Math.max(5, cp.gapMm),
+      {
+        cutBitDiameterMm: cp.bitMm,
+        endingBit,
+        pilotDiameterMm: activeEntry.pilotDia,
+      },
+    );
+    if (!res.holes.length) {
+      showNotice(
+        movedCount > 0
+          ? `Moved ${movedCount} part${movedCount === 1 ? "" : "s"}, but no safe 7mm-gap pocket opened on this sheet.`
+          : "No extra space left to open a 23mm clamp band without adding a sheet.",
+        "warn",
+      );
+      return;
+    }
+    commitManualHoles(activeEntry.clampKey, res.holes);
+    setClampAddMode(false);
+    setHoleHoverPreview(null);
+    if (editorMode !== "clamps") setEditorMode("clamps");
+    showNotice(
+      movedCount > 0
+        ? `Opened clamp band (moved ${movedCount} part${movedCount === 1 ? "" : "s"}) and placed ${res.holes.length} clamp hole${res.holes.length === 1 ? "" : "s"}.`
+        : `Placed ${res.holes.length} clamp hole${res.holes.length === 1 ? "" : "s"} using existing safe clearance.`,
+      "ok",
+    );
+  }, [
+    activeEntry,
+    setSettings,
+    canEditParts,
+    activeSheetFrozen,
+    settings,
+    cncLockedInstanceKeys,
+    manualSheetPlacements,
+    commitPlacementsWithUndo,
+    liveGroups,
+    activeMachineProfile,
+    margin,
+    commitManualHoles,
+    editorMode,
+    showNotice,
   ]);
 
   // Navigate between sheets WITHOUT resetting sticky `clampAddMode`.
@@ -2445,6 +2542,17 @@ export function ClampHolesTab({
                   >
                     <Wand2 size={12} /> Auto Holes
                   </Btn>
+                  {canEditParts && !activeSheetFrozen && (
+                    <Btn
+                      size="sm"
+                      variant="ghost"
+                      onClick={handleMakeRoomForClamps}
+                      title="Open the minimal 23mm clamp band by shifting parts inside the same sheet (zero extra sheets), then place safe clamp holes"
+                      className="whitespace-nowrap"
+                    >
+                      <Move size={12} /> Make Room
+                    </Btn>
+                  )}
                 </>
               )}
               {project && setProject && (
@@ -3994,7 +4102,26 @@ export function ClampHolesTab({
                             : `Sheet thickness (${activeEntry.sheet.thickness}mm) must exceed ${activeEntry.pilotDepth}mm depth.`}
                       </span>
                     ) : (
-                      activeEntry.holes.map((h, idx) => {
+                      <>
+                      {(() => {
+                        let safeCnt = 0;
+                        let warnCnt = 0;
+                        let dangerCnt = 0;
+                        for (const ch of activeEntry.holes) {
+                          const st = ch.clearanceStatus ?? (ch.warnCloseMm !== undefined ? "warn" : "safe");
+                          if (st === "danger") dangerCnt += 1;
+                          else if (st === "warn") warnCnt += 1;
+                          else safeCnt += 1;
+                        }
+                        return (
+                          <span className="inline-flex items-center gap-1.5 rounded border border-ink-200 bg-surface-50 px-2 py-0.5 text-[10.5px] font-medium text-ink-600 dark:border-ink-700 dark:bg-ink-900/60 dark:text-ink-200 whitespace-nowrap">
+                            {safeCnt > 0 && <span className="text-emerald-700 dark:text-emerald-300">● {safeCnt} safe</span>}
+                            {warnCnt > 0 && <span className="text-amber-700 dark:text-amber-300">● {warnCnt} tight</span>}
+                            {dangerCnt > 0 && <span className="text-red-700 dark:text-red-300">● {dangerCnt} too close</span>}
+                          </span>
+                        );
+                      })()}
+                      {activeEntry.holes.map((h, idx) => {
                         const status = h.clearanceStatus ?? (h.warnCloseMm !== undefined ? "warn" : "safe");
                         const badgeClass =
                           status === "danger"
@@ -4042,7 +4169,8 @@ export function ClampHolesTab({
                             )}
                           </span>
                         );
-                      })
+                      })}
+                      </>
                     )}
                     {activeResolvedStartPoints.autoSnap && (
                       <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-50 px-2 py-0.5 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200 whitespace-nowrap">

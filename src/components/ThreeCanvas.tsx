@@ -186,10 +186,12 @@ export function ThreeCanvas({
       let obj: THREE.Object3D | null = h.object;
       const partTag = (h.object.userData?.tag as string | undefined) ?? undefined;
       let panelKey = (h.object.userData?.panelKey as string | undefined) ?? undefined;
-      let zoneMeta: any = null;
+      let zoneMeta: { boxIdx?: number; rowId?: string; rowIdx?: number; colId?: string; colIdx?: number } | null = null;
       while (obj) {
         if (!panelKey && obj.userData?.panelKey) panelKey = obj.userData.panelKey as string;
-        if (!zoneMeta && obj.userData?.zone) zoneMeta = obj.userData.zone;
+        if (!zoneMeta && obj.userData?.zone) {
+          zoneMeta = obj.userData.zone as { boxIdx?: number; rowId?: string; rowIdx?: number; colId?: string; colIdx?: number };
+        }
         if (obj.userData?.cabId && obj.userData?.cab) {
           foundCab = obj.userData.cab as Cabinet;
           foundZone = {

@@ -55,8 +55,8 @@ export function saveRaw(key: string, value: string): { ok: boolean; quota: boole
   try {
     localStorage.setItem(key, value);
     return { ok: true, quota: false };
-  } catch (e: any) {
-    const msg = String(e?.message || e);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
     const quota = msg.includes("QuotaExceeded") || msg.includes("quota") || msg.includes("storage");
     return { ok: false, quota, error: msg };
   }

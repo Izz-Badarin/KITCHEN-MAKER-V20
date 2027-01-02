@@ -56,7 +56,7 @@ const matLabel = (S: Settings, p: { material: string; matId?: string }) => partM
 function triggerDownload(blob: Blob, filename: string) {
   try {
     // IE / legacy Edge
-    const nav: any = navigator as any;
+    const nav = navigator as Navigator & { msSaveBlob?: (b: Blob, name: string) => boolean };
     if (nav.msSaveBlob) {
       nav.msSaveBlob(blob, filename);
       return true;
@@ -951,7 +951,7 @@ export function clientQuoteHtml(cabs: Cabinet[], S: Settings, opts: ClientQuoteO
       const raw = cab.fullDoor as string;
       const fdSuffix = raw.includes("-") ? raw.split("-")[1] : "";
       const fdType = fdSuffix === "double" ? "double" : fdSuffix === "left" || fdSuffix === "right" ? "single" : cab.width > 620 ? "double" : "single";
-      const fdSpec: any = { type: fdType, style: "overlay", swing: fdSuffix === "right" ? "right" : "left", material: raw.startsWith("glass") ? "glass" : raw.startsWith("poly") || raw.startsWith("ply") ? "poly" : "mdf", mdfThk: S.mdfThk, hingeBrand: "Universal 35mm", hasHandle: false, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges };
+      const fdSpec = { type: fdType, style: "overlay", swing: fdSuffix === "right" ? "right" : "left", material: raw.startsWith("glass") ? "glass" : raw.startsWith("poly") || raw.startsWith("ply") ? "poly" : "mdf", mdfThk: S.mdfThk, hingeBrand: "Universal 35mm", hasHandle: false, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges } as Parameters<typeof doorDims>[2];
       const dd = doorDims(cab.width, fullSpan, fdSpec, S);
       qHinges += qty * dd.count * effectiveHingeCount(fdSpec, dd.h);
     }
@@ -1454,7 +1454,7 @@ export function bomReportHtml(
       const leafH = doorDims(
         cab.width,
         fullSpan,
-        { type: fdType, style: "overlay", swing: fdSuffix === "right" ? "right" : "left", material: "glass", mdfThk: settings.mdfThk, hingeBrand: "Universal 35mm", hasHandle: false, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges } as any,
+        { type: fdType, style: "overlay", swing: fdSuffix === "right" ? "right" : "left", material: "glass", mdfThk: settings.mdfThk, hingeBrand: "Universal 35mm", hasHandle: false, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges } as Parameters<typeof doorDims>[2],
         settings,
       ).h;
       hinges += qty * Math.min(6, Math.max(1, cab.fullDoorHinges ?? doorHingeCount(leafH)));

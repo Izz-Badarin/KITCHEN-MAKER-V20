@@ -2247,7 +2247,7 @@ const stripDraw = (d: DrawerSpec) => ({
   ...(d.yOffset != null ? { yOffset: d.yOffset } : {}),
   ...(d.holePatternX?.length ? { holePatternX: [...d.holePatternX] } : {}),
 });
-const stripCol = (col: ColumnSpec): any => ({
+const stripCol = (col: ColumnSpec): Record<string, unknown> => ({
   width: col.width,
   shelves: col.shelves,
   fixed: !!col.fixed,
@@ -2276,7 +2276,7 @@ const stripCol = (col: ColumnSpec): any => ({
   rows: (col.rows ?? []).map(stripRow),
   sub: (col.sub ?? []).map(stripCol),
 });
-const stripRow = (r: RowSpec): any => ({ h: r.h, columns: r.columns.map(stripCol) });
+const stripRow = (r: RowSpec): Record<string, unknown> => ({ h: r.h, columns: r.columns.map(stripCol) });
 const stripIds = (c: Cabinet) => ({
   type: c.type,
   width: c.width,

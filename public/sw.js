@@ -59,6 +59,7 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/src/") ||
     url.pathname.startsWith("/node_modules/") ||
     url.pathname.startsWith("/@") ||
+    (url.pathname.startsWith("/assets/aistudio/") && /\.(txt|md)$/i.test(url.pathname)) ||
     url.searchParams.has("v") ||
     url.searchParams.has("t")
   ) {

@@ -938,9 +938,9 @@ export default function App() {
   const dirtyRef = useRef(false);
 
   useEffect(() => {
-    const handler = (e: any) => {
+    const handler = (e: Event) => {
       e.preventDefault();
-      setInstallPrompt(e);
+      setInstallPrompt(e as Event & { prompt?: () => Promise<void> });
     };
     window.addEventListener("beforeinstallprompt", handler);
     return () => window.removeEventListener("beforeinstallprompt", handler);
@@ -1055,8 +1055,8 @@ export default function App() {
           setIsDirty(false);
           setLastSavedAt(new Date());
         }
-      } catch (e: any) {
-        setQuotaWarn(`Autosave error: ${String(e?.message || e).slice(0, 200)}`);
+      } catch (e: unknown) {
+        setQuotaWarn(`Autosave error: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}`);
         try {
           void idbSet(
             userLsKey,
@@ -4712,6 +4712,22 @@ export default function App() {
               const target = panels.find((x) => x.id === panelId);
               setPanels((prev) => prev.filter((x) => x.id !== panelId));
               emitToast(`Removed panel ${target?.name || ""}`.trim(), "warn", { actionLabel: "Undo", undoGlobal: true });
+            }}
+            onBulkAssignPanels={(panelIds, target) => {
+              const idSet = new Set(panelIds);
+              setPanels((prev) =>
+                prev.map((p) =>
+                  idSet.has(p.id)
+                    ? { ...p, groupId: target.groupId, linkedCabId: target.linkedCabId }
+                    : p,
+                ),
+              );
+              const label = target.linkedCabId
+                ? `cabinet ${cabinets.find((c) => c.id === target.linkedCabId)?.name ?? ""}`
+                : target.groupId
+                  ? `group ${project.cabinetGroups?.find((g) => g.id === target.groupId)?.name ?? ""}`
+                  : "Free (all group sheets)";
+              emitToast(`Updated ${panelIds.length} custom part${panelIds.length === 1 ? "" : "s"} → ${label.trim()}`, "ok", { actionLabel: "Undo", undoGlobal: true });
             }}
             onCreateGroup={handleCreateGroup}
             onRenameGroup={handleRenameGroup}

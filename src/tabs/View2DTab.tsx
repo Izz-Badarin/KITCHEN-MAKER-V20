@@ -465,7 +465,7 @@ export function View2DTab({
     }
     if (hitPan) {
       // panel drag – no selection logic for cabinets, but allow dragging
-      drag.current = { id: hitPan.pn.id, x0: hitPan.x, y0: hitPan.y ?? 0, vx0: v.vx, vy0: v.vy, moved: false } as any;
+      drag.current = { id: hitPan.pn.id, x0: hitPan.x, y0: hitPan.y ?? 0, vx0: v.vx, vy0: v.vy, moved: false };
       try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch {}
       return;
     }
@@ -1563,7 +1563,7 @@ export function buildFrontSvg(cabs: Cabinet[], S: Settings, opts?: SvgOpts, pane
       const thisFullText = glass ? pal.doorText : hasCustomDoorTint ? contrastTextForHex(thisFullFill, pal.doorText) : pal.doorText;
       const fdType = n === 2 ? "double" : "single";
       const fdSwing = suffix === "right" ? "right" : "left";
-      const fdSpec: any = { type: fdType, style: "overlay", swing: fdSwing, material: glass ? "glass" : isPolyFull ? "poly" : "mdf", mdfThk: S.mdfThk, hingeBrand: "Universal 35mm", hasHandle: true, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges };
+      const fdSpec = { type: fdType, style: "overlay", swing: fdSwing, material: glass ? "glass" : isPolyFull ? "poly" : "mdf", mdfThk: S.mdfThk, hingeBrand: "Universal 35mm", hasHandle: true, handlePos: "center", full: true, hingeCount: cab.fullDoorHinges } as Parameters<typeof doorDims>[2];
       const dd = doorDims(cab.width, fullBodyH, fdSpec, S);
       const nH = !glass && !isPolyFull ? effectiveHingeCount(fdSpec, dd.h) : 0;
       const cupYs = nH > 0

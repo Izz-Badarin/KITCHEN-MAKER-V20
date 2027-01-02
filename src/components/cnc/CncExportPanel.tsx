@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { AlertCircle, Check, Clipboard, Cpu, Download, FileArchive, FileCode2, ShieldCheck } from "lucide-react";
 import type { CncController, CncWorkflowMode, MachineToolProfile, Part, Settings } from "../../types";
-import type { Sheet } from "../../lib/nesting";
+import { isExtraNestPart, resolveSheetCutParams, type Sheet } from "../../lib/nesting";
 import type { CncValidationReport } from "../../lib/cncValidation";
 import { SYNTEC_E60_VERIFIED_MACHINE_ID } from "../../lib/atcTools";
 import { cncProgramExtension, cncProgramFormatLabel } from "../../lib/gcode";
@@ -117,6 +117,38 @@ export function CncExportPanel({
     return biesse?.id ?? allDialects[1]?.id ?? allDialects[0]?.id ?? "";
   });
 
+  const shopChecklist = useMemo(() => {
+    const bitsUsed = new Set<number>();
+    let bitChanges = 0;
+    let prevBit: number | null = null;
+    let tightBackSheets = 0;
+    let freeExtraCount = 0;
+    let freeExtraSheets = 0;
+    for (const s of allSheets) {
+      const bit = resolveSheetCutParams(s, settings).bitMm;
+      bitsUsed.add(bit);
+      if (prevBit !== null && prevBit !== bit) bitChanges += 1;
+      prevBit = bit;
+      if (s.tightMarginBack) tightBackSheets += 1;
+      let sheetExtras = 0;
+      for (const pp of s.placed) {
+        if (isExtraNestPart(pp.part)) sheetExtras += 1;
+      }
+      if (sheetExtras > 0) {
+        freeExtraCount += sheetExtras;
+        freeExtraSheets += 1;
+      }
+    }
+    return {
+      sheetCount: allSheets.length,
+      bitsLabel: [...bitsUsed].sort((a, b) => a - b).map((b) => `Ø${b}mm`).join(", ") || "—",
+      bitChanges,
+      tightBackSheets,
+      freeExtraCount,
+      freeExtraSheets,
+    };
+  }, [allSheets, settings]);
+
   const filteredDialects = useMemo(() => {
     const q = dialectQuery.trim().toLowerCase();
     if (!q) return allDialects;
@@ -215,6 +247,57 @@ export function CncExportPanel({
               Re-validate
             </Btn>
           )}
+        </div>
+      )}
+
+      {/* Pre-Export Shop Checklist */}
+      {mode === "nesting" && shopChecklist.sheetCount > 0 && (
+        <div
+          className="rounded-[5px] border border-slate-300/80 bg-slate-50/90 dark:border-white/[0.1] dark:bg-white/[0.03] px-2.5 py-2 text-[10.5px] space-y-1.5"
+          aria-label="Pre-export shop checklist"
+        >
+          <div className="flex items-center justify-between font-semibold text-ink-100">
+            <span>Pre-Export Shop Checklist</span>
+            <span className="font-mono text-[10px] font-normal text-ink-400">
+              {exportableProjectCount ?? totalProjectSheets ?? shopChecklist.sheetCount} total sheet{(exportableProjectCount ?? totalProjectSheets ?? shopChecklist.sheetCount) === 1 ? "" : "s"}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[10px] tabular-nums">
+            <div className="flex items-center justify-between gap-1 text-ink-300">
+              <span>Cut bits</span>
+              <strong className="text-ink-100">{shopChecklist.bitsLabel}</strong>
+            </div>
+            <div className="flex items-center justify-between gap-1 text-ink-300">
+              <span>Bit changes</span>
+              <strong className={shopChecklist.bitChanges > 0 ? "text-amber-700 dark:text-amber-300" : "text-ink-100"}>
+                {shopChecklist.bitChanges}
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-1 text-ink-300">
+              <span>Tight backs</span>
+              <strong className={shopChecklist.tightBackSheets > 0 ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}>
+                {shopChecklist.tightBackSheets}
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-1 text-ink-300">
+              <span>Unplaced</span>
+              <strong className={unplacedCount > 0 ? "text-red-700 dark:text-red-300" : "text-emerald-700 dark:text-emerald-300"}>
+                {unplacedCount}
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-1 text-ink-300">
+              <span>Free extras</span>
+              <strong className="text-sky-700 dark:text-sky-300">
+                {shopChecklist.freeExtraCount}{shopChecklist.freeExtraSheets > 0 ? ` (${shopChecklist.freeExtraSheets} sh)` : ""}
+              </strong>
+            </div>
+            <div className="flex items-center justify-between gap-1 text-ink-300">
+              <span>Warnings</span>
+              <strong className={validationReport.warnings.length > 0 ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}>
+                {validationReport.warnings.length}
+              </strong>
+            </div>
+          </div>
         </div>
       )}
 
