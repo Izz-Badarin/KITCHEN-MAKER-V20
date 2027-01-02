@@ -540,7 +540,7 @@ function placedRect(name: string, x: number, y: number, w: number, h: number, in
   );
   assert.match(gcodeIzzat.program, /\bT5\b/, "Generated G-code must call T5 for shelf/slide holes on Izzat");
   assert.match(gcodeIzzat.program, /\bT6\b/, "Generated G-code must call T6 for Ø6mm holes on Izzat");
-  assert.match(gcodeIzzat.program, /G0 Z16\.5000\r?\nG1 Z4\.5000 F3600/, "Straight drill must rapid to stock top (Z16.5000) then plunge single pass to Z4.5000 at F3600");
+  assert.match(gcodeIzzat.program, /G0 Z18\.5000\r?\nG1 Z4\.5000 F3600/, "Straight drill must rapid 2mm above stock top (Z18.5000) then plunge single pass to Z4.5000 at F3600");
   assert.ok(IZZAT_MACHINE_PROFILE_ID !== QARNAWI_MACHINE_PROFILE_ID);
 }
 

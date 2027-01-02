@@ -1477,8 +1477,9 @@ const refNc = generateCncSheetProgram(
   },
 );
 assert.deepEqual(refNc.issues, [], "reference Syntec upgrade sheet produces zero errors");
-// Verify exact ArtCAM straight-drill sequence for Ø6mm hole at (671.51 + 4.1, 200.0 + 4.1) = (675.61, 204.1), Z4.5000 (16.5 - 12.0)
-assert.ok(refNc.program.includes("G0 Z16.5000\nG1 Z4.5000 F3600"), "Ø6mm T6 straight drill rapids to stock top Z16.5000 then plunges single pass to Z4.5000 at F3600");
+// Verify Syntec straight-drill sequence for Ø6mm hole at (671.51 + 4.1, 200.0 + 4.1) = (675.61, 204.1):
+// rapids to 2mm above stock top Z18.5000 (16.5 + 2.0, matching drill.TXT clearance hover) then plunges single pass to Z4.5000 (16.5 - 12.0)
+assert.ok(refNc.program.includes("G0 Z18.5000\nG1 Z4.5000 F3600"), "Ø6mm T6 straight drill rapids 2mm above stock top Z18.5000 then plunges single pass to Z4.5000 at F3600");
 
 // Verify exact G3 quadrant I/J lines remain accurate when operator explicitly forces T4 (4mm) on Ø6mm hole
 const refNcT4Hole = generateCncSheetProgram(
