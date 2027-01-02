@@ -60,7 +60,7 @@ import type {
   Part,
 } from "../../types";
 import { effectiveRotDeg, isCncPlacementLocked, isSpareToeKickPart, placedOutline, transformLocalPoint, type PlacedPart, type RotDeg, type Sheet, type SheetPlacementAudit } from "../../lib/nesting";
-import { cncProfileStartNodePoints, cncRestoreProfileStartNodePoints, type CncSimMove } from "../../lib/gcode";
+import { clampClearanceColor, cncProfileStartNodePoints, cncRestoreProfileStartNodePoints, measureClampHeadClearance, type ClampClearanceStatus, type CncSimMove } from "../../lib/gcode";
 import {
   hitTestSheetPartEdge,
   type EdgeHitTestResult,
@@ -410,7 +410,7 @@ export function CncViewportCanvas({
   onMirrorSheet?: (axis: "x" | "y") => void;
   onResetSheetMirror?: () => void;
   onTransformPart?: (partIndex: number, next: { rotDeg?: RotDeg; mirrorX?: boolean; mirrorY?: boolean }) => void;
-  screwHoles: { x: number; y: number; diameter: number; depth: number; toolNumber: number; markerDiameter?: number; pilotMode?: "t2-pilot" | "t5-pilot"; side?: "bottom" | "left"; manual?: boolean; warnCloseMm?: number }[];
+  screwHoles: { x: number; y: number; diameter: number; depth: number; toolNumber: number; markerDiameter?: number; pilotMode?: "t2-pilot" | "t5-pilot" | "ending-bit-pilot"; side?: "bottom" | "left"; manual?: boolean; warnCloseMm?: number; sourceSheetLabel?: string; headToPartMm?: number; bitEdgeGapMm?: number; clearanceStatus?: ClampClearanceStatus }[];
   clampEditEnabled?: boolean;
   editHolesMode?: boolean;
   onToggleEditHolesMode?: () => void;
@@ -1117,7 +1117,7 @@ export function CncViewportCanvas({
           {leftRailTop}
 
           <div className="space-y-1 border-t border-stone-200/70 dark:border-white/[0.06] pt-2">
-            <div className="text-[9.5px] font-semibold text-ink-400 px-0.5">View</div>
+            <div className="text-[11px] font-semibold text-ink-400 px-0.5">View</div>
             <div className="grid grid-cols-2 lg:grid-cols-1 gap-1 text-[10.5px]">
               <button
                 type="button"
@@ -1176,7 +1176,7 @@ export function CncViewportCanvas({
 
           {viewMode !== "gcode" && (
             <div className="space-y-1 border-t border-stone-200/70 dark:border-white/[0.06] pt-2">
-              <div className="text-[9.5px] font-semibold text-ink-400 px-0.5">Layers</div>
+              <div className="text-[11px] font-semibold text-ink-400 px-0.5">Layers</div>
               <div className="flex flex-wrap lg:flex-col gap-1">
                 {(["profile", "cutout", "hole", "groove"] as const).map((kind) => {
                   const count = paths.filter((p) => p.kind === kind).length;
@@ -1186,7 +1186,7 @@ export function CncViewportCanvas({
                       key={kind}
                       type="button"
                       onClick={() => onToggleKind(kind)}
-                      className={`inline-flex items-center justify-between gap-1 rounded-[4px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                      className={`inline-flex items-center justify-between gap-1 rounded-[4px] border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                         visibleKinds[kind]
                           ? "border-stone-300/90 dark:border-white/[0.14] bg-stone-50 dark:bg-[#26221e] text-ink-100"
                           : "border-transparent text-ink-400 opacity-55 hover:opacity-85"
@@ -1196,7 +1196,7 @@ export function CncViewportCanvas({
                         <span className="inline-block h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: PATH_COLORS[kind] }} />
                         <span className="capitalize">{kind}</span>
                       </span>
-                      <span className="font-mono text-[9.5px] tabular-nums text-ink-400">{count}</span>
+                      <span className="font-mono text-[11px] tabular-nums text-ink-400">{count}</span>
                     </button>
                   );
                 })}
@@ -1204,7 +1204,7 @@ export function CncViewportCanvas({
                   <button
                     type="button"
                     onClick={onToggleToolEnvelope}
-                    className={`flex-1 rounded-[4px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                    className={`flex-1 rounded-[4px] border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                       showToolEnvelope
                         ? "border-teal-500/45 bg-teal-500/12 text-teal-700 dark:text-teal-300"
                         : "border-stone-200 dark:border-white/[0.08] text-ink-400"
@@ -1216,7 +1216,7 @@ export function CncViewportCanvas({
                     <button
                       type="button"
                       onClick={onToggleTabMarkers}
-                      className={`flex-1 rounded-[4px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                      className={`flex-1 rounded-[4px] border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
                         showTabMarkers
                           ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
                           : "border-stone-200 dark:border-white/[0.08] text-ink-400"
@@ -1227,7 +1227,7 @@ export function CncViewportCanvas({
                   )}
                 </div>
                 <select
-                  className="inp !w-full !py-0.5 !px-2 !pr-6 text-[10px] font-mono"
+                  className="inp !w-full !py-0.5 !px-2 !pr-6 text-[11px] font-mono"
                   value={toolFilter}
                   onChange={(e) => onChangeToolFilter(e.target.value === "all" ? "all" : Number(e.target.value))}
                   aria-label="Filter toolpaths by ATC tool"
@@ -1241,20 +1241,21 @@ export function CncViewportCanvas({
 
           {mode === "nesting" && placedSheet && (
             <div className="space-y-1 border-t border-stone-200/70 dark:border-white/[0.06] pt-2">
-              <div className="text-[9.5px] font-semibold text-ink-400 px-0.5">Board</div>
+              <div className="text-[11px] font-semibold text-ink-400 px-0.5">Board</div>
               {onToggleArrangeSequence && (
                 <Btn
                   size="sm"
                   variant={arrangeSequenceActive ? "ok" : "default"}
-                  className="w-full justify-center !py-1 text-[10px]"
+                  aria-pressed={arrangeSequenceActive}
+                  className="w-full justify-center !py-1 text-[11px]"
                   onClick={onToggleArrangeSequence}
                   title={arrangeSequenceActive ? "Click to stop Arrange Order mode" : "Click parts in cut order across sheets — advances automatically and stops after the last sheet"}
                 >
-                  <ListOrdered size={11} /> {arrangeSequenceActive ? `Done (${arrangePickedOrder.length}/${placedSheet.placed.length} · ${activeSheetIndex + 1}/${allSheets.length})` : "Arrange Order"}
+                  <ListOrdered size={11} /> {arrangeSequenceActive ? `Picking ${arrangePickedOrder.length}/${placedSheet.placed.length} · S${activeSheetIndex + 1}/${allSheets.length} · Done` : "Arrange Order"}
                 </Btn>
               )}
               {arrangeSequenceActive && onResetPartOrder && (
-                <Btn size="sm" variant="ghost" className="w-full justify-center !py-0.5 text-[10px]" onClick={onResetPartOrder}>
+                <Btn size="sm" variant="ghost" className="w-full justify-center !py-0.5 text-[11px]" onClick={onResetPartOrder} title="Reset to Top-Right → Bottom-Left">
                   Reset TR→BL
                 </Btn>
               )}
@@ -1262,7 +1263,8 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant={startPointMode ? "warn" : "default"}
-                  className="w-full justify-center !py-1 text-[10px]"
+                  aria-pressed={startPointMode}
+                  className="w-full justify-center !py-1 text-[11px]"
                   onClick={onToggleStartPointMode}
                   title="Click any point on a part edge to set its exact cut start point (Esc to exit)"
                 >
@@ -1273,7 +1275,8 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant={editHolesMode ? "ok" : "default"}
-                  className="w-full justify-center !py-1 text-[10px]"
+                  aria-pressed={editHolesMode}
+                  className="w-full justify-center !py-1 text-[11px]"
                   onClick={onToggleEditHolesMode}
                   title="Lock all parts on this sheet while adding, moving, or deleting clamp holes"
                 >
@@ -1284,7 +1287,7 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant={clampAddMode ? "ok" : "default"}
-                  className="w-full justify-center !py-1 text-[10px]"
+                  className="w-full justify-center !py-1 text-[11px]"
                   onClick={onToggleClampAddMode}
                   title="Click the sheet to place a manual clamp hole. Drag holes to move, right-click to delete."
                 >
@@ -1292,7 +1295,7 @@ export function CncViewportCanvas({
                 </Btn>
               )}
               {clampEditEnabled && hasManualClampHoles && onResetClampHoles && (
-                <Btn size="sm" variant="ghost" className="w-full justify-center !py-0.5 text-[10px]" onClick={onResetClampHoles} title="Restore default clamp holes">
+                <Btn size="sm" variant="ghost" className="w-full justify-center !py-0.5 text-[11px]" onClick={onResetClampHoles} title="Restore default clamp holes">
                   <RotateCcw size={10} /> Reset Clamps
                 </Btn>
               )}
@@ -1300,7 +1303,7 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant={slowLastPartCutEnabled ? "ok" : "default"}
-                  className="w-full justify-center !py-1 text-[10px]"
+                  className="w-full justify-center !py-1 text-[11px]"
                   onClick={onToggleSlowLastPartCutEnabled}
                   title={
                     slowLastPartCutEnabled
@@ -1311,28 +1314,28 @@ export function CncViewportCanvas({
                   {slowLastPartCutEnabled ? "1/3 Last: ON" : "1/3 Last: OFF"}
                 </Btn>
               )}
-              <Btn size="sm" variant="default" className="w-full justify-center !py-1 text-[10px]" onClick={onReNestUnlocked}>
+              <Btn size="sm" variant="default" className="w-full justify-center !py-1 text-[11px]" onClick={onReNestUnlocked}>
                 <RefreshCw size={11} /> Re-nest
               </Btn>
               {viewMode === "2d" && (
                 <>
                   <div className="grid grid-cols-2 gap-1">
-                    <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[10px]" onClick={handleRotateOrientation} title="Rotate board 90°">
+                    <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[11px]" onClick={handleRotateOrientation} title="Rotate board 90°">
                       <RotateCw size={11} /> 90°
                     </Btn>
-                    <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[10px]" onClick={handleFitSheet} title="Fit active sheet">
+                    <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[11px]" onClick={handleFitSheet} title="Fit active sheet">
                       <Scan size={11} /> Fit
                     </Btn>
                   </div>
                   <div className="flex items-center justify-between rounded-[4px] border border-stone-200 dark:border-white/[0.09] bg-stone-50 dark:bg-black/20 px-1 py-0.5">
                     <Btn size="sm" variant="ghost" className="!p-0.5" disabled={zoom <= MIN_ZOOM} onClick={() => handleZoomByStep(1 / 1.25)} title="Zoom out"><Minus size={11} /></Btn>
-                    <span className="font-mono text-[9.5px] text-ink-200 tabular-nums">{Math.round(zoom * 100)}%</span>
+                    <span className="font-mono text-[11px] text-ink-200 tabular-nums">{Math.round(zoom * 100)}%</span>
                     <Btn size="sm" variant="ghost" className="!p-0.5" disabled={zoom >= MAX_ZOOM} onClick={() => handleZoomByStep(1.25)} title="Zoom in"><Plus size={11} /></Btn>
                   </div>
                 </>
               )}
               {viewMode !== "gcode" && (
-                <Btn size="sm" variant="default" className="w-full justify-center !py-1 text-[10px]" onClick={() => setIsFullscreen(true)}>
+                <Btn size="sm" variant="default" className="w-full justify-center !py-1 text-[11px]" onClick={() => setIsFullscreen(true)}>
                   <Expand size={11} /> Fullscreen
                 </Btn>
               )}
@@ -1423,7 +1426,7 @@ export function CncViewportCanvas({
                       key={kind}
                       type="button"
                       onClick={() => onToggleKind(kind)}
-                      className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      className={`inline-flex items-center gap-1 rounded-[4px] border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                         visibleKinds[kind]
                           ? "border-stone-300/90 dark:border-white/[0.14] bg-stone-50 dark:bg-[#26221e] text-ink-100"
                           : "border-transparent text-ink-400 opacity-55 hover:opacity-85"
@@ -1431,14 +1434,14 @@ export function CncViewportCanvas({
                     >
                       <span className="inline-block h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: PATH_COLORS[kind] }} />
                       <span className="capitalize">{kind}</span>
-                      <span className="font-mono text-[9.5px] tabular-nums text-ink-400">{count}</span>
+                      <span className="font-mono text-[11px] tabular-nums text-ink-400">{count}</span>
                     </button>
                   );
                 })}
               </div>
 
               <select
-                className="inp !w-auto !py-0.5 !px-2 !pr-6 text-[10px] font-mono"
+                className="inp !w-auto !py-0.5 !px-2 !pr-6 text-[11px] font-mono"
                 value={toolFilter}
                 onChange={(e) => onChangeToolFilter(e.target.value === "all" ? "all" : Number(e.target.value))}
                 aria-label="Filter toolpaths by ATC tool"
@@ -1450,7 +1453,7 @@ export function CncViewportCanvas({
               <button
                 type="button"
                 onClick={onToggleToolEnvelope}
-                className={`rounded-[4px] border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                   showToolEnvelope
                     ? "border-teal-500/45 bg-teal-500/12 text-teal-700 dark:text-teal-300"
                     : "border-stone-200 dark:border-white/[0.08] text-ink-400 hover:text-ink-100"
@@ -1462,7 +1465,7 @@ export function CncViewportCanvas({
                 <button
                   type="button"
                   onClick={onToggleTabMarkers}
-                  className={`rounded-[4px] border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                     showTabMarkers
                       ? "border-sky-500/45 bg-sky-500/12 text-sky-700 dark:text-sky-300"
                       : "border-stone-200 dark:border-white/[0.08] text-ink-400 hover:text-ink-100"
@@ -1476,7 +1479,7 @@ export function CncViewportCanvas({
                   <button
                     type="button"
                     onClick={() => setShowDirectionArrows((v) => !v)}
-                    className={`rounded-[4px] border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                       showDirectionArrows
                         ? "border-amber-500/45 bg-amber-500/12 text-amber-800 dark:text-amber-300"
                         : "border-stone-200 dark:border-white/[0.08] text-ink-400 hover:text-ink-100"
@@ -1488,7 +1491,7 @@ export function CncViewportCanvas({
                   <button
                     type="button"
                     onClick={() => setShowRapids((v) => !v)}
-                    className={`rounded-[4px] border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                       showRapids
                         ? "border-sky-500/45 bg-sky-500/12 text-sky-800 dark:text-sky-300"
                         : "border-stone-200 dark:border-white/[0.08] text-ink-400 hover:text-ink-100"
@@ -1500,7 +1503,7 @@ export function CncViewportCanvas({
                   <button
                     type="button"
                     onClick={() => setShowEntryExit((v) => !v)}
-                    className={`rounded-[4px] border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                       showEntryExit
                         ? "border-emerald-500/45 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300"
                         : "border-stone-200 dark:border-white/[0.08] text-ink-400 hover:text-ink-100"
@@ -1523,7 +1526,8 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant={arrangeSequenceActive ? "ok" : "default"}
-                  className="!py-0.5 !px-2 text-[10px] whitespace-nowrap shrink-0"
+                  aria-pressed={arrangeSequenceActive}
+                  className="!py-0.5 !px-2 text-[11px] whitespace-nowrap shrink-0"
                   onClick={onToggleArrangeSequence}
                   title={arrangeSequenceActive ? "Click to stop Arrange Order mode" : "Click parts in cut order across sheets — advances automatically and stops after the last sheet"}
                 >
@@ -1531,7 +1535,7 @@ export function CncViewportCanvas({
                 </Btn>
               )}
               {arrangeSequenceActive && onResetPartOrder && (
-                <Btn size="sm" variant="ghost" className="!py-0.5 !px-1.5 text-[10px] whitespace-nowrap shrink-0" onClick={onResetPartOrder} title="Reset to Top-Right → Bottom-Left">
+                <Btn size="sm" variant="ghost" className="!py-0.5 !px-1.5 text-[11px] whitespace-nowrap shrink-0" onClick={onResetPartOrder} title="Reset to Top-Right → Bottom-Left">
                   Reset TR→BL
                 </Btn>
               )}
@@ -1539,7 +1543,8 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant={startPointMode ? "warn" : "default"}
-                  className="!py-0.5 !px-2 text-[10px] whitespace-nowrap shrink-0"
+                  aria-pressed={startPointMode}
+                  className="!py-0.5 !px-2 text-[11px] whitespace-nowrap shrink-0"
                   onClick={onToggleStartPointMode}
                   title="Click any point on a part edge to set its exact cut start point (Esc to exit)"
                 >
@@ -1550,7 +1555,8 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant={editHolesMode ? "ok" : "default"}
-                  className="!py-0.5 !px-2 text-[10px] whitespace-nowrap shrink-0"
+                  aria-pressed={editHolesMode}
+                  className="!py-0.5 !px-2 text-[11px] whitespace-nowrap shrink-0"
                   onClick={onToggleEditHolesMode}
                   title="Lock all parts on this sheet while adding, moving, or deleting clamp holes"
                 >
@@ -1561,7 +1567,7 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant={clampAddMode ? "ok" : "default"}
-                  className="!py-0.5 !px-2 text-[10px] whitespace-nowrap shrink-0"
+                  className="!py-0.5 !px-2 text-[11px] whitespace-nowrap shrink-0"
                   onClick={onToggleClampAddMode}
                   title="Click the sheet to place a manual clamp hole. Drag holes to move, right-click to delete."
                 >
@@ -1569,7 +1575,7 @@ export function CncViewportCanvas({
                 </Btn>
               )}
               {clampEditEnabled && hasManualClampHoles && onResetClampHoles && (
-                <Btn size="sm" variant="ghost" className="!py-0.5 !px-1.5 text-[10px] whitespace-nowrap shrink-0" onClick={onResetClampHoles} title="Restore default clamp holes">
+                <Btn size="sm" variant="ghost" className="!py-0.5 !px-1.5 text-[11px] whitespace-nowrap shrink-0" onClick={onResetClampHoles} title="Restore default clamp holes">
                   Reset Clamps
                 </Btn>
               )}
@@ -1577,7 +1583,7 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant={slowLastPartCutEnabled ? "ok" : "default"}
-                  className="!py-0.5 !px-2 text-[10px] whitespace-nowrap shrink-0"
+                  className="!py-0.5 !px-2 text-[11px] whitespace-nowrap shrink-0"
                   onClick={onToggleSlowLastPartCutEnabled}
                   title={
                     slowLastPartCutEnabled
@@ -1588,12 +1594,12 @@ export function CncViewportCanvas({
                   {slowLastPartCutEnabled ? "1/3 Last: ON" : "1/3 Last: OFF"}
                 </Btn>
               )}
-              <Btn size="sm" variant="default" className="!py-0.5 !px-2 text-[10px] whitespace-nowrap shrink-0" onClick={onReNestUnlocked} title="Keep locked parts fixed and re-pack remaining parts">
+              <Btn size="sm" variant="default" className="!py-0.5 !px-2 text-[11px] whitespace-nowrap shrink-0" onClick={onReNestUnlocked} title="Keep locked parts fixed and re-pack remaining parts">
                 <RefreshCw size={11} /> Re-nest
               </Btn>
               <div className="flex items-center gap-0.5 rounded-[5px] border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-black/20 px-1 py-0.5 shrink-0">
                 <Btn size="sm" variant="ghost" className="!p-0.5" disabled={activeSheetIndex <= 0} onClick={() => onSheetIndexChange(activeSheetIndex - 1)}><ChevronLeft size={12} /></Btn>
-                <span className="px-1.5 font-mono text-[10px] font-medium text-ink-100 tabular-nums whitespace-nowrap">
+                <span className="px-1.5 font-mono text-[11px] font-medium text-ink-100 tabular-nums whitespace-nowrap">
                   {activeSheetLabel ? `${activeSheetLabel} · ${activeSheetIndex + 1}/${allSheets.length}` : `Sheet ${activeSheetIndex + 1}/${allSheets.length}`}
                 </span>
                 <Btn size="sm" variant="ghost" className="!p-0.5" disabled={activeSheetIndex >= allSheets.length - 1} onClick={() => onSheetIndexChange(activeSheetIndex + 1)}><ChevronRight size={12} /></Btn>
@@ -1605,11 +1611,11 @@ export function CncViewportCanvas({
             <>
               <div className="flex items-center gap-0.5 rounded-[5px] border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-black/20 px-1 py-0.5">
                 <Btn size="sm" variant="ghost" className="!p-0.5" disabled={ptpIndex <= 0} onClick={() => onStepActivePart(-1)}><ChevronLeft size={12} /></Btn>
-                <span className="px-1.5 font-mono text-[10px] text-ink-100 tabular-nums">Panel {ptpIndex + 1}/{ptpTotal}</span>
+                <span className="px-1.5 font-mono text-[11px] text-ink-100 tabular-nums">Panel {ptpIndex + 1}/{ptpTotal}</span>
                 <Btn size="sm" variant="ghost" className="!p-0.5" disabled={ptpIndex >= ptpTotal - 1} onClick={() => onStepActivePart(1)}><ChevronRight size={12} /></Btn>
               </div>
               <select
-                className="inp !w-auto !py-0.5 !px-2 !pr-6 text-[10px]"
+                className="inp !w-auto !py-0.5 !px-2 !pr-6 text-[11px]"
                 value={ptpFace}
                 onChange={(e) => onChangePtpFace(e.target.value as CncPanelFace)}
                 aria-label="Active machining panel face"
@@ -1620,7 +1626,7 @@ export function CncViewportCanvas({
                 <option value="edge-left">Edge Left</option>
                 <option value="edge-right">Edge Right</option>
               </select>
-              <div className="inline-flex rounded-[5px] border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-black/20 overflow-hidden text-[10px]">
+              <div className="inline-flex rounded-[5px] border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-black/20 overflow-hidden text-[11px]">
                 {([
                   { id: "select", label: "Select" },
                   { id: "drill-blind", label: "+ Bore" },
@@ -1640,7 +1646,7 @@ export function CncViewportCanvas({
               <button
                 type="button"
                 onClick={() => setShowPods((v) => !v)}
-                className={`rounded-[4px] border px-2 py-0.5 text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors ${showPods ? "border-amber-500/45 bg-amber-500/12 text-amber-700 dark:text-amber-300" : "border-stone-200 dark:border-white/[0.08] text-ink-400"}`}
+                className={`rounded-[4px] border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${showPods ? "border-amber-500/45 bg-amber-500/12 text-amber-700 dark:text-amber-300" : "border-stone-200 dark:border-white/[0.08] text-ink-400"}`}
               >
                 Pods
               </button>
@@ -1654,7 +1660,7 @@ export function CncViewportCanvas({
                   <Btn
                     size="sm"
                     variant="ghost"
-                    className="!py-0.5 !px-1.5 text-[10px] whitespace-nowrap shrink-0"
+                    className="!py-0.5 !px-1.5 text-[11px] whitespace-nowrap shrink-0"
                     onClick={handleRotateOrientation}
                     title={`Rotate bed view 90° (current: ${bedOrientation === "horizontal" ? "3050×1220 Horizontal" : "1220×3050 Portrait"})`}
                   >
@@ -1663,7 +1669,7 @@ export function CncViewportCanvas({
                   <Btn
                     size="sm"
                     variant="ghost"
-                    className="!py-0.5 !px-1.5 text-[10px] whitespace-nowrap shrink-0"
+                    className="!py-0.5 !px-1.5 text-[11px] whitespace-nowrap shrink-0"
                     onClick={handleFitBed}
                     title={`Fit full machine working bed (${bedLayout.bedShort}×${bedLayout.bedLong}mm)`}
                   >
@@ -1672,7 +1678,7 @@ export function CncViewportCanvas({
                   <Btn
                     size="sm"
                     variant="ghost"
-                    className="!py-0.5 !px-1.5 text-[10px] whitespace-nowrap shrink-0"
+                    className="!py-0.5 !px-1.5 text-[11px] whitespace-nowrap shrink-0"
                     onClick={handleFitSheet}
                     title={`Fit active sheet (${bedLayout.sheetW}×${bedLayout.sheetH}mm)`}
                   >
@@ -1682,7 +1688,7 @@ export function CncViewportCanvas({
                     <Btn
                       size="sm"
                       variant={snapEnabled ? "primary" : "ghost"}
-                      className="!py-0.5 !px-1.5 text-[10px] whitespace-nowrap shrink-0"
+                      className="!py-0.5 !px-1.5 text-[11px] whitespace-nowrap shrink-0"
                       onClick={onToggleSnap}
                       aria-pressed={snapEnabled}
                       title={snapEnabled ? "Snap ON: snaps gently to margins & neighbor parts (hold Alt while dragging to bypass)" : "Snap OFF: pure free-form dragging anywhere"}
@@ -1694,7 +1700,7 @@ export function CncViewportCanvas({
                     <Btn
                       size="sm"
                       variant={freeDragEnabled ? "primary" : "ghost"}
-                      className="!py-0.5 !px-1.5 text-[10px] whitespace-nowrap shrink-0"
+                      className="!py-0.5 !px-1.5 text-[11px] whitespace-nowrap shrink-0"
                       onClick={onToggleFreeDrag}
                       aria-pressed={freeDragEnabled}
                       title={freeDragEnabled ? "Free Drag ON: drag parts outside the sheet and rearrange freely" : "Free Drag OFF: keep parts clamped inside sheet margins"}
@@ -1706,7 +1712,7 @@ export function CncViewportCanvas({
                     <Btn
                       size="sm"
                       variant={autoPushEnabled ? "primary" : "ghost"}
-                      className="!py-0.5 !px-1.5 text-[10px] whitespace-nowrap shrink-0"
+                      className="!py-0.5 !px-1.5 text-[11px] whitespace-nowrap shrink-0"
                       disabled={freeDragEnabled}
                       onClick={onToggleAutoPush}
                       aria-pressed={autoPushEnabled}
@@ -1719,14 +1725,14 @@ export function CncViewportCanvas({
                 </>
               )}
               <Btn size="sm" variant="ghost" className="!p-0.5" disabled={zoom <= MIN_ZOOM} onClick={() => handleZoomByStep(1 / 1.25)} title="Zoom out"><Minus size={12} /></Btn>
-              <span className="min-w-[38px] text-center font-mono text-[10px] text-ink-200 tabular-nums">{Math.round(zoom * 100)}%</span>
+              <span className="min-w-[38px] text-center font-mono text-[11px] text-ink-200 tabular-nums">{Math.round(zoom * 100)}%</span>
               <Btn size="sm" variant="ghost" className="!p-0.5" disabled={zoom >= MAX_ZOOM} onClick={() => handleZoomByStep(1.25)} title="Zoom in"><Plus size={12} /></Btn>
             </div>
           )}
 
           {previewTruthLabel && (
             <span
-              className="hidden xl:inline-flex items-center rounded-[4px] border border-stone-300/80 dark:border-white/[0.12] bg-stone-50/90 dark:bg-black/25 px-1.5 py-0.5 font-mono text-[9.5px] font-medium text-ink-300 whitespace-nowrap shrink-0"
+              className="hidden xl:inline-flex items-center rounded-[4px] border border-stone-300/80 dark:border-white/[0.12] bg-stone-50/90 dark:bg-black/25 px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-300 whitespace-nowrap shrink-0"
               title="Distinguishes internal CAM toolpath preview from parsed post-processed G-code verification"
             >
               {previewTruthLabel}
@@ -1742,18 +1748,18 @@ export function CncViewportCanvas({
                     ? "warn"
                     : "ok"
               }
-              className="!py-0.5 !px-2 text-[10px] font-semibold whitespace-nowrap shrink-0"
+              className="!py-0.5 !px-2 text-[11px] font-semibold whitespace-nowrap shrink-0"
               onClick={onValidateProgram}
               title="Run full CNC Pre-Flight validation checks"
             >
               Validate CNC
             </Btn>
           )}
-          {viewMode !== "gcode" && (
+          {viewMode !== "gcode" && controlledFullscreen === undefined && (
             <Btn
               size="sm"
               variant={isFullscreen ? "primary" : "default"}
-              className="!py-0.5 !px-2 text-[10px] whitespace-nowrap shrink-0"
+              className="!py-0.5 !px-2 text-[11px] whitespace-nowrap shrink-0"
               onClick={() => setIsFullscreen((f) => !f)}
               title={isFullscreen ? "Show top bar (Esc)" : "Fullscreen — hide only the top bar"}
             >
@@ -1940,7 +1946,7 @@ export function CncViewportCanvas({
                 ref={statusHudRef}
                 style={posStyle}
                 onPointerDown={(e) => e.stopPropagation()}
-                className="absolute z-20 inline-flex items-center gap-1 rounded-[5px] border border-teal-500/50 bg-white/95 dark:bg-[#1a1714]/95 px-2 py-1 text-[10px] font-semibold text-teal-800 dark:text-teal-200 shadow-md backdrop-blur-xs"
+                className="absolute z-20 inline-flex items-center gap-1 rounded-[5px] border border-teal-500/50 bg-white/95 dark:bg-[#1a1714]/95 px-2 py-1 text-[11px] font-semibold text-teal-800 dark:text-teal-200 shadow-md backdrop-blur-xs"
               >
                 <button
                   type="button"
@@ -2006,7 +2012,7 @@ export function CncViewportCanvas({
                   onPointerUp={endStatusHudDrag}
                   onPointerCancel={endStatusHudDrag}
                   title="Drag to move anywhere on the sheet"
-                  className="inline-flex min-w-0 flex-1 items-center gap-1 text-left cursor-grab active:cursor-grabbing font-semibold text-[10px]"
+                  className="inline-flex min-w-0 flex-1 items-center gap-1 text-left cursor-grab active:cursor-grabbing font-semibold text-[11px]"
                 >
                   <GripHorizontal size={12} className="shrink-0 opacity-65" />
                   {hasRed && <AlertTriangle size={11} className="shrink-0 text-red-600 dark:text-red-400" />}
@@ -2064,10 +2070,10 @@ export function CncViewportCanvas({
                   )}
                 </div>
               </div>
-              <div className="px-2.5 py-1.5 space-y-1.5 text-[10px] leading-snug">
+              <div className="px-2.5 py-1.5 space-y-1.5 text-[11px] leading-snug">
                 {hasRed && (
                   <>
-                    <div className="text-[10px] text-red-800 dark:text-red-200 font-medium">
+                    <div className="text-[11px] text-red-800 dark:text-red-200 font-medium">
                       {activeRedCount > 0
                         ? `${activeRedCount} part${activeRedCount === 1 ? "" : "s"} outside margin or overlapping on this sheet.`
                         : `Conflicts remain on ${otherRedSheets} other sheet${otherRedSheets === 1 ? "" : "s"}.`}
@@ -2078,7 +2084,7 @@ export function CncViewportCanvas({
                         <button
                           type="button"
                           onClick={onJumpToRed}
-                          className="inline-flex items-center gap-1 rounded-[4px] border border-red-500/50 bg-red-600 px-1.5 py-0.5 text-[9.5px] font-semibold text-white hover:bg-red-700 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-[4px] border border-red-500/50 bg-red-600 px-1.5 py-0.5 text-[11px] font-semibold text-white hover:bg-red-700 cursor-pointer"
                           title="Jump and zoom to the next red part"
                         >
                           <Crosshair size={10} /> Jump to Red
@@ -2088,7 +2094,7 @@ export function CncViewportCanvas({
                         <button
                           type="button"
                           onClick={onPullInside}
-                          className="inline-flex items-center gap-1 rounded-[4px] border border-red-500/45 bg-white dark:bg-red-950/70 px-1.5 py-0.5 text-[9.5px] font-semibold text-red-700 dark:text-red-200 hover:bg-red-50 dark:hover:bg-red-900/60 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-[4px] border border-red-500/45 bg-white dark:bg-red-950/70 px-1.5 py-0.5 text-[11px] font-semibold text-red-700 dark:text-red-200 hover:bg-red-50 dark:hover:bg-red-900/60 cursor-pointer"
                           title="Pull out-of-margin or overlapping part back inside the safe sheet margins"
                         >
                           <Scan size={10} /> Pull Inside
@@ -2099,7 +2105,7 @@ export function CncViewportCanvas({
                           type="button"
                           disabled={!canUndoPlacement}
                           onClick={onUndoPlacement}
-                          className="inline-flex items-center gap-1 rounded-[4px] border border-stone-300 dark:border-white/20 bg-white dark:bg-black/30 px-1.5 py-0.5 text-[9.5px] font-semibold text-ink-200 hover:bg-stone-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-[4px] border border-stone-300 dark:border-white/20 bg-white dark:bg-black/30 px-1.5 py-0.5 text-[11px] font-semibold text-ink-200 hover:bg-stone-100 dark:hover:bg-white/10 disabled:opacity-40 cursor-pointer"
                           title="Undo last part move (Ctrl+Z)"
                         >
                           <Undo2 size={10} /> Undo
@@ -2109,10 +2115,10 @@ export function CncViewportCanvas({
                   </>
                 )}
                 {hasTightMargin && (
-                  <div className={`space-y-1 text-[10px] text-amber-900 dark:text-amber-200 ${hasRed ? "border-t border-amber-500/30 pt-1" : ""}`}>
+                  <div className={`space-y-1 text-[11px] text-amber-900 dark:text-amber-200 ${hasRed ? "border-t border-amber-500/30 pt-1" : ""}`}>
                     <div className="font-semibold">Back fits sheet with smaller edge margin:</div>
                     {tightMarginList.map((w) => (
-                      <div key={w.partIndex} className="font-mono text-[9.5px] tabular-nums leading-snug">
+                      <div key={w.partIndex} className="font-mono text-[11px] tabular-nums leading-snug">
                         {w.message}
                       </div>
                     ))}
@@ -2121,18 +2127,18 @@ export function CncViewportCanvas({
                 {showArrange && placedSheet && (
                   <div className={`flex items-center justify-between gap-2 font-medium ${hasRed || hasTightMargin ? "border-t border-current/20 pt-1" : ""}`}>
                     <span>Click parts in cut order (next: <b>#{arrangePickedOrder.length + 1}</b>)</span>
-                    <span className="font-mono text-[9.5px] tabular-nums opacity-75 shrink-0">
+                    <span className="font-mono text-[11px] tabular-nums opacity-75 shrink-0">
                       {arrangePickedOrder.length}/{placedSheet.placed.length}
                     </span>
                   </div>
                 )}
                 {showMsg && (
-                  <div className={showArrange || hasRed ? "text-[9.5px] opacity-85 border-t border-current/15 pt-1" : "font-medium"}>
+                  <div className={showArrange || hasRed ? "text-[11px] opacity-85 border-t border-current/15 pt-1" : "font-medium"}>
                     {placementMessage}
                   </div>
                 )}
                 {showArrange && (
-                  <div className="text-[9.5px] opacity-65">
+                  <div className="text-[11px] opacity-65">
                     Auto-advances across sheets · click Done to stop early
                   </div>
                 )}
@@ -2160,7 +2166,7 @@ export function CncViewportCanvas({
                     <span className="font-mono text-sky-700 dark:text-sky-300 mr-1.5">#{String(hoveredEntity.cutSequence).padStart(2, "0")}</span>
                     {hoveredEntity.part.name}
                   </span>
-                  <span className={`font-mono text-[9.5px] font-semibold shrink-0 ${
+                  <span className={`font-mono text-[11px] font-semibold shrink-0 ${
                     isSpareToeKickPart(hoveredEntity.part)
                       ? "text-emerald-700 dark:text-emerald-300"
                       : hoveredEntity.locked
@@ -2178,7 +2184,7 @@ export function CncViewportCanvas({
                           ].filter(Boolean).join(" ") || "0°"}
                   </span>
                 </div>
-                <div className="grid grid-cols-[68px_minmax(0,1fr)] gap-x-2 gap-y-1 px-2.5 py-2 text-[10px] font-mono tabular-nums">
+                <div className="grid grid-cols-[68px_minmax(0,1fr)] gap-x-2 gap-y-1 px-2.5 py-2 text-[11px] font-mono tabular-nums">
                   <span className="font-sans text-ink-400">Size</span>
                   <span className="text-ink-100">{hoveredEntity.w.toFixed(1)} × {hoveredEntity.h.toFixed(1)} × {hoveredEntity.part.thickness} mm</span>
                   <span className="font-sans text-ink-400">Origin</span>
@@ -2194,7 +2200,7 @@ export function CncViewportCanvas({
                   const conflict = placementAudit?.conflictsByIndex.get(hoveredEntity.index);
                   if (!conflict) return null;
                   return (
-                    <div className="border-t border-red-500/35 bg-red-50/95 dark:bg-red-950/60 px-2.5 py-1.5 text-[10px] text-red-800 dark:text-red-200 space-y-0.5">
+                    <div className="border-t border-red-500/35 bg-red-50/95 dark:bg-red-950/60 px-2.5 py-1.5 text-[11px] text-red-800 dark:text-red-200 space-y-0.5">
                       <div className="font-semibold flex items-center gap-1">
                         <AlertTriangle size={10} /> Export Blocked
                       </div>
@@ -2210,7 +2216,7 @@ export function CncViewportCanvas({
                 <div className="font-semibold text-ink-100">
                   Bore ({hoveredEntity.hole.kind}) · <span className="font-normal text-ink-300">{hoveredEntity.partName}</span>
                 </div>
-                <div className="font-mono text-[10px] tabular-nums text-rose-600 dark:text-rose-400">
+                <div className="font-mono text-[11px] tabular-nums text-rose-600 dark:text-rose-400">
                   Ø{hoveredEntity.hole.dia} mm × D{hoveredEntity.hole.depth} mm · X{hoveredEntity.sheetX.toFixed(1)} Y{hoveredEntity.sheetY.toFixed(1)}
                 </div>
               </div>
@@ -2219,7 +2225,7 @@ export function CncViewportCanvas({
                 <div className="font-semibold text-ink-100">
                   Groove ({hoveredEntity.groove.kind ?? "drawer"}) · <span className="font-normal text-ink-300">{hoveredEntity.partName}</span>
                 </div>
-                <div className="font-mono text-[10px] tabular-nums text-rose-600 dark:text-rose-400">
+                <div className="font-mono text-[11px] tabular-nums text-rose-600 dark:text-rose-400">
                   W {hoveredEntity.groove.width} mm · Len {hoveredEntity.lengthMm.toFixed(1)} mm
                 </div>
               </div>
@@ -2228,7 +2234,7 @@ export function CncViewportCanvas({
                 <div className="font-semibold text-ink-100 capitalize">
                   {hoveredEntity.path.kind} toolpath · <span className="font-mono text-sky-700 dark:text-sky-300">T{hoveredEntity.path.toolNumber} Ø{hoveredEntity.path.toolDiameter}</span>
                 </div>
-                <div className="font-mono text-[10px] tabular-nums text-ink-300">
+                <div className="font-mono text-[11px] tabular-nums text-ink-300">
                   Depth {hoveredEntity.depthMm.toFixed(1)} mm{hoveredEntity.partName ? ` · ${hoveredEntity.partName}` : ""}
                 </div>
               </div>
@@ -3512,10 +3518,22 @@ export function CncViewportCanvas({
                     clampDragPreview && clampDragPreview.index === clampHoleIdx
                       ? clampDragPreview
                       : null;
-                  const [cx, cy] = sxy(previewPt ? previewPt.x : path.center[0], previewPt ? previewPt.y : path.center[1]);
+                  const holeSheetX = previewPt ? previewPt.x : path.center[0];
+                  const holeSheetY = previewPt ? previewPt.y : path.center[1];
+                  const [cx, cy] = sxy(holeSheetX, holeSheetY);
                   const rTool = (path.toolDiameter / 2) * baseScale;
-                  const rMarker = isSheetClampPilot ? (path.markerDiameter! / 2) * baseScale : 0;
-                  const markerColor = isClampWarnClose ? "#ea580c" : color;
+                  const headDiaMm = isSheetClampPilot ? path.markerDiameter! : path.toolDiameter;
+                  const rMarker = isSheetClampPilot ? (headDiaMm / 2) * baseScale : 0;
+                  const cutBitMm = Math.max(4, profile?.tools.find((t) => t.toolNumber === profile.activeCutToolNumber)?.diameter ?? 6);
+                  const clearance = isSheetClampHole
+                    ? measureClampHeadClearance(placedSheet, margin, holeSheetX, holeSheetY, cutBitMm, headDiaMm)
+                    : null;
+                  const markerColor = clearance ? clampClearanceColor(clearance.status) : isClampWarnClose ? "#f59e0b" : color;
+                  const headEdgeSvg = clearance ? sxy(clearance.headEdgeX, clearance.headEdgeY) : null;
+                  const partEdgeSvg = clearance ? sxy(clearance.nearestPartX, clearance.nearestPartY) : null;
+                  const showDimLine = Boolean(clearance && headEdgeSvg && partEdgeSvg && Number.isFinite(clearance.headToPartMm) && clearance.headToPartMm >= 0 && clearance.centerToPartMm <= 180);
+                  const midSvgX = headEdgeSvg && partEdgeSvg ? (headEdgeSvg[0] + partEdgeSvg[0]) / 2 : 0;
+                  const midSvgY = headEdgeSvg && partEdgeSvg ? (headEdgeSvg[1] + partEdgeSvg[1]) / 2 : 0;
                   return (
                     <g
                       key={path.id}
@@ -3581,23 +3599,54 @@ export function CncViewportCanvas({
                     >
                       {isSheetClampHole && (
                         <title>
-                          {isClampWarnClose
-                            ? `⚠ ${clampHoleSpec!.warnCloseMm!.toFixed(1)}mm center offset (<12.5mm — manual override allowed). Drag to move, right-click to delete.`
-                            : canEditThisHole
-                              ? `Clamp hole #${clampHoleIdx + 1}${clampHoleSpec?.manual ? " (MANUAL)" : ""}. Drag to move, right-click to delete.`
-                              : `Clamp hole #${clampHoleIdx + 1}`}
+                          {clearance
+                            ? `Clamp hole #${clampHoleIdx + 1}${clampHoleSpec?.manual ? " (MANUAL)" : ""} · Head Ø${headDiaMm}mm · Drill Ø${path.toolDiameter}mm × ${path.depth ?? 3}mm (T${path.toolNumber}${clampHoleSpec?.sourceSheetLabel ? ` · ${clampHoleSpec.sourceSheetLabel}` : ""}) · Head→Part: ${clearance.headToPartMm.toFixed(1)}mm · Bit gap: ${clearance.bitEdgeGapMm.toFixed(1)}mm (target ≥7.0mm)`
+                            : `Clamp hole #${clampHoleIdx + 1}`}
                         </title>
+                      )}
+                      {showDimLine && headEdgeSvg && partEdgeSvg && clearance && (
+                        <g pointerEvents="none">
+                          <line
+                            x1={headEdgeSvg[0]}
+                            y1={headEdgeSvg[1]}
+                            x2={partEdgeSvg[0]}
+                            y2={partEdgeSvg[1]}
+                            stroke={markerColor}
+                            strokeWidth={1.3 * uiScale}
+                            strokeDasharray={`${3 * uiScale} ${2 * uiScale}`}
+                          />
+                          <circle cx={partEdgeSvg[0]} cy={partEdgeSvg[1]} r={1.8 * uiScale} fill={markerColor} />
+                          <rect
+                            x={midSvgX + 3 * uiScale}
+                            y={midSvgY - 7 * uiScale}
+                            width={36 * uiScale}
+                            height={12 * uiScale}
+                            rx={2.5 * uiScale}
+                            fill={markerColor}
+                            fillOpacity="0.94"
+                          />
+                          <text
+                            x={midSvgX + 21 * uiScale}
+                            y={midSvgY + 2 * uiScale}
+                            textAnchor="middle"
+                            fill="#ffffff"
+                            fontSize={7.8 * uiScale}
+                            fontWeight="700"
+                            fontFamily="JetBrains Mono, monospace"
+                          >
+                            {clearance.headToPartMm.toFixed(1)}mm
+                          </text>
+                        </g>
                       )}
                       {isSheetClampPilot && (
                         <circle
                           cx={cx}
                           cy={cy}
-                          r={Math.max(4 * uiScale, rMarker)}
+                          r={rMarker}
                           fill={markerColor}
-                          fillOpacity={isClampWarnClose ? "0.22" : "0.1"}
+                          fillOpacity={clearance?.status !== "safe" ? "0.24" : "0.14"}
                           stroke={markerColor}
-                          strokeWidth={(isClampWarnClose ? 1.7 : 1.15) * uiScale}
-                          strokeDasharray={`${3 * uiScale} ${2 * uiScale}`}
+                          strokeWidth={(clearance?.status !== "safe" ? 1.5 : 1.15) * uiScale}
                         />
                       )}
                       {showToolEnvelope && (
@@ -3614,11 +3663,12 @@ export function CncViewportCanvas({
                       <circle
                         cx={cx}
                         cy={cy}
-                        r={showToolEnvelope ? rTool : Math.max(1.8 * uiScale, rTool)}
+                        r={showToolEnvelope ? rTool : Math.max(1.4 * uiScale, rTool)}
                         fill={markerColor}
-                        fillOpacity="0.92"
-                        stroke={isClampWarnClose ? "#7c2d12" : isSheetClampPilot ? "#7f1d1d" : markerColor}
-                        strokeWidth={(showToolEnvelope ? 0.7 : 1.0) * uiScale}
+                        fillOpacity="0.95"
+                        stroke="#0f172a"
+                        strokeOpacity="0.35"
+                        strokeWidth={0.6 * uiScale}
                       />
                     </g>
                   );
@@ -4076,7 +4126,7 @@ export function CncViewportCanvas({
             <div className="absolute bottom-3 left-3 z-20 flex flex-wrap items-center gap-1.5 rounded-[5px] border border-stone-300 dark:border-white/[0.15] bg-white/95 dark:bg-[#1a1714]/95 px-2.5 py-1.5 shadow-md text-[10.5px]">
               <span className="font-semibold text-ink-100">{focusedPlaced.part.name}</span>
               {focusedIsSpareKick && (
-                <span className="rounded-[3px] border border-emerald-500/40 bg-emerald-500/12 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+                <span className="rounded-[3px] border border-emerald-500/40 bg-emerald-500/12 px-1 py-0.5 text-[11px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
                   Extra
                 </span>
               )}
@@ -4084,7 +4134,7 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant="danger"
-                  className="!py-0.5 !px-1.5 text-[10px]"
+                  className="!py-0.5 !px-1.5 text-[11px]"
                   onClick={() => onDeleteSpareKick(focusBoard)}
                   title="Remove this extra 115mm toe kick and restore the leftover remnant (Delete)"
                 >
@@ -4094,7 +4144,7 @@ export function CncViewportCanvas({
               <Btn
                 size="sm"
                 variant={isCncPlacementLocked(lockedPlacements, partCanonicalKey(focusedPlaced.part), focusedPlaced.instanceKey) ? "warn" : "default"}
-                className="!py-0.5 !px-1.5 text-[10px]"
+                className="!py-0.5 !px-1.5 text-[11px]"
                 onClick={() => onToggleLockPart(partCanonicalKey(focusedPlaced.part), focusedPlaced.instanceKey)}
               >
                 {isCncPlacementLocked(lockedPlacements, partCanonicalKey(focusedPlaced.part), focusedPlaced.instanceKey)
@@ -4105,14 +4155,14 @@ export function CncViewportCanvas({
                 <Btn
                   size="sm"
                   variant="warn"
-                  className="!py-0.5 !px-1.5 text-[10px]"
+                  className="!py-0.5 !px-1.5 text-[11px]"
                   onClick={() => onResetPartStartNode(focusBoard)}
                   title="Clear custom start point and restore automatic clamp-hole snap or short-edge default"
                 >
                   <RotateCcw size={10} /> Reset to Auto
                 </Btn>
               )}
-              <Btn size="sm" variant="ghost" className="!py-0.5 !px-1 text-[10px]" onClick={() => onFocusBoard(null)}>Clear Focus</Btn>
+              <Btn size="sm" variant="ghost" className="!py-0.5 !px-1 text-[11px]" onClick={() => onFocusBoard(null)}>Clear Focus</Btn>
             </div>
           );
         })()}
@@ -4126,14 +4176,14 @@ export function CncViewportCanvas({
             <Btn
               size="sm"
               variant="danger"
-              className="!py-0.5 !px-2 text-[10px]"
+              className="!py-0.5 !px-2 text-[11px]"
               onClick={onDeleteSelectedSpareKicks}
               title="Remove all selected extra toe kicks (Delete)"
             >
               <Trash2 size={10} /> Remove Selected ({selectedSpareKeys.size})
             </Btn>
             {onClearSpareSelection && (
-              <Btn size="sm" variant="ghost" className="!py-0.5 !px-1.5 text-[10px]" onClick={onClearSpareSelection}>
+              <Btn size="sm" variant="ghost" className="!py-0.5 !px-1.5 text-[11px]" onClick={onClearSpareSelection}>
                 Clear
               </Btn>
             )}
@@ -4142,7 +4192,7 @@ export function CncViewportCanvas({
 
         {/* Unobtrusive Inline Sheet Legend (bottom-left when no part is focused) */}
         {mode === "nesting" && viewMode === "2d" && placedSheet && focusBoard == null && (
-          <div className="pointer-events-none absolute bottom-2.5 left-3 z-10 hidden md:flex items-center gap-2.5 rounded-[4px] border border-stone-300/70 dark:border-white/[0.08] bg-white/88 dark:bg-[#1a1714]/88 px-2.5 py-1 text-[9.5px] text-ink-300 backdrop-blur-xs">
+          <div className="pointer-events-none absolute bottom-2.5 left-3 z-10 hidden md:flex items-center gap-2.5 rounded-[4px] border border-stone-300/70 dark:border-white/[0.08] bg-white/88 dark:bg-[#1a1714]/88 px-2.5 py-1 text-[11px] text-ink-300 backdrop-blur-xs">
             <span className="inline-flex items-center gap-1"><span className="h-0.5 w-3 inline-block rounded-full" style={{ backgroundColor: PATH_COLORS.profile }} /> Profile</span>
             <span className="inline-flex items-center gap-1"><span className="h-1.5 w-1.5 inline-block rounded-full" style={{ backgroundColor: PATH_COLORS.hole }} /> Bore</span>
             <span className="inline-flex items-center gap-1"><span className="h-0.5 w-3 inline-block rounded-full" style={{ backgroundColor: PATH_COLORS.groove }} /> Groove</span>
@@ -4153,7 +4203,7 @@ export function CncViewportCanvas({
 
         {/* 2D Bed Navigation Tip (bottom-right subtle hint) */}
         {mode === "nesting" && viewMode === "2d" && placedSheet && (
-          <div className="pointer-events-none absolute bottom-2.5 right-3 z-10 hidden sm:flex items-center gap-2 rounded-[4px] border border-stone-300/60 dark:border-white/[0.08] bg-white/85 dark:bg-[#1a1714]/85 px-2.5 py-1 font-mono text-[9.5px] text-ink-400">
+          <div className="pointer-events-none absolute bottom-2.5 right-3 z-10 hidden sm:flex items-center gap-2 rounded-[4px] border border-stone-300/60 dark:border-white/[0.08] bg-white/85 dark:bg-[#1a1714]/85 px-2.5 py-1 font-mono text-[11px] text-ink-400">
             <span>Wheel zoom · Drag pan · Dbl-click part focus</span>
           </div>
         )}
@@ -4173,7 +4223,7 @@ export function CncViewportCanvas({
         >
           {mode === "nesting" && placedSheet && (
             <div className="space-y-1">
-              <div className="text-[9.5px] font-semibold text-ink-400 px-0.5">Sheet</div>
+              <div className="text-[11px] font-semibold text-ink-400 px-0.5">Sheet</div>
               <div className="flex items-center justify-between rounded-[4px] border border-stone-200 dark:border-white/[0.1] bg-stone-50 dark:bg-black/20 px-1 py-0.5">
                 <Btn size="sm" variant="ghost" className="!p-0.5" disabled={activeSheetIndex <= 0} onClick={() => onSheetIndexChange(activeSheetIndex - 1)} title="Previous sheet"><ChevronLeft size={13} /></Btn>
                 <span className="font-mono text-[10.5px] font-semibold text-ink-100 tabular-nums">
@@ -4181,7 +4231,7 @@ export function CncViewportCanvas({
                 </span>
                 <Btn size="sm" variant="ghost" className="!p-0.5" disabled={activeSheetIndex >= allSheets.length - 1} onClick={() => onSheetIndexChange(activeSheetIndex + 1)} title="Next sheet"><ChevronRight size={13} /></Btn>
               </div>
-              <div className="font-mono text-[9.5px] tabular-nums text-ink-400 px-0.5 leading-snug">
+              <div className="font-mono text-[11px] tabular-nums text-ink-400 px-0.5 leading-snug">
                 <div className="text-ink-200 font-medium truncate">{activeSheetLabel || sheetPalette.label}</div>
                 <div>{bedLayout.sheetW}×{bedLayout.sheetH}×{placedSheet.thickness}mm</div>
                 <div>{(placedSheet.util * 100).toFixed(1)}% · {placedSheet.placed.length}p{spareKickCount > 0 ? ` (+${spareKickCount})` : ""}</div>
@@ -4190,7 +4240,7 @@ export function CncViewportCanvas({
           )}
 
           <div className="space-y-1.5 border-t border-stone-200/70 dark:border-white/[0.06] pt-2">
-            <div className="text-[9.5px] font-semibold text-ink-400 px-0.5">Simulation</div>
+            <div className="text-[11px] font-semibold text-ink-400 px-0.5">Simulation</div>
             <Btn
               size="sm"
               variant="primary"
@@ -4203,27 +4253,27 @@ export function CncViewportCanvas({
             <Btn
               size="sm"
               variant="ghost"
-              className="w-full justify-center !py-0.5 text-[10px]"
+              className="w-full justify-center !py-0.5 text-[11px]"
               disabled={(!hasSimData && progress <= 0 && !playing) || (progress <= 0 && !playing)}
               onClick={onStopSimulation}
             >
               <Square size={10} /> Reset
             </Btn>
             <div className="grid grid-cols-2 gap-1">
-              <Btn size="sm" variant="default" className="justify-center !py-0.5 !px-1 text-[10px]" disabled={useSimBackplot ? activeLineNumber == null || activeLineNumber <= (simTimeline.lineStops[0]?.lineNumber ?? 0) : backplot.completedLineCount <= 0} onClick={() => onStepLine(-1)}>
+              <Btn size="sm" variant="default" className="justify-center !py-0.5 !px-1 text-[11px]" disabled={useSimBackplot ? activeLineNumber == null || activeLineNumber <= (simTimeline.lineStops[0]?.lineNumber ?? 0) : backplot.completedLineCount <= 0} onClick={() => onStepLine(-1)}>
                 <SkipBack size={10} /> Step-
               </Btn>
-              <Btn size="sm" variant="default" className="justify-center !py-0.5 !px-1 text-[10px]" disabled={useSimBackplot ? progress >= 100 : backplot.completedLineCount >= backplot.lineProgress.length} onClick={() => onStepLine(1)}>
+              <Btn size="sm" variant="default" className="justify-center !py-0.5 !px-1 text-[11px]" disabled={useSimBackplot ? progress >= 100 : backplot.completedLineCount >= backplot.lineProgress.length} onClick={() => onStepLine(1)}>
                 <SkipForward size={10} /> Step+
               </Btn>
-              <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[9.5px]" disabled={activeOperationIdx <= 0} onClick={() => onJumpOperation(Math.max(0, activeOperationIdx - 1))}>
+              <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[11px]" disabled={activeOperationIdx <= 0} onClick={() => onJumpOperation(Math.max(0, activeOperationIdx - 1))}>
                 Prev Op
               </Btn>
-              <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[9.5px]" disabled={activeOperationIdx >= totalOperations - 1} onClick={() => onJumpOperation(Math.min(totalOperations - 1, activeOperationIdx + 1))}>
+              <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[11px]" disabled={activeOperationIdx >= totalOperations - 1} onClick={() => onJumpOperation(Math.min(totalOperations - 1, activeOperationIdx + 1))}>
                 Next Op
               </Btn>
             </div>
-            <label className="block space-y-0.5 font-mono text-[9.5px] text-ink-300 tabular-nums">
+            <label className="block space-y-0.5 font-mono text-[11px] text-ink-300 tabular-nums">
               <div className="flex items-center justify-between">
                 <span className="font-sans text-ink-400">Progress</span>
                 <span>{Math.round(progress)}%</span>
@@ -4239,12 +4289,12 @@ export function CncViewportCanvas({
                 aria-label="Simulation progress scrubber"
               />
             </label>
-            <select className="inp !w-full !py-0.5 !px-2 !pr-6 text-[10px] font-mono" value={playbackSpeed} onChange={(e) => onChangePlaybackSpeed(Number(e.target.value))} aria-label="Simulation speed">
+            <select className="inp !w-full !py-0.5 !px-2 !pr-6 text-[11px] font-mono" value={playbackSpeed} onChange={(e) => onChangePlaybackSpeed(Number(e.target.value))} aria-label="Simulation speed">
               <option value="0.25">0.25× Speed</option><option value="0.5">0.5× Speed</option><option value="1">1× Speed</option><option value="2">2× Speed</option><option value="4">4× Speed</option><option value="8">8× Speed</option>
             </select>
           </div>
 
-          <div className="space-y-1 border-t border-stone-200/70 dark:border-white/[0.06] pt-2 font-mono text-[9.5px] tabular-nums text-ink-400">
+          <div className="space-y-1 border-t border-stone-200/70 dark:border-white/[0.06] pt-2 font-mono text-[11px] tabular-nums text-ink-400">
             <div className="flex justify-between gap-1">
               <span className="font-sans">Op</span>
               <b className="text-ink-100 truncate">{activeOperation ? `${activeOperationIdx + 1}/${totalOperations}` : "Idle"}</b>
@@ -4262,7 +4312,7 @@ export function CncViewportCanvas({
               <b className="text-ink-200">{(totalCutLength / 1000).toFixed(1)}m</b>
             </div>
             {toolPosition && (
-              <div className="pt-0.5 text-[9px] text-ink-300 truncate">
+              <div className="pt-0.5 text-[11px] text-ink-300 truncate">
                 X{toolPosition[0].toFixed(0)} Y{toolPosition[1].toFixed(0)}{activeToolZ != null ? ` Z${activeToolZ.toFixed(1)}` : ""}
               </div>
             )}
@@ -4313,10 +4363,10 @@ export function CncViewportCanvas({
           <Btn size="sm" variant="ghost" className="whitespace-nowrap shrink-0" disabled={activeOperationIdx >= totalOperations - 1} onClick={() => onJumpOperation(Math.min(totalOperations - 1, activeOperationIdx + 1))}>
             Next Op
           </Btn>
-          <select className="inp !w-auto !py-0.5 !px-2 !pr-6 text-[10px] font-mono" value={playbackSpeed} onChange={(e) => onChangePlaybackSpeed(Number(e.target.value))} aria-label="Simulation speed">
+          <select className="inp !w-auto !py-0.5 !px-2 !pr-6 text-[11px] font-mono" value={playbackSpeed} onChange={(e) => onChangePlaybackSpeed(Number(e.target.value))} aria-label="Simulation speed">
             <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1">1×</option><option value="2">2×</option><option value="4">4×</option><option value="8">8×</option>
           </select>
-          <label className="flex min-w-[120px] flex-1 items-center gap-2 font-mono text-[10px] text-ink-300 tabular-nums">
+          <label className="flex min-w-[120px] flex-1 items-center gap-2 font-mono text-[11px] text-ink-300 tabular-nums">
             <input
               className="w-full accent-sky-600 dark:accent-sky-400"
               type="range"
@@ -4330,11 +4380,11 @@ export function CncViewportCanvas({
             <span className="w-[32px] text-right">{Math.round(progress)}%</span>
           </label>
         </div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-stone-200/70 dark:border-white/[0.06] pt-1 font-mono text-[10px] tabular-nums text-ink-400">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-stone-200/70 dark:border-white/[0.06] pt-1 font-mono text-[11px] tabular-nums text-ink-400">
           {activeSimState && (
             <>
               <span
-                className={`rounded-[3px] px-1.5 py-0.25 text-[9px] font-bold uppercase tracking-wide ${
+                className={`rounded-[3px] px-1.5 py-0.25 text-[11px] font-bold uppercase tracking-wide ${
                   activeSimState.activeMove.kind === "rapid" || activeSimState.activeMove.kind === "retract"
                     ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
                     : "bg-amber-500/15 text-amber-800 dark:text-amber-300"

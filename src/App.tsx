@@ -3154,16 +3154,31 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!tabsHidden) return;
-    const onEscRestore = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+    const onFullscreenKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable ||
+          target.closest('[contenteditable="true"]'))
+      ) {
+        return;
+      }
       if (gateOpen || wizardOpen || methodsModalOpen || confirmDialog || saveAsDialog?.open || cloudProjectsOpen) return;
-      if (document.querySelector('[data-esc-layer], [role="dialog"][aria-modal="true"]')) return;
-      e.preventDefault();
-      setTabsHidden(false);
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setTabsHidden((prev) => !prev);
+      } else if (e.key === "Escape" && tabsHidden && !document.querySelector("[data-esc-layer]")) {
+        e.preventDefault();
+        setTabsHidden(false);
+      }
     };
-    window.addEventListener("keydown", onEscRestore);
-    return () => window.removeEventListener("keydown", onEscRestore);
+    window.addEventListener("keydown", onFullscreenKey);
+    return () => window.removeEventListener("keydown", onFullscreenKey);
   }, [tabsHidden, gateOpen, wizardOpen, methodsModalOpen, confirmDialog, saveAsDialog?.open, cloudProjectsOpen]);
 
   const selectionBreadcrumb = (() => {
@@ -3304,7 +3319,7 @@ export default function App() {
         {toast && (
           <div
             role="status"
-            className={`fixed bottom-20 left-1/2 -translate-x-1/2 z-[140] flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg ${
+            className={`fixed bottom-20 left-1/2 -translate-x-1/2 z-[1300] flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg ${
               toast.tone === "err"
                 ? "border-red-300 bg-red-50 text-red-900 dark:border-red-400/35 dark:bg-red-950 dark:text-red-100"
                 : toast.tone === "warn"
@@ -3557,7 +3572,7 @@ export default function App() {
           }}
           className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 p-4"
         >
-          <div className="max-h-[90dvh] w-full max-w-[420px] overflow-y-auto rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-[#0b1322] p-5 shadow-2xl space-y-4">
+          <div className="max-h-[90dvh] w-full max-w-[420px] overflow-y-auto rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-ink-850 p-5 shadow-2xl space-y-4">
             <div className="flex items-start gap-2.5">
               <AlertTriangle size={18} className={confirmDialog.tone === "danger" ? "text-red-500 shrink-0 mt-0.5" : "text-orange-500 shrink-0 mt-0.5"} />
               <div>
@@ -3593,7 +3608,7 @@ export default function App() {
           className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 p-4"
         >
           <form
-            className="max-h-[90dvh] w-full max-w-[420px] overflow-y-auto rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-[#0b1322] p-5 shadow-2xl space-y-4"
+            className="max-h-[90dvh] w-full max-w-[420px] overflow-y-auto rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-ink-850 p-5 shadow-2xl space-y-4"
             onSubmit={(e) => {
               e.preventDefault();
               const trimmed = saveAsDialog.value.trim() || "cabinet-project";
@@ -3629,7 +3644,7 @@ export default function App() {
           }}
           className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 p-4"
         >
-          <div className="flex max-h-[90dvh] w-full max-w-[480px] flex-col overflow-hidden rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-[#0b1322] p-5 shadow-2xl gap-3">
+          <div className="flex max-h-[90dvh] w-full max-w-[480px] flex-col overflow-hidden rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-ink-850 p-5 shadow-2xl gap-3">
             <div className="flex shrink-0 items-center justify-between">
               <h3 className="font-display text-[15px] font-bold text-ink-100 flex items-center gap-2">
                 <Cloud size={16} className="text-sky-600 dark:text-sky-400" />
@@ -3719,17 +3734,17 @@ export default function App() {
         <button
           type="button"
           onClick={toggleTabsHidden}
-          title="Restore top bar (Esc)"
-          aria-label="Show top bar"
-          className="fixed right-3 top-2 z-50 inline-flex items-center gap-1.5 rounded-full border border-slate-300/90 dark:border-white/20 bg-white/90 dark:bg-[#0b1424]/90 px-3 py-1.5 text-[11.5px] font-semibold text-slate-800 dark:text-slate-100 shadow-lg backdrop-blur-sm hover:border-sky-500 hover:text-sky-700 dark:hover:border-sky-400 dark:hover:text-sky-300 transition-colors"
+          title="Restore top bar (Esc / F)"
+          aria-label={t("fullscreen.showTopBar")}
+          className="fixed end-3 top-2 z-50 inline-flex items-center gap-1.5 rounded-full border border-slate-300/90 dark:border-white/20 bg-white/90 dark:bg-ink-850/90 px-3 py-1.5 text-[11.5px] font-semibold text-slate-800 dark:text-slate-100 shadow-lg backdrop-blur-sm hover:border-sky-500 hover:text-sky-700 dark:hover:border-sky-400 dark:hover:text-sky-300 transition-colors"
         >
           <Minimize2 size={13} />
-          <span>Show Top Bar</span>
+          <span>{t("fullscreen.showTopBar")}</span>
         </button>
       )}
 
       {/* POLYBOARD DESKTOP CAD HEADER: Menu Bar + Icon Command Toolbar + Document Tabs */}
-      <header className={tabsHidden ? "hidden" : "sticky top-0 lg:static z-40 shrink-0 bg-white dark:bg-[#08101c] select-none"}>
+      <header className={tabsHidden ? "hidden" : "sticky top-0 lg:static z-40 shrink-0 bg-white dark:bg-ink-900 select-none"}>
         {updateAvailable && (
           <div className="flex items-center justify-between gap-2 border-b border-sky-300/60 dark:border-sky-400/30 bg-sky-50 dark:bg-sky-500/15 px-3 py-1 text-[11.5px] text-sky-900 dark:text-sky-100">
             <span>A newer version of CNC Cabinet Designer is live on the server.</span>
@@ -3904,7 +3919,7 @@ export default function App() {
           );
         })()}
         {/* BAND 1: Classic CAD Desktop Menu Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#091220] px-2.5 py-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-ink-900 px-2.5 py-0.5">
           <div className="flex min-w-0 items-center gap-2">
             <div className="flex items-center gap-1.5 pr-1">
               <div className="flex h-6 w-6 flex-none items-center justify-center rounded-[4px] bg-sky-600 dark:bg-sky-400 shadow-sm">
@@ -3926,7 +3941,7 @@ export default function App() {
                   File
                 </button>
                 {cadMenuOpen === "file" && (
-                  <div className="absolute left-0 mt-1 w-48 rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-[#0a111c] p-1 shadow-xl z-50">
+                  <div className="absolute left-0 mt-1 w-48 rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-ink-900 p-1 shadow-xl z-50">
                     <button type="button" onClick={() => { setCadMenuOpen(null); newProject(); }} className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><FilePlus2 size={13} /> New Project</button>
                     <button type="button" onClick={() => { setCadMenuOpen(null); fileRef.current?.click(); }} className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><FolderOpen size={13} /> Open .json…</button>
                     <button type="button" onClick={() => { setCadMenuOpen(null); saveProject(false); }} className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><Save size={13} /> Export .json</button>
@@ -3969,7 +3984,7 @@ export default function App() {
                   Edit
                 </button>
                 {cadMenuOpen === "edit" && (
-                  <div className="absolute left-0 mt-1 w-52 rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-[#0a111c] p-1 shadow-xl z-50">
+                  <div className="absolute left-0 mt-1 w-52 rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-ink-900 p-1 shadow-xl z-50">
                     <button type="button" onClick={() => { setCadMenuOpen(null); setMethodsModalOpen(true); }} className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><Layers size={13} /> Methods &amp; Joint Priority…</button>
                     {activeCab && (
                       <>
@@ -3994,12 +4009,12 @@ export default function App() {
                   View
                 </button>
                 {cadMenuOpen === "view" && (
-                  <div className="absolute left-0 mt-1 w-52 rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-[#0a111c] p-1 shadow-xl z-50">
+                  <div className="absolute left-0 mt-1 w-52 rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-ink-900 p-1 shadow-xl z-50">
                     <button type="button" onClick={() => { setCadMenuOpen(null); setExplorerCollapsed((v) => !v); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>Left Structure Tree</span><span>{explorerCollapsed ? "Show" : "Hide"}</span></button>
                     <button type="button" onClick={() => { setCadMenuOpen(null); setInspectorCollapsed((v) => !v); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>Right Properties Dock</span><span>{inspectorCollapsed ? "Show" : "Hide"}</span></button>
                     <div className="my-1 border-t border-slate-200 dark:border-white/[0.06]" />
                     <button type="button" onClick={() => { setCadMenuOpen(null); setGuidedMode(!guidedMode); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>Step-by-Step Guide</span><span>{guidedMode ? "Hide" : "Show"}</span></button>
-                    <button type="button" onClick={() => { setCadMenuOpen(null); toggleTabsHidden(); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>Fullscreen (Hide Top Bar)</span><span>{tabsHidden ? "Show" : "Hide"}</span></button>
+                    <button type="button" onClick={() => { setCadMenuOpen(null); toggleTabsHidden(); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>{t("fullscreen.hideTopBar")}</span><span>{tabsHidden ? "Show" : "Hide"}</span></button>
                     <div className="my-1 border-t border-slate-200 dark:border-white/[0.06]" />
                     <button type="button" onClick={() => { setCadMenuOpen(null); navigateToLegacyTab("settings"); }} className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><span>Display Density…</span><span className="text-[10.5px] capitalize text-ink-400">{uiDensity}</span></button>
                   </div>
@@ -4015,7 +4030,7 @@ export default function App() {
                   Output
                 </button>
                 {cadMenuOpen === "output" && (
-                  <div className="absolute left-0 mt-1 w-48 rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-[#0a111c] p-1 shadow-xl z-50">
+                  <div className="absolute left-0 mt-1 w-48 rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-ink-900 p-1 shadow-xl z-50">
                     <button type="button" onClick={() => { setCadMenuOpen(null); navigateToLegacyTab("cut"); }} className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]">Cut List</button>
                     <button type="button" onClick={() => { setCadMenuOpen(null); navigateToLegacyTab("nest"); }} className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]">Sheet Nesting</button>
                     <button type="button" onClick={() => { setCadMenuOpen(null); navigateToLegacyTab("bom"); }} className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]">BOM & Costing</button>
@@ -4184,7 +4199,7 @@ export default function App() {
               {menuOpen && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-1 w-[256px] rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-[#0a111c] p-1.5 shadow-xl z-50"
+                  className="absolute right-0 mt-1 w-[256px] rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-ink-900 p-1.5 shadow-xl z-50"
                 >
                   <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/[0.06] px-2.5 py-2 mb-1">
                     <div className="min-w-0">
@@ -4380,7 +4395,7 @@ export default function App() {
                     left: newMenuPos.left,
                     right: newMenuPos.right,
                   }}
-                  className="w-52 rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-[#0a111c] p-1 shadow-xl z-[1000]"
+                  className="w-52 rounded-md border border-slate-300 dark:border-white/[0.12] bg-ink-850 dark:bg-ink-900 p-1 shadow-xl z-[1000]"
                 >
                   <button type="button" role="menuitem" onClick={() => { setCadMenuOpen(null); openWizard("preset"); }} className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><Sparkles size={13} className="text-sky-500" /> Guided Cabinet Wizard…</button>
                   <button type="button" role="menuitem" onClick={() => { setCadMenuOpen(null); openWizard("custom"); }} className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"><SlidersHorizontal size={13} /> Custom Cabinet Builder…</button>
@@ -4390,10 +4405,10 @@ export default function App() {
               )}
             </div>
 
-            {stage === "design" && (
+            {stage === "design" && designView !== "studio" && (
               <>
                 <div className="mx-0.5 h-4 w-px bg-slate-200 dark:bg-white/[0.1]" />
-                <div className="inline-flex items-center rounded-[4px] border border-slate-300 dark:border-white/[0.12] bg-ink-900 dark:bg-[#08101c] p-0.5 text-[11px]">
+                <div className="inline-flex items-center rounded-[4px] border border-slate-300 dark:border-white/[0.12] bg-ink-900 dark:bg-ink-900 p-0.5 text-[11px]">
                   {([
                     { id: "split", label: "2D+3D", icon: <Columns2 size={11} /> },
                     { id: "2d", label: "2D", icon: null },
@@ -4408,7 +4423,7 @@ export default function App() {
                         setViewportSplit(m.id);
                       }}
                       className={`inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 font-medium transition-colors ${
-                        stage === "design" && designView === "studio" && viewportSplit === m.id
+                        stage === "design" && viewportSplit === m.id
                           ? "bg-sky-600 text-white dark:bg-sky-400 dark:text-slate-950 font-semibold"
                           : "text-ink-300 hover:text-ink-100"
                       }`}
@@ -4446,7 +4461,7 @@ export default function App() {
           return (
             <nav
               aria-label="Production pipeline steps"
-              className="flex items-center justify-between gap-2 border-t border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-[#08101c] px-2.5 sm:px-3 py-1 overflow-x-auto"
+              className="flex items-center justify-between gap-2 border-t border-slate-200/80 dark:border-white/[0.07] bg-slate-50/90 dark:bg-ink-900 px-2.5 sm:px-3 py-1 overflow-x-auto"
               style={{ scrollbarWidth: "none" }}
             >
               <div className="flex shrink-0 items-center gap-1">
@@ -4504,7 +4519,7 @@ export default function App() {
 
       {/* NON-BLOCKING BANNERS / TOAST */}
       {(quotaWarn || toast) && (
-        <div className="shrink-0 border-b border-slate-200 dark:border-white/[0.08] bg-ink-900 dark:bg-[#0b121e] px-3 py-1.5 space-y-1">
+        <div className="shrink-0 border-b border-slate-200 dark:border-white/[0.08] bg-ink-900 dark:bg-ink-850 px-3 py-1.5 space-y-1">
           {quotaWarn && (
             <div className="flex items-center gap-2 rounded-[4px] border border-orange-300 bg-orange-50 px-3 py-1.5 text-[11.5px] text-orange-900 dark:border-orange-400/30 dark:bg-orange-400/10 dark:text-orange-200">
               <AlertTriangle size={13} />
@@ -5179,7 +5194,7 @@ export default function App() {
       </main>
 
       {/* BOTTOM CAD STATUS BAR */}
-      <footer className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#08101c] px-3 py-1 text-[11px] font-mono tabular-nums text-ink-300">
+      <footer className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-white dark:bg-ink-900 px-3 py-1 text-[11px] font-mono tabular-nums text-ink-300">
         <div className="flex min-w-0 items-center gap-2">
           <span className="font-sans font-semibold text-ink-100 truncate max-w-[260px]">{selectionBreadcrumb}</span>
           {activeCab && (
@@ -5320,7 +5335,7 @@ export default function App() {
             aria-modal="true"
             aria-labelledby="update-confirm-title"
           >
-            <div className="w-full max-w-md rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0f1826] p-5 shadow-2xl space-y-4">
+            <div className="w-full max-w-md rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-ink-850 p-5 shadow-2xl space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 id="update-confirm-title" className="text-[15px] font-bold text-ink-100">
@@ -5372,7 +5387,7 @@ export default function App() {
           aria-modal="true"
           aria-labelledby="import-settings-diff-title"
         >
-          <div className="w-full max-w-lg rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0f1826] p-5 shadow-2xl space-y-4">
+          <div className="w-full max-w-lg rounded-lg border border-slate-300 dark:border-white/15 bg-white dark:bg-ink-850 p-5 shadow-2xl space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 id="import-settings-diff-title" className="text-[15px] font-bold text-ink-100">

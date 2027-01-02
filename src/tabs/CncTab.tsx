@@ -132,7 +132,6 @@ import { CutStatusSummaryPanel } from "../components/CutStatusSummaryPanel";
 import { PreCncMeasurementModal } from "../components/PreCncMeasurementModal";
 import NestWorker from "../lib/nesting.worker?worker&inline";
 import {
-  QARNAWI_CLAMP_MIN_CENTER_OFFSET,
   cncProgramExtension,
   cncSheetClampHoleLocations,
   cncSheetDefaultStartNodes,
@@ -141,11 +140,15 @@ import {
   findClampPilotTool,
   generateCncSheetProgram,
   generateCncSheetToolpaths,
+  inferActualEndingCutBitMm,
   isClampPilotCapableProfile,
+  measureClampHeadClearance,
+  resolveEndingBitForSheetSequence,
   resolveSheetClampHoles,
   type CncSheetScrewHoleSpec,
   type CncSimMove,
 } from "../lib/gcode";
+import { analyzeToolpathSafety } from "../lib/toolpathSafety";
 import {
   resolveSheetStartOverridesFromProject,
   resolveSheetStartPoints,
@@ -191,6 +194,7 @@ import {
 import { downloadBlob, downloadRaw, sanitizeExportFilename } from "../lib/export";
 import { createZipArchive } from "../lib/zip";
 import { useUiTheme } from "../lib/theme";
+import { useI18n } from "../lib/i18n";
 import { emitToast } from "../lib/toast";
 import { Btn, Empty } from "../components/ui";
 import {
@@ -302,6 +306,7 @@ export function CncTab({
   onToggleAppTopBarHidden?: () => void;
 }) {
   const isDark = useUiTheme() === "dark";
+  const { t } = useI18n();
 
   const parts = useMemo(
     () => allProjectPartsMerged(cabinets, settings, project ?? null, grain, panels, rotation, skipNest, sizeOverride, cutListOverrides),
@@ -505,7 +510,7 @@ export function CncTab({
       } else if (key === "c") {
         e.preventDefault();
         updateLayoutPref({ cutBannerExpanded: !layoutPrefs.cutBannerExpanded });
-      } else if (key === "f") {
+      } else if (key === "f" && !onToggleAppTopBarHidden) {
         e.preventDefault();
         toggleFullBoard();
       }
@@ -515,6 +520,7 @@ export function CncTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     layoutPrefs.cutBannerExpanded,
+    onToggleAppTopBarHidden,
     toggleFullBoard,
     setLeftOpen,
     setRightOpen,
@@ -617,7 +623,6 @@ export function CncTab({
   const [groupKey, setGroupKey] = useState("");
   const [sheetIndex, setSheetIndex] = useState(0);
   const [mirrorPreviewAxis, setMirrorPreviewAxis] = useState<"x" | "y" | null>(null);
-  const [sheetExpanded, setSheetExpanded] = useState(false);
   const [pendingDeleteSheet, setPendingDeleteSheet] = useState<{
     groupKey: string;
     sheetIndex: number;
@@ -1699,6 +1704,30 @@ export function CncTab({
     }
   }, [isQarnawiMode, sheetOrderKey]);
 
+  const endingBitBySheetKey = useMemo(() => {
+    const orderedKeys: string[] = [];
+    const cutBitsMm: number[] = [];
+    for (const grp of groups) {
+      for (const s of grp.sheets) {
+        if (!s.placed.length) continue;
+        const sk = `${grp.key}::${s.index}`;
+        const fallbackBit = resolveSheetCutParams(s, settings).bitMm;
+        const ord = partOrderBySheet[sk] ?? cncSheetPartOrder(s, [], margin);
+        const { explicitEdgePointsByPart: ep, explicitNodesByPart: nd } = resolveSheetStartOverridesFromProject(cncState, grp.key, s);
+        orderedKeys.push(sk);
+        cutBitsMm.push(
+          inferActualEndingCutBitMm(s, effectiveBaseProfile, margin, grooveDepth, ord, nd, jobToolOverrides, ep, fallbackBit),
+        );
+      }
+    }
+    const seq = resolveEndingBitForSheetSequence(cutBitsMm, effectiveBaseProfile);
+    const map = new Map<string, (typeof seq)[number]>();
+    orderedKeys.forEach((k, idx) => map.set(k, seq[idx]));
+    return map;
+  }, [groups, settings, effectiveBaseProfile, partOrderBySheet, margin, grooveDepth, cncState, jobToolOverrides]);
+
+  const activeClampEndingBit = sheetOrderKey ? endingBitBySheetKey.get(sheetOrderKey) : undefined;
+
   const screwHoles: CncSheetScrewHoleSpec[] = useMemo(() => {
     if (!placedSheet) return [];
     if (isQarnawiBottomClampMode) {
@@ -1709,7 +1738,11 @@ export function CncTab({
         basePartOrderForClamp,
         Math.max(5, activeSheetCutParams.gapMm),
         manualClampHolesForSheet,
-        { autoEnabled: qarnawiBottomClampHolesEnabled },
+        {
+          autoEnabled: qarnawiBottomClampHolesEnabled,
+          cutBitDiameterMm: activeSheetCutParams.bitMm,
+          endingBit: activeClampEndingBit,
+        },
       );
     }
     if (screwHolesEnabled && screwHoleToolNumber > 0) {
@@ -1740,6 +1773,8 @@ export function CncTab({
     screwHoleToolNumber,
     margin,
     activeSheetCutParams.gapMm,
+    activeSheetCutParams.bitMm,
+    activeClampEndingBit,
     origin,
     clampAxis,
     screwHoleDepth,
@@ -1825,17 +1860,20 @@ export function CncTab({
   const qarnawiBottomClampStatus = useMemo(() => {
     if (!isQarnawiBottomClampMode || !placedSheet) return null;
     const pilotDepth = clampPilotDepthForProfile(effectiveBaseProfile, placedSheet.material);
-    const toolLabel = isIzzatClampMode ? `T5 Ø${activeClampPilotDia}mm drill` : `T2 Ø${activeClampPilotDia}mm`;
-    if (!qarnawiPilotTool) {
+    const activeToolNum = activeClampEndingBit?.toolNumber ?? qarnawiPilotTool?.toolNumber;
+    const activeDrillDia = activeClampEndingBit?.diameter ?? activeClampPilotDia;
+    const sourceNote = activeClampEndingBit?.sourceLabel ? ` (${activeClampEndingBit.sourceLabel})` : "";
+    const toolLabel = activeToolNum != null ? `T${activeToolNum} Ø${activeDrillDia}mm` : `Ø4mm or Ø6mm cut bit`;
+    if (activeToolNum == null) {
       return {
         tone: "warn" as const,
-        text: `Enable ${toolLabel} in the tool rack to emit ${pilotDepth}mm clamp pilot plunges.`,
+        text: `Enable a Ø4mm or Ø6mm router bit in the tool rack to emit ${pilotDepth}mm direct-plunge clamp holes.`,
       };
     }
     if (placedSheet.thickness <= pilotDepth) {
       return {
         tone: "warn" as const,
-        text: `Sheet thickness (${placedSheet.thickness}mm) must exceed ${pilotDepth}mm pilot depth.`,
+        text: `Sheet thickness (${placedSheet.thickness}mm) must exceed ${pilotDepth}mm drill depth.`,
       };
     }
     if (screwHoles.length === 0) {
@@ -1843,50 +1881,31 @@ export function CncTab({
         tone: "warn" as const,
         text: hasManualClampHoles
           ? "Manual clamp override: 0 holes on this sheet. Click + Clamp Hole to add or Reset Clamps."
-          : `No free margin (≥${QARNAWI_CLAMP_MIN_CENTER_OFFSET}mm center offset from parts) directly below or left of the last-cut part on this sheet; no clamp pilot holes added.`,
+          : `No free margin (≥7mm bit gap from Ø10mm screw head) directly below or left of the last-cut part on this sheet; no clamp holes added.`,
       };
     }
-    const closeWarnings = screwHoles.filter((h) => h.warnCloseMm !== undefined);
-    if (closeWarnings.length > 0) {
-      const closestMm = Math.min(...closeWarnings.map((h) => h.warnCloseMm!));
+    const metricsList = screwHoles.map((h) =>
+      measureClampHeadClearance(placedSheet, margin, h.x, h.y, activeSheetCutParams.bitMm, h.markerDiameter ?? ATC_CLAMP_HOLE_DIAMETER),
+    );
+    const minHeadToPart = Math.min(...metricsList.map((m) => m.headToPartMm));
+    const minBitGap = Math.min(...metricsList.map((m) => m.bitEdgeGapMm));
+    const hasDanger = metricsList.some((m) => m.status === "danger");
+    const hasWarn = metricsList.some((m) => m.status === "warn");
+    const manualTag = hasManualClampHoles ? " (MANUAL)" : "";
+    if (hasDanger || hasWarn) {
       return {
         tone: "warn" as const,
-        text: `${screwHoles.length} clamp hole${screwHoles.length === 1 ? "" : "s"} (MANUAL) · ⚠ ${closeWarnings.length} closer than ${QARNAWI_CLAMP_MIN_CENTER_OFFSET}mm center offset (closest ${closestMm.toFixed(1)}mm — override allowed) · T${qarnawiPilotTool.toolNumber} Ø${activeClampPilotDia}mm × ${pilotDepth}mm.`,
+        text: `${screwHoles.length} clamp hole${screwHoles.length === 1 ? "" : "s"}${manualTag} · Head→Part min ${minHeadToPart.toFixed(1)}mm · Bit gap ${minBitGap.toFixed(1)}mm (target ≥7.0mm) · Ø${ATC_CLAMP_HOLE_DIAMETER}mm head · ${toolLabel} × ${pilotDepth}mm drill${sourceNote}.`,
       };
     }
-    const lastIdxCandidate =
-      basePartOrderForClamp.length > 0
-        ? basePartOrderForClamp[basePartOrderForClamp.length - 1]
-        : placedSheet.placed.length - 1;
-    const lastIdx =
-      Number.isInteger(lastIdxCandidate) && lastIdxCandidate >= 0 && lastIdxCandidate < placedSheet.placed.length
-        ? lastIdxCandidate
-        : placedSheet.placed.length - 1;
-    const lastPlaced = placedSheet.placed[lastIdx];
-    const markerRadius = ATC_CLAMP_HOLE_DIAMETER / 2;
     const isLeftSide = screwHoles.some((h) => h.side === "left");
-    const clearanceNote = (() => {
-      if (!lastPlaced || hasManualClampHoles) return "";
-      if (isLeftSide) {
-        const sampleX = screwHoles[0].x;
-        const fromEdgeMm = Math.max(0, Math.round(sampleX - markerRadius));
-        const fromPartMm = Math.max(0, Math.round(lastPlaced.x + margin - (sampleX + markerRadius)));
-        return ` · ${fromPartMm}mm from part / ${fromEdgeMm}mm from left edge`;
-      }
-      const sampleY = screwHoles[0].y;
-      const fromEdgeMm = Math.max(0, Math.round(sampleY - markerRadius));
-      const fromPartMm = Math.max(0, Math.round(lastPlaced.y + margin - (sampleY + markerRadius)));
-      return ` · ${fromPartMm}mm from part / ${fromEdgeMm}mm from bottom edge`;
-    })();
-    const manualTag = hasManualClampHoles ? " (MANUAL)" : "";
-    const phaseNote = isIzzatClampMode ? "in single T5 drill phase" : "plunge first (no pause)";
     return {
       tone: "ok" as const,
       text: isLeftSide
-        ? `${screwHoles.length} clamp holes${manualTag} centered left of last-cut part (≥${QARNAWI_CLAMP_MIN_CENTER_OFFSET}mm ctr, start cut snapped near holes)${clearanceNote} · Ø${ATC_CLAMP_HOLE_DIAMETER}mm marker · T${qarnawiPilotTool.toolNumber} Ø${activeClampPilotDia}mm × ${pilotDepth}mm ${phaseNote}.`
-        : `${screwHoles.length} clamp holes${manualTag} centered below last-cut part (≥${QARNAWI_CLAMP_MIN_CENTER_OFFSET}mm ctr)${clearanceNote} · Ø${ATC_CLAMP_HOLE_DIAMETER}mm marker · T${qarnawiPilotTool.toolNumber} Ø${activeClampPilotDia}mm × ${pilotDepth}mm ${phaseNote}.`,
+        ? `${screwHoles.length} clamp holes${manualTag} left · Head→Part min ${minHeadToPart.toFixed(1)}mm · Bit gap ${minBitGap.toFixed(1)}mm · Ø${ATC_CLAMP_HOLE_DIAMETER}mm head · ${toolLabel} × ${pilotDepth}mm direct plunge${sourceNote}.`
+        : `${screwHoles.length} clamp holes${manualTag} below · Head→Part min ${minHeadToPart.toFixed(1)}mm · Bit gap ${minBitGap.toFixed(1)}mm · Ø${ATC_CLAMP_HOLE_DIAMETER}mm head · ${toolLabel} × ${pilotDepth}mm direct plunge${sourceNote}.`,
     };
-  }, [isQarnawiBottomClampMode, isIzzatClampMode, activeClampPilotDia, effectiveBaseProfile, placedSheet, qarnawiPilotTool, screwHoles, basePartOrderForClamp, margin, hasManualClampHoles]);
+  }, [isQarnawiBottomClampMode, activeClampEndingBit, activeClampPilotDia, activeSheetCutParams.bitMm, effectiveBaseProfile, placedSheet, qarnawiPilotTool, screwHoles, margin, hasManualClampHoles]);
 
   const handleDeleteSpareKick = useCallback(
     (partIndex: number) => {
@@ -2479,15 +2498,6 @@ export function CncTab({
     }
     return count;
   }, [placedSheet, manualSheetPlacements]);
-
-  useEffect(() => {
-    if (!sheetExpanded) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setSheetExpanded(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [sheetExpanded]);
 
   const handleResetSheetMirror = useCallback(() => {
     if (!setManualSheetPlacements || !placedSheet) return;
@@ -3947,6 +3957,25 @@ export function CncTab({
       return;
     }
     if (!validationReport.canExport || !activeProgram) return;
+    if (workflowMode === "nesting" && placedSheet && generatedSheetCnc.moves?.length) {
+      const safety = analyzeToolpathSafety({
+        moves: generatedSheetCnc.moves,
+        sheetW: placedSheet.sheetW,
+        sheetH: placedSheet.sheetH,
+        thickness: placedSheet.thickness,
+        margin,
+        safeZ,
+        toolDiameter: activeSheetCutParams.bitMm,
+        screwHoles,
+      });
+      const critical = safety.findings.find(
+        (f) => f.severity === "error" && (f.kind === "clamp" || f.message.includes("spoilboard") || f.message.includes("may clip")),
+      );
+      if (critical) {
+        emitToast(`Export blocked — ${critical.message}`, "err");
+        return;
+      }
+    }
     const label =
       workflowMode === "point-to-point" && activePart
         ? `${activePart.cabName} · ${activePart.name}`
@@ -4064,6 +4093,7 @@ export function CncTab({
         const candIsQarnawiPilot =
           isClampPilotCapableProfile(sProfile) &&
           (qarnawiBottomClampHolesEnabled || (Array.isArray(candManualHoles) && candManualHoles.length > 0));
+        const candEndingBit = endingBitBySheetKey.get(candSheetKey);
         const candScrewHoles = candIsQarnawiPilot
           ? resolveSheetClampHoles(
               cand,
@@ -4072,7 +4102,11 @@ export function CncTab({
               candPartOrderForClamp,
               Math.max(5, sCutParams.gapMm),
               candManualHoles,
-              { autoEnabled: qarnawiBottomClampHolesEnabled },
+              {
+                autoEnabled: qarnawiBottomClampHolesEnabled,
+                cutBitDiameterMm: sCutParams.bitMm,
+                endingBit: candEndingBit,
+              },
             )
           : screwHolesEnabled && screwHoleToolNumber > 0
             ? cncSheetClampHoleLocations(cand, margin, ATC_CLAMP_HOLE_DIAMETER, Math.max(5, sCutParams.gapMm), origin, grpClampAxis).map(([x, y]) => ({
@@ -4103,6 +4137,7 @@ export function CncTab({
             screwHolePartClearance: Math.max(5, sCutParams.gapMm),
             toolNumber: postController === "artcam-atc" ? (sProfile.activeCutToolNumber || 4) : undefined,
             toolOverrides: effectiveOverrides,
+            expectedOrderLabel: candEndingBit?.sourceLabel,
           },
           grp.unplaced,
         );
@@ -4111,6 +4146,27 @@ export function CncTab({
           setBatchExportMessage(msg);
           emitToast(msg, "err");
           return;
+        }
+        if (res.moves?.length) {
+          const batchSafety = analyzeToolpathSafety({
+            moves: res.moves,
+            sheetW: cand.sheetW,
+            sheetH: cand.sheetH,
+            thickness: cand.thickness,
+            margin,
+            safeZ,
+            toolDiameter: sCutParams.bitMm,
+            screwHoles: candScrewHoles,
+          });
+          const critical = batchSafety.findings.find(
+            (f) => f.severity === "error" && (f.kind === "clamp" || f.message.includes("spoilboard") || f.message.includes("may clip")),
+          );
+          if (critical) {
+            const msg = `Export blocked on ${formatCncSheetLabel(settings, s, s.index)}: ${critical.message}`;
+            setBatchExportMessage(msg);
+            emitToast(msg, "err");
+            return;
+          }
         }
         const bitTag = sTooling.cutTool?.diameter
           ? `BIT${Number(sTooling.cutTool.diameter.toFixed(1))}`
@@ -4387,7 +4443,7 @@ export function CncTab({
     >
       {/* Studio Command Header */}
       {!immersiveSimActive && (
-      <div className="shrink-0 border-b border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#1a1714] px-3 py-2 space-y-1.5">
+      <div className="shrink-0 border-b border-stone-200/90 dark:border-white/[0.08] bg-white dark:bg-[#1a1714] px-3 py-1.5 space-y-1">
         <div className="flex flex-wrap items-center justify-between gap-2">
           {/* Left: Workflow Mode + Undo/Redo */}
           <div className="flex items-center gap-1.5 shrink-0">
@@ -4462,7 +4518,7 @@ export function CncTab({
                     setDragPreview(null);
                     setRunId((r) => r + 1);
                   }}
-                  className="ml-0.5 rounded-[3px] bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900 hover:bg-amber-500/30 disabled:opacity-50 dark:text-amber-100 cursor-pointer"
+                  className="ml-0.5 rounded-[3px] bg-amber-500/20 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-500/30 disabled:opacity-50 dark:text-amber-100 cursor-pointer"
                   title="Explicitly re-nest with current parts and settings"
                 >
                   Re-nest
@@ -4477,13 +4533,13 @@ export function CncTab({
                 aria-expanded={toolsMenuOpen}
                 title="Machine setup, ATC tools, presets, standards & sheet actions"
               >
-                <Wrench size={12} /> Tools <ChevronDown size={11} />
+                <Wrench size={12} /> {t("cnc.tools")} <ChevronDown size={11} />
               </Btn>
               {toolsMenuOpen && (
-                <div className="absolute right-0 mt-1 w-60 rounded-md border border-stone-300 dark:border-white/[0.14] bg-white dark:bg-[#1e1b18] p-1.5 shadow-xl z-50 space-y-1">
+                <div className="absolute end-0 mt-1 w-60 rounded-md border border-stone-300 dark:border-white/[0.14] bg-white dark:bg-ink-850 p-1.5 shadow-xl z-50 space-y-1">
                   {projectGroups.length > 0 && (
                     <div className="px-1.5 pb-1.5 border-b border-stone-200 dark:border-white/[0.08]">
-                      <label className="block text-[10px] font-semibold text-ink-400 mb-1">
+                      <label className="block text-[11px] font-semibold text-ink-400 mb-1">
                         Project group
                       </label>
                       <select
@@ -4685,15 +4741,16 @@ export function CncTab({
               )}
               <button
                 type="button"
+                aria-pressed={isFullscreen}
                 onClick={toggleFullBoard}
                 className={`inline-flex items-center gap-1 rounded-[3px] px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap shrink-0 transition-colors ${
                   isFullscreen
-                    ? "bg-white dark:bg-[#23201b] text-sky-700 dark:text-sky-300 shadow-xs"
+                    ? "bg-white dark:bg-ink-800 text-sky-700 dark:text-sky-300 shadow-xs"
                     : "text-ink-300 hover:text-ink-100"
                 }`}
                 title={isFullscreen ? "Show top bar (F / Esc)" : "Fullscreen — hide only the top bar (F)"}
               >
-                {isFullscreen ? <><Minimize2 size={11} /> Exit Full</> : <><Maximize2 size={11} /> Full</>}
+                {isFullscreen ? <><Minimize2 size={11} /> {t("fullscreen.exit")}</> : <><Maximize2 size={11} /> {t("fullscreen.enter")}</>}
               </button>
             </div>
             )}
@@ -4740,7 +4797,7 @@ export function CncTab({
                         }`}
                       >
                         <span>{item.label}</span>
-                        <span className={`font-mono text-[9.5px] tabular-nums ${isActive ? "text-sky-50/90 dark:text-stone-900/75" : "text-ink-400"}`}>
+                        <span className={`font-mono text-[11px] tabular-nums ${isActive ? "text-sky-50/90 dark:text-stone-900/75" : "text-ink-400"}`}>
                           {item.thk}mm · {sheetCount}sh ({partTotal}p)
                         </span>
                       </button>
@@ -4748,7 +4805,7 @@ export function CncTab({
                   })}
                 </div>
                 <span
-                  className="font-mono text-[10px] tabular-nums text-ink-400 whitespace-nowrap shrink-0"
+                  className="font-mono text-[11px] tabular-nums text-ink-400 whitespace-nowrap shrink-0"
                   title="Total sheets across all cuttable materials"
                 >
                   Total {totalProjectSheets} sheets
@@ -4762,7 +4819,7 @@ export function CncTab({
 
               {activeGroup && (activeGroup.material === "plywood" || activeGroup.material === "mdf" || activeGroup.material === "back") && (
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="text-[10px] text-ink-400 whitespace-nowrap">Stock</span>
+                  <span className="text-[11px] text-ink-400 whitespace-nowrap">Stock</span>
                   <div className="inline-flex items-center rounded-[5px] border border-stone-200 dark:border-white/[0.09] bg-stone-50 dark:bg-black/20 p-0.5 gap-0.5">
                     {(activeGroup.material === "mdf"
                       ? [
@@ -4784,7 +4841,7 @@ export function CncTab({
                           key={preset.label}
                           type="button"
                           onClick={() => handleApplyMaterialSheetPreset(activeMat, preset.w, preset.h)}
-                          className={`rounded-[3px] px-2 py-0.5 font-mono text-[9.5px] tabular-nums whitespace-nowrap shrink-0 transition-colors ${
+                          className={`rounded-[3px] px-2 py-0.5 font-mono text-[11px] tabular-nums whitespace-nowrap shrink-0 transition-colors ${
                             isPresetActive
                               ? "bg-white dark:bg-[#2a251f] text-sky-700 dark:text-sky-300 font-semibold shadow-xs ring-1 ring-sky-500/30"
                               : "text-ink-400 hover:text-ink-100"
@@ -4817,7 +4874,7 @@ export function CncTab({
                     return (
                       <>
                         {/* Cut-Bit Mode Toggle */}
-                        <div className="inline-flex items-center rounded-[4px] border border-stone-200 dark:border-white/[0.08] bg-stone-50 dark:bg-black/25 p-0.5 text-[10px]" role="group" aria-label="Cut bit mode" title="Auto (4/6mm) nests both bits and picks the fewest sheets (6mm on a tie)">
+                        <div className="inline-flex items-center rounded-[4px] border border-stone-200 dark:border-white/[0.08] bg-stone-50 dark:bg-black/25 p-0.5 text-[11px]" role="group" aria-label="Cut bit mode" title="Auto (4/6mm) nests both bits and picks the fewest sheets (6mm on a tie)">
                           {([
                             { id: "auto-from-gap", label: "Auto (4/6mm)" },
                             { id: "force-4mm", label: "4mm" },
@@ -4865,10 +4922,10 @@ export function CncTab({
                           ))}
                         </div>
 
-                        <label className="inline-flex items-center gap-1 text-[10px] text-ink-400">
+                        <label className="inline-flex items-center gap-1 text-[11px] text-ink-400">
                           <span className="whitespace-nowrap">Outer cut</span>
                           <select
-                            className="inp !w-auto !py-0.5 !px-1.5 !pr-5 font-mono text-[10px]"
+                            className="inp !w-auto !py-0.5 !px-1.5 !pr-5 font-mono text-[11px]"
                             value={resolvedTooling.cutTool?.toolNumber ?? profile.activeCutToolNumber}
                             onChange={(e) => handleQuickMainToolChange(Number(e.target.value))}
                             aria-label="Outer Cut ATC Tool"
@@ -4880,10 +4937,10 @@ export function CncTab({
                             ))}
                           </select>
                         </label>
-                        <label className="inline-flex items-center gap-1 text-[10px] text-ink-400" title={`Auto rules: ≤6mm → 4mm (T${resolvedTooling.holeTool?.toolNumber ?? 2}), >6–12mm incl. Ø8mm MDF bores → 6mm (T${resolvedTooling.linearGrooveTool?.toolNumber ?? 6}), Ø35mm hinge cup → T${resolvedTooling.hingeTool?.toolNumber ?? 15}`}>
+                        <label className="inline-flex items-center gap-1 text-[11px] text-ink-400" title={`Auto rules: ≤6mm → 4mm (T${resolvedTooling.holeTool?.toolNumber ?? 2}), >6–12mm incl. Ø8mm MDF bores → 6mm (T${resolvedTooling.linearGrooveTool?.toolNumber ?? 6}), Ø35mm hinge cup → T${resolvedTooling.hingeTool?.toolNumber ?? 15}`}>
                           <span className="whitespace-nowrap">Holes</span>
                           <select
-                            className="inp !w-auto !py-0.5 !px-1.5 !pr-5 font-mono text-[10px]"
+                            className="inp !w-auto !py-0.5 !px-1.5 !pr-5 font-mono text-[11px]"
                             value={settings.cncSimulation.holeToolNumber ?? ""}
                             onChange={(e) => {
                               const v = e.target.value ? Number(e.target.value) : undefined;
@@ -4901,10 +4958,10 @@ export function CncTab({
                             ))}
                           </select>
                         </label>
-                        <label className="inline-flex items-center gap-1 text-[10px] text-ink-400" title="Auto rules: grooves ≤6mm → 4mm, grooves >6mm → 6mm">
+                        <label className="inline-flex items-center gap-1 text-[11px] text-ink-400" title="Auto rules: grooves ≤6mm → 4mm, grooves >6mm → 6mm">
                           <span className="whitespace-nowrap">Groove</span>
                           <select
-                            className="inp !w-auto !py-0.5 !px-1.5 !pr-5 font-mono text-[10px]"
+                            className="inp !w-auto !py-0.5 !px-1.5 !pr-5 font-mono text-[11px]"
                             value={settings.cncSimulation.drawerGrooveToolNumber ?? ""}
                             onChange={(e) => {
                               const v = e.target.value ? Number(e.target.value) : undefined;
@@ -4922,10 +4979,10 @@ export function CncTab({
                             ))}
                           </select>
                         </label>
-                        <label className="inline-flex items-center gap-1 text-[10px] text-ink-400" title="Auto rules: linear side slots & >6mm back grooves → 6mm (T6); back grooves ≤6mm → 4mm">
+                        <label className="inline-flex items-center gap-1 text-[11px] text-ink-400" title="Auto rules: linear side slots & >6mm back grooves → 6mm (T6); back grooves ≤6mm → 4mm">
                           <span className="whitespace-nowrap">Linear</span>
                           <select
-                            className="inp !w-auto !py-0.5 !px-1.5 !pr-5 font-mono text-[10px]"
+                            className="inp !w-auto !py-0.5 !px-1.5 !pr-5 font-mono text-[11px]"
                             value={settings.cncSimulation.linearGrooveToolNumber ?? ""}
                             onChange={(e) => {
                               const v = e.target.value ? Number(e.target.value) : undefined;
@@ -4944,7 +5001,7 @@ export function CncTab({
                           </select>
                         </label>
                         <label
-                          className="inline-flex items-center gap-1.5 text-[10px] text-ink-300 cursor-pointer select-none px-1.5 py-0.5 rounded border border-ink-700/60 bg-surface-2/60 hover:border-cyan-500/40"
+                          className="inline-flex items-center gap-1.5 text-[11px] text-ink-300 cursor-pointer select-none px-1.5 py-0.5 rounded border border-ink-700/60 bg-surface-2/60 hover:border-cyan-500/40"
                           title="When cutting a sheet with a 6mm bit, parts with shortest side ≤ 120mm automatically switch to the 4mm flat router. Holes and grooves run first, then outer profiles follow arrange-number order (e.g., 6 → 4 → 6). The gap between parts must always exceed the largest bit diameter (> 6mm on 6mm sheets, > 4mm on 4mm sheets)."
                         >
                           <input
@@ -4965,7 +5022,7 @@ export function CncTab({
                           const gapSafe = minGapMm >= cutDiaMm - 0.001;
                           return (
                             <span
-                              className={`inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border whitespace-nowrap ${
+                              className={`inline-flex items-center gap-1 text-[11px] font-mono px-1.5 py-0.5 rounded border whitespace-nowrap ${
                                 gapSafe
                                   ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
                                   : "border-rose-500/60 bg-rose-500/15 text-rose-300 font-semibold"
@@ -4995,7 +5052,7 @@ export function CncTab({
                                 cutBitMode: "auto-from-gap",
                               })
                             }
-                            className="px-1.5 py-0.5 rounded-[3px] text-[10px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 whitespace-nowrap"
+                            className="px-1.5 py-0.5 rounded-[3px] text-[11px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25 whitespace-nowrap"
                             title="Clear manual overrides and restore automatic 4mm / 6mm / T15 (35mm) rules"
                           >
                             Reset Auto
@@ -5003,13 +5060,13 @@ export function CncTab({
                         )}
 
                         <span className="hidden sm:inline h-3.5 w-px bg-stone-200 dark:bg-white/[0.08]" aria-hidden />
-                        <label className="inline-flex items-center gap-1 text-[10px] text-ink-400" title="Auto-set to Bit Ø + 0.01mm when cut bit changes">
+                        <label className="inline-flex items-center gap-1 text-[11px] text-ink-400" title="Auto-set to Bit Ø + 0.01mm when cut bit changes">
                           <span className="whitespace-nowrap">Gap</span>
                           <input
                             type="number"
                             step="0.01"
                             min="0"
-                            className="inp !w-[54px] !py-0.5 !px-1.5 font-mono text-[10px] tabular-nums text-right"
+                            className="inp !w-[54px] !py-0.5 !px-1.5 font-mono text-[11px] tabular-nums text-right"
                             value={settings.partClearance}
                             onChange={(e) => {
                               const v = Math.max(0, Number(e.target.value) || 0);
@@ -5017,52 +5074,52 @@ export function CncTab({
                             }}
                           />
                         </label>
-                        <label className="inline-flex items-center gap-1 text-[10px] text-ink-400" title={`Equal Z passes: ${stockThk}mm ÷ ${passDepths.length} = ${passSize.toFixed(2)}mm each`}>
+                        <label className="inline-flex items-center gap-1 text-[11px] text-ink-400" title={`Equal Z passes: ${stockThk}mm ÷ ${passDepths.length} = ${passSize.toFixed(2)}mm each`}>
                           <span className="whitespace-nowrap">Step</span>
                           <input
                             type="number"
                             step="0.5"
                             min="0.5"
-                            className="inp !w-[48px] !py-0.5 !px-1.5 font-mono text-[10px] tabular-nums text-right"
+                            className="inp !w-[48px] !py-0.5 !px-1.5 font-mono text-[11px] tabular-nums text-right"
                             value={curStepDown}
                             onChange={(e) => {
                               const v = Number(e.target.value);
                               if (Number.isFinite(v) && v > 0) handleQuickActiveToolPatch({ maxStepDown: v });
                             }}
                           />
-                          <span className="font-mono text-[9.5px] tabular-nums text-sky-700 dark:text-sky-300 whitespace-nowrap">
+                          <span className="font-mono text-[11px] tabular-nums text-sky-700 dark:text-sky-300 whitespace-nowrap">
                             {passDepths.length}×{passSize.toFixed(2)}
                           </span>
                         </label>
-                        <label className="inline-flex items-center gap-1 text-[10px] text-ink-400" title="Groove area-clearance depth">
+                        <label className="inline-flex items-center gap-1 text-[11px] text-ink-400" title="Groove area-clearance depth">
                           <span className="whitespace-nowrap">Groove</span>
                           <input
                             type="number"
                             step="0.5"
                             min="0.5"
-                            className="inp !w-[44px] !py-0.5 !px-1.5 font-mono text-[10px] tabular-nums text-right"
+                            className="inp !w-[44px] !py-0.5 !px-1.5 font-mono text-[11px] tabular-nums text-right"
                             value={grooveDepth}
                             onChange={(e) => setGrooveDepth(Math.max(0.1, Number(e.target.value) || 0.1))}
                           />
                         </label>
-                        <label className="inline-flex items-center gap-1 text-[10px] text-ink-400" title="Safe rapid retract height">
+                        <label className="inline-flex items-center gap-1 text-[11px] text-ink-400" title="Safe rapid retract height">
                           <span className="whitespace-nowrap">SafeZ</span>
                           <input
                             type="number"
                             step="1"
                             min="1"
-                            className="inp !w-[44px] !py-0.5 !px-1.5 font-mono text-[10px] tabular-nums text-right"
+                            className="inp !w-[44px] !py-0.5 !px-1.5 font-mono text-[11px] tabular-nums text-right"
                             value={safeZ}
                             onChange={(e) => setSafeZ(Math.max(1, Number(e.target.value) || 1))}
                           />
                         </label>
-                        <label className="inline-flex items-center gap-1 text-[10px] text-ink-400" title={`Cutting feed rate (mm/min, minimum ${curMinFeed})`}>
+                        <label className="inline-flex items-center gap-1 text-[11px] text-ink-400" title={`Cutting feed rate (mm/min, minimum ${curMinFeed})`}>
                           <span className="whitespace-nowrap">Feed</span>
                           <input
                             type="number"
                             step="100"
                             min={curMinFeed}
-                            className="inp !w-[58px] !py-0.5 !px-1.5 font-mono text-[10px] tabular-nums text-right"
+                            className="inp !w-[58px] !py-0.5 !px-1.5 font-mono text-[11px] tabular-nums text-right"
                             value={Math.max(curMinFeed, curFeed)}
                             onChange={(e) => {
                               const v = Number(e.target.value);
@@ -5074,13 +5131,13 @@ export function CncTab({
                             }}
                           />
                         </label>
-                        <label className="inline-flex items-center gap-1 text-[10px] text-ink-400" title={`Plunge rate (mm/min, minimum ${MIN_CNC_PLUNGE_RATE})`}>
+                        <label className="inline-flex items-center gap-1 text-[11px] text-ink-400" title={`Plunge rate (mm/min, minimum ${MIN_CNC_PLUNGE_RATE})`}>
                           <span className="whitespace-nowrap">Plunge</span>
                           <input
                             type="number"
                             step="100"
                             min={MIN_CNC_PLUNGE_RATE}
-                            className="inp !w-[54px] !py-0.5 !px-1.5 font-mono text-[10px] tabular-nums text-right"
+                            className="inp !w-[54px] !py-0.5 !px-1.5 font-mono text-[11px] tabular-nums text-right"
                             value={Math.max(MIN_CNC_PLUNGE_RATE, activeCutTool?.plungeRate ?? profile.plungeRate ?? MIN_CNC_PLUNGE_RATE)}
                             onChange={(e) => {
                               const v = Number(e.target.value);
@@ -5096,14 +5153,14 @@ export function CncTab({
                         {/* Live ATC Sequence Strip */}
                         {phaseSummary.phases.length > 0 && (
                           <span
-                            className="inline-flex items-center gap-1 rounded-[4px] border border-emerald-500/35 bg-emerald-50/70 dark:bg-emerald-400/[0.08] px-2 py-0.5 font-mono text-[9.5px] text-emerald-800 dark:text-emerald-200 whitespace-nowrap"
+                            className="inline-flex items-center gap-1 rounded-[4px] border border-emerald-500/35 bg-emerald-50/70 dark:bg-emerald-400/[0.08] px-2 py-0.5 font-mono text-[11px] text-emerald-800 dark:text-emerald-200 whitespace-nowrap"
                             title="Strict machining order: 1. Holes → 2. Drawer Grooves → 3. Linear / Back Grooves → 4. Cut Parts"
                           >
                             {phaseSummary.phases.map((ph, idx) => (
                               <span key={`${ph.toolNumber}-${idx}`} className="inline-flex items-center gap-1">
                                 {idx > 0 && <span className="text-ink-400">→</span>}
                                 {ph.stages.length > 0 && (
-                                  <span className="font-sans text-[9.5px] opacity-85">{ph.stages.join(" → ")}</span>
+                                  <span className="font-sans text-[11px] opacity-85">{ph.stages.join(" → ")}</span>
                                 )}
                                 <strong className="font-semibold">(T{ph.toolNumber}</strong>
                                 <span className="opacity-75">Ø{ph.diameterMm})</span>
@@ -5119,7 +5176,7 @@ export function CncTab({
                   })()}
                 </div>
                 <span
-                  className="font-mono text-[10px] tabular-nums text-ink-400 whitespace-nowrap shrink-0"
+                  className="font-mono text-[11px] tabular-nums text-ink-400 whitespace-nowrap shrink-0"
                   title="Bottom Z0 (table/spoilboard) is locked so the final through-cut always lands at Z0.0000"
                 >
                   Z0 Datum <strong className="font-semibold text-sky-700 dark:text-sky-300">Bottom 0.0000</strong>
@@ -5380,11 +5437,11 @@ export function CncTab({
       ) : (
       /* MAIN 3-COLUMN WORKSPACE: LEFT TREE | CENTER VIEWPORT | RIGHT INSPECTOR */
       <div className="flex flex-1 min-h-0 flex-col lg:flex-row lg:overflow-hidden">
-        {!leftOpen && !sheetExpanded && (
+        {!leftOpen && (
           <button
             type="button"
             onClick={() => setLeftOpen(true)}
-            className="hidden lg:flex w-7 shrink-0 flex-col items-center justify-center gap-2 border-r border-stone-200/90 dark:border-white/[0.08] bg-[#f8f5ef] dark:bg-[#1a1714] text-[10px] font-medium tracking-wide text-ink-400 hover:bg-sky-500/[0.08] hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
+            className="hidden lg:flex w-7 shrink-0 flex-col items-center justify-center gap-2 border-r border-stone-200/90 dark:border-white/[0.08] bg-[#f8f5ef] dark:bg-[#1a1714] text-[11px] font-medium tracking-wide text-ink-400 hover:bg-sky-500/[0.08] hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
             title="Expand Parts & Sheets Tree"
             aria-label="Expand Parts & Sheets Tree"
           >
@@ -5392,7 +5449,7 @@ export function CncTab({
             <span className="[writing-mode:vertical-rl] rotate-180 whitespace-nowrap">Parts &amp; Sheets</span>
           </button>
         )}
-        {leftOpen && !sheetExpanded && (
+        {leftOpen && (
           <>
             <div
               style={{ "--cnc-left-w": `${leftWidth}px` } as React.CSSProperties}
@@ -5646,7 +5703,7 @@ export function CncTab({
                 sheetManualCount={activeSheetManualCount}
                 isFrozen={activeSheetIsFrozen}
                 isCut={activeSheetIsCut}
-                isExpanded={sheetExpanded}
+                isExpanded={isFullscreen}
                 canShiftAny={activeSheetShiftSlack.slackRight > 0.01 || activeSheetShiftSlack.slackTop > 0.01}
                 onChangeCutBit={handleChangeSheetCutBit}
                 onFixDrawerGrooves={setManualSheetPlacements ? handleFixDrawerGrooves : undefined}
@@ -5673,7 +5730,6 @@ export function CncTab({
                 onRenestSheet={handleRenestSingleSheet}
                 onRequestDeleteSheet={handleRequestDeleteSheet}
                 onToggleCut={activeSheetKey ? () => handleToggleSheetCut(activeSheetKey) : undefined}
-                onToggleExpand={() => setSheetExpanded((v) => !v)}
                 onHoverMirrorAxis={setMirrorPreviewAxis}
               />
             ) : undefined
@@ -5766,7 +5822,7 @@ export function CncTab({
           previewTruthLabel={useSimBackplot ? "G-Code Verified" : "CAM Preview"}
           leftRailTop={
             <div className="space-y-1">
-              <div className="text-[9.5px] font-semibold text-ink-400 px-0.5">Steps</div>
+              <div className="text-[11px] font-semibold text-ink-400 px-0.5">Steps</div>
               <div className="flex flex-wrap lg:flex-col gap-1">
                 {CNC_PRIMARY_STEPS.map((s) => {
                   const active = step === s.id;
@@ -5793,7 +5849,7 @@ export function CncTab({
               <button
                 type="button"
                 onClick={() => setShowSimParams(true)}
-                className="w-full rounded-[4px] border border-stone-200 dark:border-white/[0.09] px-2 py-1 text-[10px] font-medium text-ink-300 hover:bg-stone-100 dark:hover:bg-white/[0.05] hover:text-ink-100 transition-colors"
+                className="w-full rounded-[4px] border border-stone-200 dark:border-white/[0.09] px-2 py-1 text-[11px] font-medium text-ink-300 hover:bg-stone-100 dark:hover:bg-white/[0.05] hover:text-ink-100 transition-colors"
                 title="Show top header, sheet size presets & cutting parameters"
               >
                 Show Top Bar
@@ -5803,7 +5859,7 @@ export function CncTab({
           rightRailExtra={
             <div className="space-y-1.5">
               <div className="space-y-1">
-                <div className="text-[9.5px] font-semibold text-ink-400 px-0.5">Materials</div>
+                <div className="text-[11px] font-semibold text-ink-400 px-0.5">Materials</div>
                 <div className="flex flex-wrap lg:flex-col gap-1">
                   {([
                     { mat: "plywood" as const, label: "Plywood" },
@@ -5819,7 +5875,7 @@ export function CncTab({
                         type="button"
                         disabled={!matching.length}
                         onClick={() => handleJumpToMaterial(item.mat)}
-                        className={`inline-flex items-center justify-between gap-1 rounded-[4px] px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                        className={`inline-flex items-center justify-between gap-1 rounded-[4px] px-2 py-0.5 text-[11px] font-semibold transition-colors ${
                           isActive
                             ? "bg-sky-600 text-white dark:bg-sky-400 dark:text-stone-950"
                             : matching.length
@@ -5828,23 +5884,23 @@ export function CncTab({
                         }`}
                       >
                         <span>{item.label}</span>
-                        <span className="font-mono text-[9px] tabular-nums opacity-80">{sheetCount}sh</span>
+                        <span className="font-mono text-[11px] tabular-nums opacity-80">{sheetCount}sh</span>
                       </button>
                     );
                   })}
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-1 pt-0.5">
-                <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[9.5px]" onClick={() => setLeftOpen(true)}>
+                <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[11px]" onClick={() => setLeftOpen(true)}>
                   Parts
                 </Btn>
-                <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[9.5px]" onClick={() => setRightOpen(true)}>
+                <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[11px]" onClick={() => setRightOpen(true)}>
                   Inspector
                 </Btn>
-                <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[9.5px]" onClick={() => setMachineModalOpen(true)}>
+                <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[11px]" onClick={() => setMachineModalOpen(true)}>
                   Machine
                 </Btn>
-                <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[9.5px]" onClick={() => setToolModalOpen(true)}>
+                <Btn size="sm" variant="ghost" className="justify-center !py-0.5 !px-1 text-[11px]" onClick={() => setToolModalOpen(true)}>
                   Tools
                 </Btn>
               </div>
@@ -5852,7 +5908,7 @@ export function CncTab({
                 <Btn
                   size="sm"
                   variant="default"
-                  className="w-full justify-center !py-0.5 text-[9.5px]"
+                  className="w-full justify-center !py-0.5 text-[11px]"
                   onClick={handleRestoreSpareKicks}
                   title="Restore previously removed extra toe kicks"
                 >
@@ -5862,7 +5918,7 @@ export function CncTab({
               <Btn
                 size="sm"
                 variant="ok"
-                className="w-full justify-center !py-1 text-[10px]"
+                className="w-full justify-center !py-1 text-[11px]"
                 disabled={!validationReport.canExport || !activeProgram}
                 onClick={() => {
                   if (!acknowledged || !rpmVerified) {
@@ -5879,11 +5935,11 @@ export function CncTab({
           }
         />
 
-        {!rightOpen && !sheetExpanded && (
+        {!rightOpen && (
           <button
             type="button"
             onClick={() => setRightOpen(true)}
-            className="hidden lg:flex w-7 shrink-0 flex-col items-center justify-center gap-2 border-l border-stone-200/90 dark:border-white/[0.08] bg-[#f8f5ef] dark:bg-[#1a1714] text-[10px] font-medium tracking-wide text-ink-400 hover:bg-sky-500/[0.08] hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
+            className="hidden lg:flex w-7 shrink-0 flex-col items-center justify-center gap-2 border-l border-stone-200/90 dark:border-white/[0.08] bg-[#f8f5ef] dark:bg-[#1a1714] text-[11px] font-medium tracking-wide text-ink-400 hover:bg-sky-500/[0.08] hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
             title="Expand Setup, Inspector & Export Drawer"
             aria-label="Expand Setup, Inspector & Export Drawer"
           >
@@ -5891,7 +5947,7 @@ export function CncTab({
             <span className="[writing-mode:vertical-rl] whitespace-nowrap">Setup &amp; Export</span>
           </button>
         )}
-        {rightOpen && !sheetExpanded && (
+        {rightOpen && (
           <>
             <div
               className="hidden lg:block w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-sky-500/40 transition-colors"
@@ -6278,7 +6334,7 @@ export function CncTab({
       />
       {pendingDeleteSheet && (
         <div
-          className="fixed inset-0 z-[150] flex items-center justify-center bg-black/55 backdrop-blur-[1px] p-4"
+          className="fixed inset-0 z-[1100] flex items-center justify-center bg-black/55 backdrop-blur-[1px] p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="delete-sheet-modal-title"

@@ -41,17 +41,17 @@ export function WorkshopAuditModal({
 
   return (
     <div
-      className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[1100] flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[1px]"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl rounded-lg border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#0d1626] shadow-2xl overflow-hidden"
+        className="w-full max-w-2xl rounded-lg border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-850 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="workshop-audit-title"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#101a2c] px-4 py-3">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-ink-800 px-4 py-3">
           <div className="min-w-0">
             <h2 id="workshop-audit-title" className="flex items-center gap-2 text-sm font-semibold text-ink-100">
               {report.blocking > 0 ? (
@@ -137,7 +137,7 @@ export function WorkshopAuditModal({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#101a2c] px-4 py-2.5">
+        <div className="flex items-center justify-between gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-ink-800 px-4 py-2.5">
           <span className="text-[11px] text-ink-400">
             {canProceed
               ? report.warnings > 0

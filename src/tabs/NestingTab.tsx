@@ -2765,7 +2765,7 @@ export function NestingTab({
     }
   };
   return (
-    <div className="cad-pane flex flex-1 min-h-0 flex-col lg:overflow-hidden bg-ink-900 dark:bg-[#0b121e]">
+    <div className="cad-pane flex flex-1 min-h-0 flex-col lg:overflow-hidden bg-ink-900 dark:bg-ink-850">
       {/* Header bar — clean & airy */}
       <div className="cad-pane-header shrink-0 flex-wrap gap-3 !px-4 !py-2.5">
         <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
@@ -3689,7 +3689,7 @@ export function NestingTab({
         return (
           <div
             id="nest-remnant-suggest"
-            className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.07] bg-slate-50/80 dark:bg-[#0b1424] px-4 py-1.5 text-[11.5px] text-ink-300"
+            className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.07] bg-slate-50/80 dark:bg-ink-850 px-4 py-1.5 text-[11.5px] text-ink-300"
           >
             <span className="tabular-nums">
               <strong className="text-ink-100">Remnants:</strong>{" "}
@@ -3791,7 +3791,7 @@ export function NestingTab({
       )}
 
       {(cutState.frozenSheets.length > 0 || cutState.stagedCutKeys.length > 0 || liveCutDiff.warnings.length > 0) && (
-        <div className="shrink-0 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-[#09101a] px-3 py-2">
+        <div className="shrink-0 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-ink-900 px-3 py-2">
           <CutStatusSummaryPanel
             summaries={cutStatusSummaries}
             frozenSheetCount={cutState.frozenSheets.length}
@@ -3803,7 +3803,7 @@ export function NestingTab({
 
       {/* Live solver progress strip — visible when running, searching, printing error, or Options expanded */}
       {(prog.running || printError || Boolean(partTarget && targetSheetKey) || showOptions) && (
-        <div className="shrink-0 flex items-center gap-3 border-b border-slate-200 dark:border-white/[0.07] bg-slate-50/70 dark:bg-[#09101a] px-4 py-1.5">
+        <div className="shrink-0 flex items-center gap-3 border-b border-slate-200 dark:border-white/[0.07] bg-slate-50/70 dark:bg-ink-900 px-4 py-1.5">
           <div className="h-1.5 w-36 sm:w-48 overflow-hidden rounded-[2px] bg-slate-200 dark:bg-ink-700 shrink-0">
             <div
               className={`h-full transition-all duration-300 ${prog.running ? "bg-sky-500" : "bg-teal-500"}`}
@@ -4369,13 +4369,13 @@ export function NestingTab({
       {/* Docked Workspace Split: Foldable Left Summary/Offcuts | Roomy Right Sheets Canvas */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row lg:overflow-hidden">
         {!summaryOpen ? (
-          <aside className="shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#09101a] flex lg:flex-col items-center justify-between lg:justify-start gap-2 px-4 py-2 lg:w-11 lg:px-1.5 lg:py-3">
+          <aside className="shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-white/[0.08] bg-slate-50/80 dark:bg-ink-900 flex lg:flex-col items-center justify-between lg:justify-start gap-2 px-4 py-2 lg:w-11 lg:px-1.5 lg:py-3">
             <button
               type="button"
               onClick={() => setSummaryOpenPersist(true)}
               aria-label="Expand Batch Summary and Offcuts"
               title="Expand Batch Summary & Offcuts"
-              className="inline-flex items-center gap-2 rounded-[5px] border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0f1826] px-2.5 py-1.5 lg:px-1.5 lg:py-2 text-[11.5px] font-semibold text-ink-200 hover:border-sky-500/60 hover:text-sky-700 dark:hover:text-sky-300 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-[5px] border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-ink-850 px-2.5 py-1.5 lg:px-1.5 lg:py-2 text-[11.5px] font-semibold text-ink-200 hover:border-sky-500/60 hover:text-sky-700 dark:hover:text-sky-300 transition-colors cursor-pointer"
             >
               <PanelLeftOpen size={14} className="shrink-0 text-sky-600 dark:text-sky-400" />
               <span className="lg:hidden">Batch Summary &amp; Offcuts ({sheetsTotal} sh · {(avgUtil * 100).toFixed(1)}%)</span>
@@ -4389,7 +4389,7 @@ export function NestingTab({
             </button>
           </aside>
         ) : (
-        <aside className="lg:w-[320px] xl:w-[350px] shrink-0 lg:min-h-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-white/[0.08] bg-slate-50/50 dark:bg-[#09101a] lg:overflow-y-auto overscroll-contain">
+        <aside className="lg:w-[320px] xl:w-[350px] shrink-0 lg:min-h-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-white/[0.08] bg-slate-50/50 dark:bg-ink-900 lg:overflow-y-auto overscroll-contain">
           <div className="cad-pane-header !px-3.5 !py-2.5">
             <span className="flex items-center gap-1.5 min-w-0">
               <span className="truncate">Batch Summary &amp; Offcuts</span>
@@ -4412,7 +4412,7 @@ export function NestingTab({
                 onClick={() => setSummaryOpenPersist(false)}
                 aria-label="Fold Batch Summary and Offcuts"
                 title="Fold Batch Summary & Offcuts to give more space to sheets"
-                className="inline-flex h-6 items-center gap-1 rounded-[4px] border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0f1826] px-1.5 text-[10.5px] font-medium text-ink-300 hover:border-sky-500/60 hover:text-sky-700 dark:hover:text-sky-300 transition-colors cursor-pointer"
+                className="inline-flex h-6 items-center gap-1 rounded-[4px] border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-ink-850 px-1.5 text-[10.5px] font-medium text-ink-300 hover:border-sky-500/60 hover:text-sky-700 dark:hover:text-sky-300 transition-colors cursor-pointer"
               >
                 <PanelLeftClose size={12} className="hidden lg:inline" />
                 <ChevronUp size={12} className="lg:hidden" />
@@ -4533,7 +4533,7 @@ export function NestingTab({
                     const quantity = Math.max(1, Math.round(part.qty));
                     const id = partToggleId(part);
                     return (
-                      <div key={id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white dark:bg-[#0b121e]">
+                      <div key={id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white dark:bg-ink-850">
                         <div className="min-w-0">
                           <div className="truncate text-[11px] font-medium text-ink-100">{part.name}</div>
                           <div className="truncate text-[10px] font-mono tabular-nums text-ink-400">
@@ -4588,7 +4588,7 @@ export function NestingTab({
                   )}
                 </div>
               </div>
-              <div className="p-2 space-y-1.5 bg-white dark:bg-[#0b121e]">
+              <div className="p-2 space-y-1.5 bg-white dark:bg-ink-850">
                 <div className="flex items-center gap-1">
                   <select className="inp !w-auto !py-1 !px-1.5 text-[10.5px]" value={newOffcutMat} onChange={(e) => setNewOffcutMat(e.target.value as PartMaterial)} aria-label="Offcut material">
                     <option value="plywood">Ply {settings.bodyThk}mm</option>
@@ -4739,7 +4739,7 @@ export function NestingTab({
                 <span className="font-mono text-[10px] tabular-nums text-teal-700 dark:text-teal-300">{(reusableOffcutArea / 1e6).toFixed(2)} m²</span>
               </div>
               {setSettings && (
-                <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 border-b border-slate-200/70 dark:border-white/[0.05] bg-white dark:bg-[#0b121e] text-[10px]">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 border-b border-slate-200/70 dark:border-white/[0.05] bg-white dark:bg-ink-850 text-[10px]">
                   <span className="inline-flex items-center gap-1 text-ink-400">
                     Min
                     <input
@@ -4788,7 +4788,7 @@ export function NestingTab({
                 </div>
               )}
               {largestOffcut && (
-                <div className="px-2.5 py-1.5 text-[10.5px] text-ink-300 border-b border-slate-200/70 dark:border-white/[0.05] bg-white dark:bg-[#0b121e]">
+                <div className="px-2.5 py-1.5 text-[10.5px] text-ink-300 border-b border-slate-200/70 dark:border-white/[0.05] bg-white dark:bg-ink-850">
                   Largest remnant: <span className="font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300">{Math.round(largestOffcut.w)}×{Math.round(largestOffcut.h)} mm</span>
                 </div>
               )}
@@ -5409,7 +5409,7 @@ function GroupView({
 }) {
   return (
     <div className="mb-8 last:mb-0">
-      <div className="flex items-center gap-2.5 mb-4 flex-wrap rounded-[6px] border border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-[#0f1826] px-3.5 py-2.5 shadow-sm">
+      <div className="flex items-center gap-2.5 mb-4 flex-wrap rounded-[6px] border border-slate-200 dark:border-white/[0.08] bg-white/95 dark:bg-ink-850 px-3.5 py-2.5 shadow-sm">
         {g.material === "plywood" && <span className="inline-block h-3 w-3 rounded-[2px] border border-black/15" style={{ background: plyMaterialById(S, g.matId).color }} />}
         {g.material === "back" && <span className="inline-block h-3 w-3 rounded-[2px] border border-black/15 opacity-70" style={{ background: plyMaterialById(S, g.matId).color }} />}
         <span className="font-display text-[13.5px] font-semibold text-ink-100">
@@ -7734,7 +7734,7 @@ const SheetView = memo(function SheetView({
                     ? "border-sky-500 dark:border-sky-400 bg-sky-50/70 dark:bg-sky-400/[0.08] ring-2 ring-sky-500/40"
                     : selected
                       ? "border-sky-600 dark:border-sky-400/80 bg-sky-50/50 dark:bg-sky-400/[0.06]"
-                      : "border-slate-200 dark:border-white/[0.09] bg-white dark:bg-[#0a0f18] hover:border-slate-300 dark:hover:border-white/[0.18]"
+                      : "border-slate-200 dark:border-white/[0.09] bg-white dark:bg-ink-900 hover:border-slate-300 dark:hover:border-white/[0.18]"
         }`}
         onClick={() => {
           if (suppressClickRef.current) return;
@@ -7990,7 +7990,7 @@ const SheetView = memo(function SheetView({
                   <button
                     type="button"
                     onClick={() => onChangeSheetBit(liveCanonicalSheet, cutParams.bitMm === 6 ? 4 : 6)}
-                    className="rounded-[4px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#0d1626] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-ink-300 hover:bg-slate-100 dark:hover:bg-white/[0.08] cursor-pointer"
+                    className="rounded-[4px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-850 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-ink-300 hover:bg-slate-100 dark:hover:bg-white/[0.08] cursor-pointer"
                     title={`Switch Sheet #${sheet.index + 1} cutter to Ø${cutParams.bitMm === 6 ? 4 : 6}mm (verifies clearance & invalidates stale CNC output)`}
                   >
                     →Ø{cutParams.bitMm === 6 ? 4 : 6}
@@ -8522,13 +8522,13 @@ const SheetView = memo(function SheetView({
       {zoomOpen && createPortal(
         <div
           data-esc-layer="lightbox"
-          className="fixed inset-0 z-[100] flex flex-col bg-slate-900/80 dark:bg-[#060a11]/95 p-2 sm:p-4"
+          className="fixed inset-0 z-[1000] flex flex-col bg-slate-900/80 dark:bg-ink-950/95 p-2 sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-label={`Interactive magnified sheet ${sheet.index + 1}`}
         >
           {/* Top toolbar: sheet identity, full-sheet actions, reset choices, fit/zoom controls */}
-          <div className="mb-2 shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18] px-3 py-2 shadow-lg dark:shadow-none">
+          <div className="mb-2 shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-ink-900 px-3 py-2 shadow-lg dark:shadow-none">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               {globalSheetPos && onNavigateZoomSheet && globalSheetPos.total > 1 && (
                 <div className="inline-flex items-center gap-0.5 rounded-[4px] border border-slate-200 dark:border-white/15 bg-slate-50 dark:bg-white/[0.04] p-0.5 shrink-0">
@@ -8965,7 +8965,7 @@ const SheetView = memo(function SheetView({
                 return Math.max(0.5, Math.min(4, Math.round(next * 100) / 100));
               });
             }}
-            className="min-h-0 flex-1 overflow-auto rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/90 dark:bg-[#070b12] p-2 flex items-center justify-center"
+            className="min-h-0 flex-1 overflow-auto rounded-lg border border-slate-200 dark:border-white/10 bg-slate-100/90 dark:bg-ink-950 p-2 flex items-center justify-center"
           >
             {(() => {
               const fitScale = Math.min(fitBox.w / vw, fitBox.h / vh);

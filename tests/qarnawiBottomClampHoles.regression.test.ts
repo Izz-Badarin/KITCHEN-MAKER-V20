@@ -168,14 +168,14 @@ const pilotComments = pilotSection.filter((l) => l.includes("(clamp-pilot:"));
 assert.equal(pilotComments.length, 3, "Expected 3 clamp-pilot comments");
 
 // 7. Holes center vertically inside the tallest unobstructed free band (never moving placed parts).
-// With 7.5mm min clearance from Ø10mm outer edge (minDist=12.5mm from center):
-// On wideSheet, FirstPart overlaps X=[310..410] and Y=[110..410], leaving [15..97.5] (82.5mm, mid=56.25)
-// taller than [422.5..497.5] (75mm, mid=460), so holes center at y ≈ 56.25mm.
-assert.equal(QARNAWI_CLAMP_MIN_CENTER_OFFSET, 12.5, "Minimum clamp center-to-part offset must be 12.5mm");
+// With 13mm head→part clearance for Ø6mm bit (7mm bit gap + 6mm kerf → 18mm center offset):
+// On wideSheet, FirstPart overlaps X=[310..410] and Y=[110..410], leaving [15..92] (77mm, mid=53.5)
+// taller than [428..492] (64mm, mid=460), so holes center at y ≈ 53.5mm.
+assert.equal(QARNAWI_CLAMP_MIN_CENTER_OFFSET, 12.5, "Legacy minimum constant preserved for compatibility");
 for (const h of wideHoles) {
-  assert.ok(Math.abs(h.y - 56.25) <= 1, `Expected centered clamp pilot Y ≈ 56.25mm on wideSheet, got y=${h.y}`);
-  // Must stay >= 12.5mm from center to ALL parts
-  assert.ok(h.y + 12.5 <= 510 && (h.y + 12.5 <= 110 || h.y - 12.5 >= 410), `Expected >=12.5mm center offset to all parts, got y=${h.y}`);
+  assert.ok(Math.abs(h.y - 53.5) <= 1, `Expected centered clamp pilot Y ≈ 53.5mm on wideSheet, got y=${h.y}`);
+  // Must stay >= 18mm from center to ALL parts (Ø6mm safe offset)
+  assert.ok(h.y + 18 <= 510 && (h.y + 18 <= 110 || h.y - 18 >= 410), `Expected >=18mm center offset to all parts, got y=${h.y}`);
 }
 assert.equal(wideSheet.placed[0].x, 100);
 assert.equal(wideSheet.placed[0].y, 100);
@@ -183,22 +183,21 @@ assert.equal(wideSheet.placed[1].x, 300);
 assert.equal(wideSheet.placed[1].y, 500);
 
 // 7b. Completely unobstructed bottom margin centers right in the middle of [edgeSafe..maxY]
-// bottomY = 510, edgeSafe = 15, maxY = 497.5 (510 - 5 radius - 7.5 minPartGap) -> midpoint = 256.25
+// bottomY = 510, edgeSafe = 15, maxY = 492 (510 - 5 radius - 13 head→part) -> midpoint = 253.5
 const openSheet = makeSheet([
   { part: makeRectPart("LastWideOpen", 450, 320, 16.5, 1), x: 300, y: 500, w: 450, h: 320, rotated: false },
 ]);
 const openHoles = buildQarnawiBottomClampHoles(openSheet, qarnawi, margin, [0], 5);
 assert.equal(openHoles.length, 3, "Open-margin wide last-cut part must get 3 clamp pilot holes");
 for (const h of openHoles) {
-  assert.ok(Math.abs(h.y - 256.25) <= 1, `Expected centered clamp pilot Y ≈ 256.25mm on unobstructed sheet, got y=${h.y}`);
+  assert.ok(Math.abs(h.y - 253.5) <= 1, `Expected centered clamp pilot Y ≈ 253.5mm on unobstructed sheet, got y=${h.y}`);
 }
 
-// 7c. Margin that leaves only 11mm center offset (<12.5mm required) safely returns no clamp holes
+// 7c. Margin that leaves only 11mm center offset (<18mm required) safely returns no clamp holes
 const tooCloseSheet = makeSheet([
-  // bottomY = 16 + 10 = 26 -> maxY = 26 - 12.5 = 13.5 < edgeSafe(15)
   { part: makeRectPart("TooClose11mm", 450, 320, 16.5, 1), x: 300, y: 16, w: 450, h: 320, rotated: false },
 ]);
-assert.deepEqual(buildQarnawiBottomClampHoles(tooCloseSheet, qarnawi, margin, [0], 5, { allowLeft: false }), [], "11mm center offset (<12.5mm) must be rejected");
+assert.deepEqual(buildQarnawiBottomClampHoles(tooCloseSheet, qarnawi, margin, [0], 5, { allowLeft: false }), [], "11mm center offset (<18mm) must be rejected");
 
 // 7d. Veneer back sheets (>2mm) get 2mm plunge depth; 2mm veneer back is skipped
 assert.equal(qarnawiClampPilotDepthForMaterial("back"), QARNAWI_CLAMP_PILOT_DEPTH_BACK);
@@ -493,11 +492,11 @@ for (let i = 0; i < fourSheets.length; i++) {
   assert.ok(holes.length >= 2, `Expected sheet ${i + 1} of 4 to have clamp pilot holes, got ${holes.length}`);
 }
 
-// Verify minimal 27.5mm bottom shift on Sheet 2 (bottomY = y + margin = 27.5mm, leaving maximum top slack).
+// Verify minimal 33mm bottom shift on Sheet 2 (bottomY = y + margin = 33mm, leaving maximum top slack).
 assert.equal(
   autoSheet2.placed[1].y + margin,
-  27.5,
-  `Expected Sheet 2 to shift up only to 27.5mm bottom band, got ${autoSheet2.placed[1].y + margin}`,
+  33,
+  `Expected Sheet 2 to shift up only to 33mm bottom band, got ${autoSheet2.placed[1].y + margin}`,
 );
 
 // Verify Sheet 3 opened a direct left-edge band beside S3_LastBlocked (local shift, keeping S3_TallAnchor & S3_FreeBottom put).
@@ -505,8 +504,8 @@ assert.equal(autoSheet3.qarnawiClampSide, "left", "Expected Sheet 3 to open dire
 assert.equal(autoSheet3.placed[0].x, 0, "Expected unrelated S3_TallAnchor to stay locked in place");
 assert.equal(autoSheet3.placed[1].x, 220, "Expected left neighbor S3_FreeBottom to stay locked in place");
 assert.ok(
-  autoSheet3.placed[2].x - (autoSheet3.placed[1].x + autoSheet3.placed[1].w) >= 29.9,
-  `Expected >=30mm direct gap between S3_FreeBottom and S3_LastBlocked, got ${autoSheet3.placed[2].x - (autoSheet3.placed[1].x + autoSheet3.placed[1].w)}`,
+  autoSheet3.placed[2].x - (autoSheet3.placed[1].x + autoSheet3.placed[1].w) >= 32.9,
+  `Expected >=33mm direct gap between S3_FreeBottom and S3_LastBlocked, got ${autoSheet3.placed[2].x - (autoSheet3.placed[1].x + autoSheet3.placed[1].w)}`,
 );
 
 // Verify Sheet 4 (last sheet) used LEFT-edge clamp holes and snapped start cut node to left edge near them.
@@ -552,8 +551,8 @@ autoFitQarnawiClampSpaceForGroup([localClusterSheet, autoSheet4], qarnawiAutoFit
 assert.equal(localClusterSheet.placed[0].x, 0, "Pinned lower part must NOT move during local cluster shift");
 assert.equal(localClusterSheet.placed[1].x, 1190, "Unrelated right-edge cap must NOT move during local cluster shift");
 assert.equal(localClusterSheet.qarnawiClampSide, "left", "Expected non-last sheet local cluster shift to use left side");
-assert.equal(localClusterSheet.placed[3].x + margin, 30, `Expected 30mm left-edge band, got ${localClusterSheet.placed[3].x + margin}`);
-assert.equal(localClusterSheet.placed[2].x, 430, "Expected immediate right neighbor to shift right by exact same 20mm");
+assert.equal(localClusterSheet.placed[3].x + margin, 36, `Expected 36mm left-edge band, got ${localClusterSheet.placed[3].x + margin}`);
+assert.equal(localClusterSheet.placed[2].x, 436, "Expected immediate right neighbor to shift right by exact same 26mm");
 const lcOrder = cncSheetPartOrder(localClusterSheet, [], margin);
 const lcHoles = buildQarnawiBottomClampHoles(localClusterSheet, qarnawi, margin, lcOrder, 5);
 assert.ok(lcHoles.length >= 2 && lcHoles.every((h) => h.side === "left"), "Expected direct left-edge holes after local cluster shift");
@@ -566,16 +565,16 @@ assert.ok(
   "Expected ClusterLast start cut point on its left edge near the clamp holes",
 );
 
-// 13c. 27.5mm minimum fallback when right slack only permits 28mm left band (less than 30mm target).
-const fallback28Sheet = makeSheet([
+// 13c. 33mm minimum fallback when right slack only permits 34mm left band (with real 4mm gap to TightCap).
+const fallback34Sheet = makeSheet([
   { part: makeRectPart("TightCap", 10, 2420, 16.5, 1), x: 1190, y: 0, w: 10, h: 2420, rotated: false },
-  { part: makeRectPart("TightLast", 1168, 2420, 16.5, 2), x: 0, y: 0, w: 1168, h: 2420, rotated: false },
+  { part: makeRectPart("TightLast", 1162, 2420, 16.5, 2), x: 0, y: 0, w: 1162, h: 2420, rotated: false },
 ]);
-autoFitQarnawiClampSpaceForGroup([fallback28Sheet, autoSheet4], qarnawiAutoFitSettings);
-assert.equal(fallback28Sheet.qarnawiClampSide, "left", "Expected 28mm band fallback to succeed on left side");
+autoFitQarnawiClampSpaceForGroup([fallback34Sheet, autoSheet4], qarnawiAutoFitSettings);
+assert.equal(fallback34Sheet.qarnawiClampSide, "left", "Expected 34mm band fallback to succeed on left side");
 assert.ok(
-  fallback28Sheet.placed[1].x + margin >= 27.5 && fallback28Sheet.placed[1].x + margin < 30,
-  `Expected left-edge band between 27.5mm min and 30mm target, got ${fallback28Sheet.placed[1].x + margin}`,
+  fallback34Sheet.placed[1].x + margin >= 33 && fallback34Sheet.placed[1].x + margin < 36,
+  `Expected left-edge band between 33mm min and 36mm target, got ${fallback34Sheet.placed[1].x + margin}`,
 );
 
 // 13d. Sheet 2 style vertical swap: bottom row is pinned tightly against right edge (zero shift room),
@@ -778,8 +777,8 @@ assert.ok(
   "Overlapping clamp hole drilling into a neighbor clamp hole must still trigger a blocking clamp collision error",
 );
 
-// 18. Izzat clamp pilot holes: T5 (Ø4.9mm drill) at fixed 3mm depth in ALL materials,
-//     merged into ONE contiguous T5 ATC phase with zero repeated-tool errors.
+// 18. Izzat clamp pilot holes: Ø10mm screw head marker drilled with ending Ø4mm/Ø6mm bit at fixed 3mm depth
+//     in ALL materials, hoisted FIRST before cutting (exempt from repeat-tool guard).
 assert.equal(clampPilotDepthForProfile(izzat, "plywood"), IZZAT_CLAMP_PILOT_DEPTH_MM);
 assert.equal(clampPilotDepthForProfile(izzat, "mdf"), IZZAT_CLAMP_PILOT_DEPTH_MM);
 assert.equal(clampPilotDepthForProfile(izzat, "back"), IZZAT_CLAMP_PILOT_DEPTH_MM);
@@ -796,14 +795,17 @@ for (const mat of ["plywood", "mdf", "back"] as const) {
     [{ x: 400, y: 20, side: "bottom" }],
     { autoEnabled: false },
   );
-  assert.equal(izzatHoles.length, 1, `Expected 1 manual T5 clamp hole on ${mat}`);
-  assert.equal(izzatHoles[0].toolNumber, IZZAT_T5_DRILL_TOOL_NUMBER);
-  assert.equal(izzatHoles[0].diameter, IZZAT_T5_DRILL_DIAMETER_MM);
+  assert.equal(izzatHoles.length, 1, `Expected 1 manual ending-bit clamp hole on ${mat}`);
+  assert.equal(izzatHoles[0].markerDiameter, 10, `Izzat clamp screw head marker on ${mat} must be 10mm`);
+  assert.ok(
+    izzatHoles[0].diameter === 4 || izzatHoles[0].diameter === 6,
+    `Izzat clamp drill diameter on ${mat} must be 4mm or 6mm, got ${izzatHoles[0].diameter}`,
+  );
   assert.equal(izzatHoles[0].depth, 3, `Izzat clamp depth on ${mat} must be 3mm`);
-  assert.equal(izzatHoles[0].pilotMode, "t5-pilot");
+  assert.equal(izzatHoles[0].pilotMode, "ending-bit-pilot");
 }
 
-// Sheet containing BOTH a T5 shelf hole AND a T5 manual clamp hole must emit T5 in ONE contiguous phase.
+// Sheet containing a T5 shelf hole AND an ending-bit manual clamp hole hoists clamp drilling FIRST without repeat-tool failure.
 const izzatMixedSheet: Sheet = {
   ...wideSheet,
   placed: wideSheet.placed.map((pp, idx) =>
@@ -836,12 +838,14 @@ const izzatPaths = generateCncSheetToolpaths(
   {},
   izzatClampHoles,
 );
+assert.ok(izzatPaths[0]?.id.startsWith("sheet-screw-hole-"), "Clamp pilot hole must run first before any routing/drilling");
 const izzatFinished = new Set<number>();
 let izzatPrev: number | null = null;
 for (const tp of izzatPaths) {
+  if (tp.id.startsWith("sheet-screw-hole-")) continue;
   if (izzatPrev !== null && tp.toolNumber !== izzatPrev) {
     izzatFinished.add(izzatPrev);
-    assert.ok(!izzatFinished.has(tp.toolNumber), `Izzat toolpaths repeated tool T${tp.toolNumber}`);
+    assert.ok(!izzatFinished.has(tp.toolNumber), `Izzat non-clamp toolpaths repeated tool T${tp.toolNumber}`);
   }
   izzatPrev = tp.toolNumber;
 }
@@ -870,9 +874,12 @@ const izzatGcode = generateCncSheetProgram(
   },
   0,
 );
-assert.deepEqual(izzatGcode.issues, [], `Izzat T5 clamp G-code must pass single-phase guard, got: ${izzatGcode.issues.join("; ")}`);
+assert.deepEqual(izzatGcode.issues, [], `Izzat ending-bit clamp G-code must pass, got: ${izzatGcode.issues.join("; ")}`);
 assert.ok(izzatGcode.program.includes("(clamp-pilot:"), "Izzat G-code must emit clamp-pilot comment");
-assert.ok(izzatGcode.program.includes("pilot Ø4.9mm x 3mm"), "Izzat clamp-pilot comment must report Ø4.9mm x 3mm");
+assert.ok(
+  izzatGcode.program.includes(`pilot Ø${izzatClampHoles[0].diameter}mm x 3mm`),
+  `Izzat clamp-pilot comment must report Ø${izzatClampHoles[0].diameter}mm x 3mm`,
+);
 
 // 19. Manual unplaced parts tray, overflow sheet creation/cleanup, and clearance-safe slot finder.
 const baseGroup: NestGroup = {

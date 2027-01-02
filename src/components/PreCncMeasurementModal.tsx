@@ -213,18 +213,18 @@ export function PreCncMeasurementModal({
 
   return (
     <div
-      className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/65 p-3 sm:p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-[1100] flex items-center justify-center bg-slate-950/65 p-3 sm:p-4 backdrop-blur-[1px]"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="pre-cnc-measure-title"
-        className="w-full max-w-5xl rounded-lg border border-slate-300 dark:border-white/[0.15] bg-white dark:bg-[#0d1626] shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+        className="w-full max-w-5xl rounded-lg border border-slate-300 dark:border-white/[0.15] bg-white dark:bg-ink-850 shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="shrink-0 flex items-start justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#101a2c] px-4 py-3">
+        <div className="shrink-0 flex items-start justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-ink-800 px-4 py-3">
           <div className="min-w-0">
             <h2 id="pre-cnc-measure-title" className="flex items-center gap-2 text-sm font-semibold text-ink-100">
               <Ruler size={16} className="text-sky-600 dark:text-sky-400 shrink-0" />
@@ -245,7 +245,7 @@ export function PreCncMeasurementModal({
         </div>
 
         {/* Summary & Controls Strip */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/70 dark:bg-[#0a1220] px-4 py-2 text-[11px] font-mono tabular-nums text-ink-200">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/70 dark:bg-ink-900 px-4 py-2 text-[11px] font-mono tabular-nums text-ink-200">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span>Body <strong>{settings.bodyThk}mm</strong></span>
             <span aria-hidden="true" className="text-ink-500">·</span>
@@ -261,7 +261,7 @@ export function PreCncMeasurementModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 font-sans">
-            <div className="inline-flex items-center rounded border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0d1626] p-0.5 text-[10.5px]">
+            <div className="inline-flex items-center rounded border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-ink-850 p-0.5 text-[10.5px]">
               {(["all", "warnings", "unchecked"] as RecheckFilter[]).map((f) => {
                 const label =
                   f === "all"
@@ -346,7 +346,7 @@ export function PreCncMeasurementModal({
                       ? "border-emerald-500/45 bg-emerald-50/35 dark:bg-emerald-500/[0.04]"
                       : hasWarn
                         ? "border-amber-500/50 bg-amber-50/40 dark:bg-amber-500/[0.05]"
-                        : "border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#091220]"
+                        : "border-slate-200 dark:border-white/[0.1] bg-white dark:bg-ink-900"
                   }`}
                 >
                   {/* Card Header */}
@@ -424,7 +424,7 @@ export function PreCncMeasurementModal({
                         <div className="grid gap-3 md:grid-cols-[210px_1fr] items-start">
                           {/* Diagram & Key Derived Sizes */}
                           <div className="space-y-2">
-                            <div className="rounded border border-slate-200 dark:border-white/[0.08] bg-slate-50/80 dark:bg-[#070f1a] p-1.5">
+                            <div className="rounded border border-slate-200 dark:border-white/[0.08] bg-slate-50/80 dark:bg-ink-950 p-1.5">
                               <CabinetFaceSchematic cabinet={cab} settings={settings} />
                             </div>
                             <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10.5px] font-mono tabular-nums text-ink-300">
@@ -549,7 +549,7 @@ export function PreCncMeasurementModal({
         </div>
 
         {/* Footer */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#101a2c] px-4 py-3">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-ink-800 px-4 py-3">
           <span className="flex items-center gap-1.5 text-[11.5px] font-mono tabular-nums text-ink-300">
             <ShieldCheck size={14} className={allChecked ? "text-emerald-600 dark:text-emerald-400" : "text-ink-400"} />
             {allChecked

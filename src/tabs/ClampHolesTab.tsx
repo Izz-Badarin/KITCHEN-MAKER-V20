@@ -59,11 +59,13 @@ import {
 } from "../lib/cutSheets";
 import { buildDrawerGrooveFixPatch, findMisorientedDrawerGroovesOnSheet } from "../lib/drawerGrooveOrientation";
 import {
-  QARNAWI_CLAMP_MIN_CENTER_OFFSET,
+  clampClearanceColor,
   clampPilotDiameterForProfile,
   cncSheetPartOrder,
   findClampPilotTool,
   isClampPilotCapableProfile,
+  measureClampHeadClearance,
+  resolveEndingBitForSheetSequence,
   resolveSheetClampHoles,
   validateManualClampHolePlacement,
   type ClampHolePlacementValidation,
@@ -122,6 +124,7 @@ import {
 } from "../lib/sheetMirror";
 import { getSavedNesting, hydrateSavedNesting, saveNestingSnapshot, subscribeSavedNesting, type SavedNestingSnapshot } from "../lib/savedNesting";
 import { useUiTheme } from "../lib/theme";
+import { useI18n } from "../lib/i18n";
 import { Btn } from "../components/ui";
 import { CncSheetActionBar } from "../components/cnc/CncSheetActionBar";
 
@@ -229,6 +232,7 @@ export function ClampHolesTab({
   onToggleAppTopBarHidden?: () => void;
 }) {
   const theme = useUiTheme();
+  const { t } = useI18n();
   const isDark = theme === "dark";
 
   const [savedSnap, setSavedSnap] = useState<SavedNestingSnapshot | null>(() => getSavedNesting(savedNestingScope));
@@ -466,61 +470,69 @@ export function ClampHolesTab({
 
   const entries: SheetEntry[] = useMemo(() => {
     const out: SheetEntry[] = [];
-    for (const group of liveGroups) {
-      for (const sheet of group.sheets) {
-        const clampKey = `${group.key}::${sheet.index}`;
-        const manualList = settings.qarnawiManualClampHolesBySheet?.[clampKey];
-        const hasManualOverride = manualList !== undefined;
-        const pilotDepth = clampPilotDepthForProfile(activeMachineProfile, sheet.material);
-        const toolLabel = clampPilotTool
+    const flatSheets = liveGroups.flatMap((g) => g.sheets.map((sheet) => ({ group: g, sheet })));
+    const sheetCutBitsMm = flatSheets.map(({ sheet }) => resolveSheetCutParams(sheet, settings).bitMm);
+    const endingBitSeq = resolveEndingBitForSheetSequence(sheetCutBitsMm, activeMachineProfile);
+    flatSheets.forEach(({ group, sheet }, flatIdx) => {
+      const clampKey = `${group.key}::${sheet.index}`;
+      const manualList = settings.qarnawiManualClampHolesBySheet?.[clampKey];
+      const hasManualOverride = manualList !== undefined;
+      const pilotDepth = clampPilotDepthForProfile(activeMachineProfile, sheet.material);
+      const endingBit = endingBitSeq[flatIdx];
+      const activeCutBitMm = sheetCutBitsMm[flatIdx];
+      const resolvedDia = endingBit?.diameter ?? activePilotDia;
+      const toolLabel = endingBit
+        ? `T${endingBit.toolNumber} · Ø${resolvedDia}mm · ${pilotDepth}mm (${endingBit.sourceLabel ?? ""})`
+        : clampPilotTool
           ? `T${clampPilotTool.toolNumber} · Ø${activePilotDia}mm · ${pilotDepth}mm`
           : isIzzat
             ? `T5 · Ø${activePilotDia}mm · 3mm (missing)`
             : `T4 · Ø${activePilotDia}mm · ${pilotDepth}mm (missing)`;
-        const eligible =
-          clampCapable && Boolean(clampPilotTool) && sheet.placed.length > 0 && sheet.thickness > pilotDepth;
-        const cutParams = resolveSheetCutParams(sheet, settings);
-        const order = cncSheetPartOrder(sheet, [], margin);
-        const holes = eligible
-          ? resolveSheetClampHoles(
-              sheet,
-              activeMachineProfile,
-              margin,
-              order,
-              Math.max(5, cutParams.gapMm),
-              manualList,
-              { autoEnabled },
-            )
-          : [];
-        const warns = holes.filter((h) => h.warnCloseMm !== undefined);
-        const closestWarnMm = warns.length ? Math.min(...warns.map((h) => h.warnCloseMm!)) : null;
-        const sideLabel: SheetEntry["sideLabel"] = hasManualOverride
-          ? "Manual"
-          : holes.length === 0
-            ? "None"
-            : holes.some((h) => h.side === "left")
-              ? "Left"
-              : "Bottom";
-        const matTitle = MATERIAL_LABEL[sheet.material] ?? sheet.material;
-        out.push({
-          flatIndex: out.length,
-          group,
-          sheet,
-          clampKey,
-          matTitle,
-          label: `${matTitle} ${sheet.thickness}mm · #${sheet.index + 1}`,
-          pilotDepth,
-          pilotDia: activePilotDia,
-          toolLabel,
-          eligible,
-          hasManualOverride,
-          holes,
-          warnCount: warns.length,
-          closestWarnMm,
-          sideLabel,
-        });
-      }
-    }
+      const eligible =
+        clampCapable && (Boolean(endingBit) || Boolean(clampPilotTool)) && sheet.placed.length > 0 && sheet.thickness > pilotDepth;
+      const order = cncSheetPartOrder(sheet, [], margin);
+      const cutParams = resolveSheetCutParams(sheet, settings);
+      const holes = eligible
+        ? resolveSheetClampHoles(
+            sheet,
+            activeMachineProfile,
+            margin,
+            order,
+            Math.max(5, cutParams.gapMm),
+            manualList,
+            { autoEnabled, cutBitDiameterMm: activeCutBitMm, endingBit },
+          )
+        : [];
+      const warns = holes.filter((h) => h.clearanceStatus !== "safe" || h.warnCloseMm !== undefined);
+      const closestWarnMm = warns.length
+        ? Math.min(...warns.map((h) => h.headToPartMm ?? h.warnCloseMm!))
+        : null;
+      const sideLabel: SheetEntry["sideLabel"] = hasManualOverride
+        ? "Manual"
+        : holes.length === 0
+          ? "None"
+          : holes.some((h) => h.side === "left")
+            ? "Left"
+            : "Bottom";
+      const matTitle = MATERIAL_LABEL[sheet.material] ?? sheet.material;
+      out.push({
+        flatIndex: out.length,
+        group,
+        sheet,
+        clampKey,
+        matTitle,
+        label: `${matTitle} ${sheet.thickness}mm · #${sheet.index + 1}`,
+        pilotDepth,
+        pilotDia: resolvedDia,
+        toolLabel,
+        eligible,
+        hasManualOverride,
+        holes,
+        warnCount: warns.length,
+        closestWarnMm,
+        sideLabel,
+      });
+    });
     return out;
   }, [liveGroups, settings, clampCapable, clampPilotTool, activePilotDia, isIzzat, activeMachineProfile, margin, autoEnabled]);
 
@@ -2080,8 +2092,8 @@ export function ClampHolesTab({
 
   if (entries.length === 0) {
     return (
-      <div className="flex h-full min-h-0 flex-col bg-slate-50/70 dark:bg-[#070b12]">
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18] px-4 py-3">
+      <div className="flex h-full min-h-0 flex-col bg-slate-50/70 dark:bg-ink-950">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-ink-900 px-4 py-3">
           <div className="flex items-center gap-2">
             <Crosshair size={15} className="text-sky-600 dark:text-sky-400 shrink-0" />
             <h1 className="font-display text-[15px] font-semibold text-ink-100">Sheet Prep</h1>
@@ -2097,7 +2109,7 @@ export function ClampHolesTab({
         </div>
         <div className="flex flex-1 min-h-0 overflow-hidden">
           <div className="flex-1 flex items-center justify-center p-6">
-            <div className="max-w-md rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18] p-8 text-center">
+            <div className="max-w-md rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-ink-900 p-8 text-center">
               <Crosshair size={28} className="mx-auto mb-3 text-ink-400" />
               <h2 className="text-[15px] font-semibold text-ink-100">No Nested Sheets Yet</h2>
               <p className="mt-1.5 text-[12.5px] text-ink-400">
@@ -2126,12 +2138,12 @@ export function ClampHolesTab({
     <div
       className={
         standaloneExpanded
-          ? "fixed inset-0 z-40 flex h-screen w-screen flex-col bg-slate-50 dark:bg-[#070b12]"
-          : "flex h-full min-h-0 flex-col bg-slate-50/70 dark:bg-[#070b12]"
+          ? "fixed inset-0 z-40 flex h-screen w-screen flex-col bg-slate-50 dark:bg-ink-950"
+          : "flex h-full min-h-0 flex-col bg-slate-50/70 dark:bg-ink-950"
       }
     >
       {/* PRIMARY HEADER & SHEET NAVIGATION BAR */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18] px-3 py-2">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 bg-white dark:bg-ink-900 px-3 py-1.5">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           {viewLayout === "sheet" && activeEntry ? (
             <>
@@ -2271,17 +2283,17 @@ export function ClampHolesTab({
             </button>
           )}
           <Btn size="sm" variant="default" onClick={onGoToNesting} className="whitespace-nowrap">
-            <ArrowLeft size={12} /> Nesting
+            <ArrowLeft size={12} /> {t("clamps.nesting")}
           </Btn>
           <Btn size="sm" variant="ok" onClick={onGoToCnc} className="whitespace-nowrap">
-            CNC Output <ArrowRight size={12} />
+            {t("clamps.cncOutput")} <ArrowRight size={12} />
           </Btn>
         </div>
       </div>
 
       {/* CONTEXTUAL SUB-TOOLBAR (Sheet-by-sheet mode) */}
       {viewLayout === "sheet" && activeEntry && (
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#08101c] px-3 py-1.5">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 dark:border-white/[0.08] bg-slate-50/90 dark:bg-ink-900 px-3 py-1">
           {editorMode === "clamps" ? (
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               {activeEntry.eligible && setSettings && (
@@ -2321,9 +2333,10 @@ export function ClampHolesTab({
                     });
                   }}
                   title="Click any point on a part edge to pin its exact cut start point (Esc to exit)"
+                  aria-pressed={startPointMode}
                   className="whitespace-nowrap"
                 >
-                  <Crosshair size={12} /> {startPointMode ? "Pick Edge… (Esc)" : "Start Point"}
+                  <Crosshair size={12} /> {startPointMode ? t("cnc.pickEdge") : t("cnc.startPoint")}
                 </Btn>
               )}
               {activeHasCustomStartOverrides && project && setProject && (
@@ -2334,7 +2347,7 @@ export function ClampHolesTab({
                   className="whitespace-nowrap"
                   title="Reset all custom start points on this sheet to auto"
                 >
-                  <RotateCcw size={11} /> Reset Starts
+                  <RotateCcw size={11} /> {t("cnc.resetStart")}
                 </Btn>
               )}
               {setSettings && clampCapable && (
@@ -2345,7 +2358,7 @@ export function ClampHolesTab({
                     onChange={(e) => setSettings({ ...settings, qarnawiBottomClampHolesEnabled: e.target.checked })}
                     className="accent-sky-600"
                   />
-                  Auto Clamps
+                  {t("clamps.autoClamps")}
                 </label>
               )}
               {activeEntry.hasManualOverride && setSettings && (
@@ -2355,7 +2368,7 @@ export function ClampHolesTab({
                   onClick={() => commitManualHoles(activeEntry.clampKey, null)}
                   className="whitespace-nowrap"
                 >
-                  <RotateCcw size={11} /> Reset Clamps
+                  <RotateCcw size={11} /> {t("clamps.resetClamps")}
                 </Btn>
               )}
               <span className="font-mono text-[11px] tabular-nums text-ink-300 whitespace-nowrap">
@@ -2560,7 +2573,7 @@ export function ClampHolesTab({
                     >
                       180°
                     </Btn>
-                    <div className="inline-flex items-center gap-1 rounded-[4px] border border-slate-200 dark:border-white/12 bg-white dark:bg-[#0d1522] px-1.5 py-0.5 font-mono text-[10.5px]">
+                    <div className="inline-flex items-center gap-1 rounded-[4px] border border-slate-200 dark:border-white/12 bg-white dark:bg-ink-850 px-1.5 py-0.5 font-mono text-[10.5px]">
                       {([
                         { field: "blx" as const, label: "BL X" },
                         { field: "bly" as const, label: "BL Y" },
@@ -2568,7 +2581,7 @@ export function ClampHolesTab({
                         { field: "tly" as const, label: "TL Y" },
                       ]).map(({ field, label }) => (
                         <label key={field} className="inline-flex items-center gap-0.5 text-ink-400">
-                          <span className="text-[9.5px]">{label}</span>
+                          <span className="text-[11px]">{label}</span>
                           <input
                             type="number"
                             step="0.01"
@@ -2600,7 +2613,7 @@ export function ClampHolesTab({
                             handleMovePartToSheet(Number(val), false);
                           }
                         }}
-                        className="h-7 rounded-[4px] border border-slate-300 dark:border-white/15 bg-white dark:bg-[#0d1522] px-2 text-[11px] font-medium text-ink-100 outline-none cursor-pointer"
+                        className="h-7 rounded-[4px] border border-slate-300 dark:border-white/15 bg-white dark:bg-ink-850 px-2 text-[11px] font-medium text-ink-100 outline-none cursor-pointer"
                       >
                         <option value="">Move to Sheet…</option>
                         {groupSheetEntries
@@ -2857,7 +2870,7 @@ export function ClampHolesTab({
                         setViewLayout("sheet");
                       }
                     }}
-                    className={`flex flex-col text-left overflow-hidden rounded-lg border bg-white dark:bg-[#0a0f18] p-3 transition-colors cursor-pointer ${
+                    className={`flex flex-col text-left overflow-hidden rounded-lg border bg-white dark:bg-ink-900 p-3 transition-colors cursor-pointer ${
                       isCurrent
                         ? "border-sky-500 ring-1 ring-sky-500/40"
                         : entry.warnCount > 0
@@ -2901,7 +2914,7 @@ export function ClampHolesTab({
                         </span>
                       </div>
                     </div>
-                    <div className="rounded border border-slate-200/80 dark:border-white/10 bg-slate-100/70 dark:bg-[#060a11] p-1.5">
+                    <div className="rounded border border-slate-200/80 dark:border-white/10 bg-slate-100/70 dark:bg-ink-950 p-1.5">
                       <svg viewBox={`0 0 ${SW} ${SH}`} className="block w-full h-36" aria-label={`Sheet ${entry.flatIndex + 1} preview`}>
                         <rect
                           x={0}
@@ -2929,20 +2942,19 @@ export function ClampHolesTab({
                         })}
                         {entry.holes.map((h, hi) => {
                           const pt = mirrorPoint(h.x, h.y, SW, SH, settings.nestFrom);
-                          const isWarn = h.warnCloseMm !== undefined;
-                          const col = isWarn ? "#ea580c" : h.pilotMode === "t5-pilot" ? "#0284c7" : "#ef4444";
+                          const col = h.clearanceStatus ? clampClearanceColor(h.clearanceStatus) : h.warnCloseMm !== undefined ? "#f59e0b" : "#10b981";
                           return (
                             <g key={hi}>
                               <circle
                                 cx={pt.x}
                                 cy={pt.y}
-                                r={Math.max(18, (h.markerDiameter ?? 10) * 1.8)}
+                                r={Math.max(14, (h.markerDiameter ?? 10) * 1.4)}
                                 fill={col}
-                                fillOpacity={isWarn ? 0.28 : 0.16}
+                                fillOpacity={0.18}
                                 stroke={col}
                                 strokeWidth={5}
                               />
-                              <circle cx={pt.x} cy={pt.y} r={10} fill={col} />
+                              <circle cx={pt.x} cy={pt.y} r={Math.max(6, h.diameter * 1.1)} fill={col} />
                             </g>
                           );
                         })}
@@ -2968,7 +2980,7 @@ export function ClampHolesTab({
               {/* Interactive Canvas */}
               <div
                 ref={zoomViewportRef}
-                className="flex-1 min-h-0 overflow-auto bg-slate-100/85 dark:bg-[#060a11] p-3 flex items-center justify-center"
+                className="flex-1 min-h-0 overflow-auto bg-slate-100/85 dark:bg-ink-950 p-3 flex items-center justify-center"
               >
                 {(() => {
                   const SW = activeEntry.sheet.sheetW;
@@ -3531,16 +3543,25 @@ export function ClampHolesTab({
                             const liveY = isHoleDragging ? holeDragPreview!.y : h.y;
                             const pt = mirrorPoint(liveX, liveY, SW, SH, settings.nestFrom);
                             const dragBlocked = isHoleDragging && !holeDragPreview!.check.ok;
-                            const isWarn = h.warnCloseMm !== undefined;
-                            const col = dragBlocked
-                              ? "#ef4444"
-                              : isWarn
-                                ? "#ea580c"
-                                : h.pilotMode === "t5-pilot"
-                                  ? "#0284c7"
-                                  : "#ef4444";
-                            const outerR = Math.max(8, (h.markerDiameter ?? 10) / 2);
-                            const innerR = Math.max(2, h.diameter / 2);
+                            const activeCutBitMm = resolveSheetCutParams(activeEntry.sheet, settings).bitMm;
+                            const markerDia = h.markerDiameter ?? 10;
+                            const clearance = measureClampHeadClearance(
+                              activeEntry.sheet,
+                              margin,
+                              liveX,
+                              liveY,
+                              activeCutBitMm,
+                              markerDia,
+                            );
+                            const col = dragBlocked ? "#ef4444" : clearance.color;
+                            const outerR = markerDia / 2; // True 10mm Ø screw head (r = 5mm)
+                            const innerR = Math.max(1.5, h.diameter / 2); // True 4mm or 6mm drill dot
+                            const headEdgePt = mirrorPoint(clearance.headEdgeX, clearance.headEdgeY, SW, SH, settings.nestFrom);
+                            const partEdgePt = mirrorPoint(clearance.nearestPartX, clearance.nearestPartY, SW, SH, settings.nestFrom);
+                            const showDimLine = Number.isFinite(clearance.headToPartMm) && clearance.headToPartMm >= 0 && clearance.centerToPartMm <= 180;
+                            const midX = (headEdgePt.x + partEdgePt.x) / 2;
+                            const midY = (headEdgePt.y + partEdgePt.y) / 2;
+                            const dimText = `${clearance.headToPartMm.toFixed(1)}mm`;
                             return (
                               <g
                                 key={`hole-${idx}`}
@@ -3603,34 +3624,65 @@ export function ClampHolesTab({
                                 }}
                               >
                                 <title>
-                                  {isWarn
-                                    ? `Hole #${idx + 1}: ${h.warnCloseMm!.toFixed(1)}mm center offset (<${QARNAWI_CLAMP_MIN_CENTER_OFFSET}mm) · Drag to move, right-click to delete`
-                                    : `Hole #${idx + 1} (${Math.round(h.x)}, ${Math.round(h.y)}) · Drag to move, right-click to delete`}
+                                  {`Hole #${idx + 1} (${Math.round(h.x)}, ${Math.round(h.y)}) · Head Ø${markerDia}mm · Drill Ø${h.diameter}mm × ${h.depth}mm (T${h.toolNumber}${h.sourceSheetLabel ? ` · ${h.sourceSheetLabel}` : ""}) · Head→Part: ${clearance.headToPartMm.toFixed(1)}mm · Bit gap: ${clearance.bitEdgeGapMm.toFixed(1)}mm (target ≥7.0mm) · Drag to move, right-click to delete`}
                                 </title>
-                                <circle cx={pt.x} cy={pt.y} r={Math.max(outerR + 8, 20)} fill="transparent" />
+                                {showDimLine && (
+                                  <g pointerEvents="none">
+                                    <line
+                                      x1={headEdgePt.x}
+                                      y1={headEdgePt.y}
+                                      x2={partEdgePt.x}
+                                      y2={partEdgePt.y}
+                                      stroke={col}
+                                      strokeWidth={1.6}
+                                      strokeDasharray="3 2"
+                                    />
+                                    <circle cx={partEdgePt.x} cy={partEdgePt.y} r={2} fill={col} />
+                                    <rect
+                                      x={midX + 4}
+                                      y={midY - 8}
+                                      width={44}
+                                      height={14}
+                                      rx={3}
+                                      fill={col}
+                                      fillOpacity={0.94}
+                                    />
+                                    <text
+                                      x={midX + 26}
+                                      y={midY + 2}
+                                      textAnchor="middle"
+                                      fill="#ffffff"
+                                      fontSize={9}
+                                      fontWeight="700"
+                                      fontFamily="JetBrains Mono, monospace"
+                                    >
+                                      {dimText}
+                                    </text>
+                                  </g>
+                                )}
+                                <circle cx={pt.x} cy={pt.y} r={Math.max(outerR + 8, 18)} fill="transparent" />
                                 <circle
                                   cx={pt.x}
                                   cy={pt.y}
                                   r={outerR}
                                   fill={col}
-                                  fillOpacity={dragBlocked || isWarn ? 0.28 : 0.14}
+                                  fillOpacity={dragBlocked || clearance.status !== "safe" ? 0.28 : 0.16}
                                   stroke={col}
-                                  strokeWidth={dragBlocked ? 3.5 : 2.5}
-                                  strokeDasharray="4 3"
+                                  strokeWidth={dragBlocked ? 2.2 : 1.5}
                                 />
                                 {dragBlocked ? (
-                                  <g stroke="#ef4444" strokeWidth={3} strokeLinecap="round" pointerEvents="none">
-                                    <line x1={pt.x - 7} y1={pt.y - 7} x2={pt.x + 7} y2={pt.y + 7} />
-                                    <line x1={pt.x + 7} y1={pt.y - 7} x2={pt.x - 7} y2={pt.y + 7} />
+                                  <g stroke="#ef4444" strokeWidth={2.5} strokeLinecap="round" pointerEvents="none">
+                                    <line x1={pt.x - 4} y1={pt.y - 4} x2={pt.x + 4} y2={pt.y + 4} />
+                                    <line x1={pt.x + 4} y1={pt.y - 4} x2={pt.x - 4} y2={pt.y + 4} />
                                   </g>
                                 ) : (
                                   <circle cx={pt.x} cy={pt.y} r={innerR} fill={col} />
                                 )}
                                 <text
-                                  x={pt.x + outerR + 6}
-                                  y={pt.y + 4}
+                                  x={pt.x + outerR + 4}
+                                  y={pt.y + 3}
                                   fill={col}
-                                  fontSize={14}
+                                  fontSize={10}
                                   fontWeight="700"
                                   fontFamily="JetBrains Mono, monospace"
                                   pointerEvents="none"
@@ -3640,39 +3692,64 @@ export function ClampHolesTab({
                               </g>
                             );
                           })}
-                          {/* Live Add-Hole Hover Preview Ring */}
+                          {/* Live Add-Hole Hover Preview: true 10mm screw head ring + inner drill dot + colored distance readout */}
                           {editorMode === "clamps" && clampAddMode && holeHoverPreview && !holeDragPreview && (() => {
                             const pt = mirrorPoint(holeHoverPreview.x, holeHoverPreview.y, SW, SH, settings.nestFrom);
                             const valid = holeHoverPreview.check.ok;
-                            const col = valid ? "#10b981" : "#ef4444";
-                            const outerR = Math.max(12, holeHoverPreview.check.requiredMm);
+                            const activeCutBitMm = resolveSheetCutParams(activeEntry.sheet, settings).bitMm;
+                            const clearance = measureClampHeadClearance(activeEntry.sheet, margin, holeHoverPreview.x, holeHoverPreview.y, activeCutBitMm, 10);
+                            const col = valid ? clearance.color : "#ef4444";
+                            const outerR = 5; // Exact Ø10mm screw head
+                            const innerR = Math.max(1.5, activeEntry.pilotDia / 2);
+                            const headEdgePt = mirrorPoint(clearance.headEdgeX, clearance.headEdgeY, SW, SH, settings.nestFrom);
+                            const partEdgePt = mirrorPoint(clearance.nearestPartX, clearance.nearestPartY, SW, SH, settings.nestFrom);
+                            const showDimLine = Number.isFinite(clearance.headToPartMm) && clearance.headToPartMm >= 0 && clearance.centerToPartMm <= 180;
+                            const midX = (headEdgePt.x + partEdgePt.x) / 2;
+                            const midY = (headEdgePt.y + partEdgePt.y) / 2;
                             return (
                               <g pointerEvents="none">
+                                {showDimLine && (
+                                  <g>
+                                    <line
+                                      x1={headEdgePt.x}
+                                      y1={headEdgePt.y}
+                                      x2={partEdgePt.x}
+                                      y2={partEdgePt.y}
+                                      stroke={col}
+                                      strokeWidth={1.6}
+                                      strokeDasharray="3 2"
+                                    />
+                                    <rect x={midX + 4} y={midY - 8} width={48} height={14} rx={3} fill={col} />
+                                    <text x={midX + 28} y={midY + 2} textAnchor="middle" fill="#ffffff" fontSize={9} fontWeight="700" fontFamily="JetBrains Mono, monospace">
+                                      {clearance.headToPartMm.toFixed(1)}mm
+                                    </text>
+                                  </g>
+                                )}
                                 <circle
                                   cx={pt.x}
                                   cy={pt.y}
                                   r={outerR}
                                   fill={col}
-                                  fillOpacity={valid ? 0.16 : 0.22}
+                                  fillOpacity={valid ? 0.18 : 0.24}
                                   stroke={col}
-                                  strokeWidth={2.5}
-                                  strokeDasharray={valid ? undefined : "6 4"}
+                                  strokeWidth={1.8}
+                                  strokeDasharray={valid ? undefined : "3 2"}
                                 />
                                 {valid ? (
-                                  <circle cx={pt.x} cy={pt.y} r={3.5} fill={col} />
+                                  <circle cx={pt.x} cy={pt.y} r={innerR} fill={col} />
                                 ) : (
-                                  <g stroke="#ef4444" strokeWidth={3} strokeLinecap="round">
-                                    <line x1={pt.x - 6} y1={pt.y - 6} x2={pt.x + 6} y2={pt.y + 6} />
-                                    <line x1={pt.x + 6} y1={pt.y - 6} x2={pt.x - 6} y2={pt.y + 6} />
+                                  <g stroke="#ef4444" strokeWidth={2.2} strokeLinecap="round">
+                                    <line x1={pt.x - 4} y1={pt.y - 4} x2={pt.x + 4} y2={pt.y + 4} />
+                                    <line x1={pt.x + 4} y1={pt.y - 4} x2={pt.x - 4} y2={pt.y + 4} />
                                   </g>
                                 )}
                                 {!valid && holeHoverPreview.check.message && (
                                   <g>
                                     <rect
                                       x={pt.x + outerR + 8}
-                                      y={pt.y - 12}
-                                      width={Math.max(96, holeHoverPreview.check.message.length * 7.5 + 16)}
-                                      height={22}
+                                      y={pt.y - 11}
+                                      width={Math.max(96, holeHoverPreview.check.message.length * 6.8 + 16)}
+                                      height={20}
                                       rx={4}
                                       fill="#ef4444"
                                     />
@@ -3680,7 +3757,7 @@ export function ClampHolesTab({
                                       x={pt.x + outerR + 16}
                                       y={pt.y + 3}
                                       fill="#ffffff"
-                                      fontSize={12}
+                                      fontSize={10}
                                       fontWeight="700"
                                       fontFamily="JetBrains Mono, monospace"
                                     >
@@ -3714,7 +3791,7 @@ export function ClampHolesTab({
               </div>
 
               {/* BOTTOM READOUT STRIP */}
-              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18] px-3 py-1.5 text-[11px]">
+              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-white/10 bg-white dark:bg-ink-900 px-3 py-1.5 text-[11px]">
                 {editorMode === "clamps" ? (
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span className="inline-flex items-center gap-1 text-ink-400 whitespace-nowrap">
@@ -3735,19 +3812,35 @@ export function ClampHolesTab({
                       </span>
                     ) : (
                       activeEntry.holes.map((h, idx) => {
-                        const isWarn = h.warnCloseMm !== undefined;
+                        const status = h.clearanceStatus ?? (h.warnCloseMm !== undefined ? "warn" : "safe");
+                        const badgeClass =
+                          status === "danger"
+                            ? "border-red-500/60 bg-red-50 text-red-800 dark:bg-red-950/60 dark:text-red-200"
+                            : status === "warn"
+                              ? "border-amber-500/60 bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                              : "border-emerald-500/50 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200";
                         return (
                           <span
                             key={`hole-row-${idx}`}
-                            className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono tabular-nums ${
-                              isWarn
-                                ? "border-amber-500/50 bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
-                                : "border-slate-200 bg-slate-50 text-ink-200 dark:border-white/12 dark:bg-white/[0.04]"
-                            }`}
+                            className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono tabular-nums ${badgeClass}`}
+                            title={`Screw head Ø${h.markerDiameter ?? 10}mm · Drill Ø${h.diameter}mm × ${h.depth}mm (T${h.toolNumber}${h.sourceSheetLabel ? ` · ${h.sourceSheetLabel}` : ""})`}
                           >
+                            <span
+                              className="inline-block h-2 w-2 rounded-full"
+                              style={{ backgroundColor: clampClearanceColor(status) }}
+                            />
                             <strong>#{idx + 1}</strong>
                             <span>X{Math.round(h.x)} Y{Math.round(h.y)}</span>
-                            {isWarn && <span title={`Closer than ${QARNAWI_CLAMP_MIN_CENTER_OFFSET}mm`}>⚠{h.warnCloseMm!.toFixed(1)}mm</span>}
+                            {h.headToPartMm !== undefined && (
+                              <span>
+                                H→P <strong>{h.headToPartMm.toFixed(1)}mm</strong>
+                              </span>
+                            )}
+                            {h.bitEdgeGapMm !== undefined && (
+                              <span className="opacity-85">
+                                (bit {h.bitEdgeGapMm.toFixed(1)}mm)
+                              </span>
+                            )}
                             {setSettings && (
                               <button
                                 type="button"
@@ -3811,7 +3904,7 @@ export function ClampHolesTab({
                               <button
                                 type="button"
                                 onClick={() => commitResetPartStartPoint(pIdx)}
-                                className="rounded border border-amber-500/45 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-px font-sans text-[10px] text-amber-800 dark:text-amber-200 hover:bg-amber-100 cursor-pointer"
+                                className="rounded border border-amber-500/45 bg-amber-50 dark:bg-amber-950/40 px-1.5 py-px font-sans text-[11px] text-amber-800 dark:text-amber-200 hover:bg-amber-100 cursor-pointer"
                                 title="Clear custom start point and restore auto-snap"
                               >
                                 Reset Start
@@ -3864,7 +3957,7 @@ export function ClampHolesTab({
             className={`w-9 shrink-0 flex flex-col items-center justify-center gap-2 border-l border-slate-200 dark:border-white/10 cursor-pointer transition-colors ${
               totalUnplacedCount > 0
                 ? "bg-amber-50/90 text-amber-800 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-950/60"
-                : "bg-white text-ink-300 hover:bg-slate-50 hover:text-ink-100 dark:bg-[#0a0f18] dark:hover:bg-white/[0.05]"
+                : "bg-white text-ink-300 hover:bg-slate-50 hover:text-ink-100 dark:bg-ink-900 dark:hover:bg-white/[0.05]"
             }`}
           >
             <ChevronLeft size={14} className="shrink-0" />
@@ -3875,7 +3968,7 @@ export function ClampHolesTab({
           </button>
         )}
         {trayOpen && (
-          <aside className="w-72 shrink-0 flex flex-col border-l border-slate-200 dark:border-white/10 bg-white dark:bg-[#0a0f18]">
+          <aside className="w-72 shrink-0 flex flex-col border-l border-slate-200 dark:border-white/10 bg-white dark:bg-ink-900">
             <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 px-3 py-2">
               <div className="flex items-center gap-1.5 min-w-0">
                 <Inbox size={13} className="text-amber-600 dark:text-amber-400 shrink-0" />
@@ -3936,7 +4029,7 @@ export function ClampHolesTab({
                               {Math.round(u.item.w)}×{Math.round(u.item.h)}mm · {u.matTitle} {u.thickness}mm
                             </div>
                           </div>
-                          <span className="shrink-0 rounded-[3px] border border-amber-500/35 bg-amber-100/70 dark:bg-amber-900/40 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-200">
+                          <span className="shrink-0 rounded-[3px] border border-amber-500/35 bg-amber-100/70 dark:bg-amber-900/40 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-200">
                             Returned
                           </span>
                         </div>
@@ -3968,7 +4061,7 @@ export function ClampHolesTab({
                               {item.w}×{item.h}mm · {item.matTitle} {item.thickness}mm
                             </div>
                           </div>
-                          <span className="shrink-0 rounded-[3px] border border-sky-500/30 bg-sky-50 dark:bg-sky-900/30 px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-sky-800 dark:text-sky-200">
+                          <span className="shrink-0 rounded-[3px] border border-sky-500/30 bg-sky-50 dark:bg-sky-900/30 px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-sky-800 dark:text-sky-200">
                             Parked
                           </span>
                         </div>
@@ -4013,14 +4106,14 @@ export function ClampHolesTab({
         const realCount = pendingDeleteEntry.sheet.placed.length - spareCount;
         return (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[1px] p-4"
+            className="fixed inset-0 z-[1100] flex items-center justify-center bg-black/55 backdrop-blur-[1px] p-4"
             role="dialog"
             aria-modal="true"
             aria-labelledby="sheet-prep-delete-title"
             onClick={() => setPendingDeleteEntry(null)}
           >
             <div
-              className="w-full max-w-md rounded-[8px] border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-[#1e1b18] p-4 shadow-xl space-y-3"
+              className="w-full max-w-md rounded-[8px] border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-ink-850 p-4 shadow-xl space-y-3"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-start gap-2.5">

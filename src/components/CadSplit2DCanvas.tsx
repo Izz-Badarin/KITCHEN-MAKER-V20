@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Columns3, ArrowDownUp, Rows3, Layers, ScanEye, PanelTop, ZoomIn, ZoomOut, Maximize2 } from "lucide-react";
+import { Columns3, ArrowDownUp, Rows3, ScanEye, PanelTop, ZoomIn, ZoomOut, Maximize2 } from "lucide-react";
 import type { Cabinet, ColumnSpec, RowSpec, Settings } from "../types";
 import { backThkOf, boxHeight, carcassDepth, columnLayout, doorDims, drawerBank, effectiveCarcassDepth, effectiveHasBack, effectiveRailHeight, frontThk, isCorner, isNarrowEmptyCabinet, kickH, railShelfYs, resolveHiddenDrawerBox, resolvedBottomRailDepth, resolvedTopRailDepth, stackOn } from "../lib/model";
 import { resolveCabinetMethod, resolveCabinetShelfSettings, solveCarcassJoints } from "../lib/polyboard";
@@ -496,13 +496,13 @@ export function CadSplit2DCanvas({
   return (
     <div className="flex h-full min-h-0 flex-col bg-ink-900 dark:bg-[#08101c] blueprint-grid select-none">
       {/* Top 2D Drafting Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-300/80 dark:border-white/[0.08] bg-[#e2eaf4] dark:bg-[#0d1526] px-3 py-1.5">
-        <div className="flex items-center gap-1.5">
-          <div className="inline-flex rounded-md border border-slate-300 dark:border-white/[0.1] bg-ink-900 dark:bg-ink-900 p-0.5 text-[11px]">
+      <div className="shrink-0 flex h-9 items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#0b1322] px-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <div className="inline-flex shrink-0 rounded-[4px] border border-slate-300/80 dark:border-white/[0.1] bg-white/80 dark:bg-[#08101c] p-0.5 text-[11px]">
             <button
               type="button"
               onClick={() => setViewMode("front")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 font-medium whitespace-nowrap transition-colors ${
                 viewMode === "front"
                   ? "bg-sky-600 text-white dark:bg-sky-400 dark:text-slate-950 font-semibold"
                   : "text-ink-300 hover:text-ink-100"
@@ -513,7 +513,7 @@ export function CadSplit2DCanvas({
             <button
               type="button"
               onClick={() => setViewMode("section")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors ${
+              className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 font-medium whitespace-nowrap transition-colors ${
                 viewMode === "section"
                   ? "bg-sky-600 text-white dark:bg-sky-400 dark:text-slate-950 font-semibold"
                   : "text-ink-300 hover:text-ink-100"
@@ -522,35 +522,21 @@ export function CadSplit2DCanvas({
               <ScanEye size={11} /> Section
             </button>
           </div>
-          <span className="hidden sm:inline-flex items-center gap-1 rounded border border-slate-300 dark:border-white/[0.08] bg-ink-850 dark:bg-ink-900/70 px-2 py-0.5 text-[10.5px] font-medium text-sky-700 dark:text-sky-300">
-            <Layers size={11} /> {method.name}
-          </span>
-          {isPolyCorner && (
-            <span
-              className={`inline-flex items-center rounded border px-2 py-0.5 font-mono text-[10.5px] font-bold ${
-                isCornerH33
-                  ? "border-sky-500/45 bg-sky-500/15 text-sky-800 dark:text-sky-200"
-                  : "border-emerald-500/45 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200"
-              }`}
-              title={isCornerH33 ? "Top & Bottom cap full polygon; sides shortened by 2×T" : "Sides run full box height; Top & Bottom inset"}
-            >
-              {cornerLabel} · {isCornerH33 ? `Sides ${Math.round(leftSideH * 10) / 10}` : `Sides ${Math.round(BH)}`}
-            </span>
-          )}
-          <div className="inline-flex items-center overflow-hidden rounded-md border border-slate-300 dark:border-white/[0.1] bg-ink-900 text-[10.5px]">
+
+          <div className="inline-flex shrink-0 items-center overflow-hidden rounded-[4px] border border-slate-300/80 dark:border-white/[0.1] bg-white/80 dark:bg-[#08101c] text-[11px]">
             <button
               type="button"
               onClick={() => zoomAt(1 / 1.25)}
               title="Zoom out"
-              className="px-1.5 py-0.5 text-ink-200 hover:bg-ink-800"
+              className="px-1.5 py-0.5 text-ink-300 hover:bg-slate-200/70 dark:hover:bg-white/[0.06] hover:text-ink-100"
             >
               <ZoomOut size={12} />
             </button>
             <button
               type="button"
               onClick={resetZoom}
-              title="Reset zoom to Fit (100%)"
-              className="min-w-[40px] px-1.5 py-0.5 font-mono font-semibold text-ink-100 hover:bg-ink-800"
+              title="Reset zoom to fit (100%)"
+              className="min-w-[38px] px-1 py-0.5 font-mono text-[10.5px] tabular-nums text-ink-200 hover:bg-slate-200/70 dark:hover:bg-white/[0.06]"
             >
               {Math.round(viewXform.zoom * 100)}%
             </button>
@@ -558,61 +544,76 @@ export function CadSplit2DCanvas({
               type="button"
               onClick={() => zoomAt(1.25)}
               title="Zoom in"
-              className="px-1.5 py-0.5 text-ink-200 hover:bg-ink-800"
+              className="px-1.5 py-0.5 text-ink-300 hover:bg-slate-200/70 dark:hover:bg-white/[0.06] hover:text-ink-100"
             >
               <ZoomIn size={12} />
             </button>
             <button
               type="button"
               onClick={resetZoom}
-              title="Fit view"
-              className="inline-flex items-center gap-0.5 border-l border-slate-300 dark:border-white/[0.1] px-1.5 py-0.5 text-ink-200 hover:bg-ink-800"
+              title="Fit drawing"
+              className="border-l border-slate-200 dark:border-white/[0.1] px-1.5 py-0.5 text-ink-300 hover:bg-slate-200/70 dark:hover:bg-white/[0.06] hover:text-ink-100"
             >
-              <Maximize2 size={11} /> Fit
+              <Maximize2 size={11} />
             </button>
+          </div>
+
+          <div className="hidden xl:flex min-w-0 items-center gap-1.5 truncate text-[11px] text-ink-400">
+            <span className="truncate">{method.name}</span>
+            {isPolyCorner && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className="shrink-0 font-mono tabular-nums font-medium text-ink-200"
+                  title={isCornerH33 ? "Top & Bottom cap full polygon; sides shortened by 2×T" : "Sides run full box height; Top & Bottom inset"}
+                >
+                  {cornerLabel} ({isCornerH33 ? `${Math.round(leftSideH * 10) / 10}` : `${Math.round(BH)}`})
+                </span>
+              </>
+            )}
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex shrink-0 items-center gap-1">
           <span
-            className={`font-mono text-[10.5px] px-2 py-0.5 rounded border ${
-              selectedPanelKey
-                ? "border-orange-500/40 bg-orange-500/12 text-orange-800 dark:border-orange-400/40 dark:bg-orange-400/10 dark:text-orange-200"
-                : "border-sky-500/35 bg-sky-500/12 text-sky-800 dark:border-sky-400/30 dark:bg-sky-400/10 dark:text-sky-200"
-            }`}
+            className="hidden sm:inline max-w-[150px] truncate text-[11px] font-medium text-ink-300 mr-1"
+            title={selectedLabel}
           >
             {selectedLabel}
           </span>
 
           {onUpdateCabinet && viewMode === "front" && (
-            <div className="flex items-center gap-1">
+            <>
               <button
                 type="button"
                 onClick={handleQuickSplitH}
                 title="Split selected section into stacked rows"
-                className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-white/[0.1] bg-ink-850 dark:bg-ink-900 px-2 py-0.5 text-[10.5px] font-medium text-ink-200 hover:border-sky-500/50 hover:text-sky-700 dark:hover:text-sky-300"
+                className="cad-toolbtn whitespace-nowrap"
               >
-                <Rows3 size={11} className="text-sky-600 dark:text-sky-400" /> Split H
+                <Rows3 size={11} />
+                <span>Split H</span>
               </button>
               <button
                 type="button"
                 onClick={handleQuickSplitV}
                 title="Split selected row into side-by-side columns"
-                className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-white/[0.1] bg-ink-850 dark:bg-ink-900 px-2 py-0.5 text-[10.5px] font-medium text-ink-200 hover:border-teal-500/50 hover:text-teal-700 dark:hover:text-teal-300"
+                className="cad-toolbtn whitespace-nowrap"
               >
-                <Columns3 size={11} className="text-teal-600 dark:text-teal-400" /> Split V
+                <Columns3 size={11} />
+                <span>Split V</span>
               </button>
               {cabinet.rows.length > 1 && (
                 <button
                   type="button"
                   onClick={handleEqualizeRows}
                   title="Equalize row heights"
-                  className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-white/[0.1] bg-ink-850 dark:bg-ink-900 px-2 py-0.5 text-[10.5px] font-medium text-ink-200 hover:border-amber-500/50 hover:text-amber-700 dark:hover:text-amber-300"
+                  className="cad-toolbtn whitespace-nowrap"
                 >
-                  <ArrowDownUp size={11} className="text-amber-600 dark:text-amber-400" /> Equal
+                  <ArrowDownUp size={11} />
+                  <span>Equal</span>
                 </button>
               )}
-            </div>
+            </>
           )}
         </div>
       </div>

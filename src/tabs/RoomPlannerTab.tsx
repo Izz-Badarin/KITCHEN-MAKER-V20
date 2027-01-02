@@ -1485,7 +1485,7 @@ export function RoomPlannerTab({
           role="dialog"
           aria-modal="true"
           aria-label="Room 3D High-Resolution Render Preview"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-[1100] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
           onClick={() => setLightboxPng(null)}
         >
           <div

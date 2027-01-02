@@ -19,6 +19,12 @@ export const ATC_T5_LINEAR_CLEAR_DEPTH = 8;
 export const ATC_T4_CUT_TOOL_NUMBER = 4;
 export const ATC_T5_TOOL_NUMBER = 5;
 export const ATC_CLAMP_HOLE_DIAMETER = 10;
+export const CLAMP_SCREW_HEAD_DIAMETER_MM = ATC_CLAMP_HOLE_DIAMETER;
+export const CLAMP_SCREW_HEAD_RADIUS_MM = CLAMP_SCREW_HEAD_DIAMETER_MM / 2;
+/** Required minimum clearance (mm) from Ø10mm screw head outer edge to router bit outer edge (Green). */
+export const CLAMP_REQUIRED_BIT_EDGE_GAP_MM = 7;
+/** Caution threshold (mm) from Ø10mm screw head outer edge to router bit outer edge (Amber: 3–6.9mm; Red: <3mm). */
+export const CLAMP_WARN_BIT_EDGE_GAP_MM = 3;
 export const ATC_CLAMP_HOLE_DEFAULT_DEPTH = 6;
 export const QARNAWI_CLAMP_PILOT_DIAMETER = 4;
 export const QARNAWI_CLAMP_PILOT_DEPTH = 5;
@@ -26,13 +32,14 @@ export const QARNAWI_CLAMP_PILOT_DEPTH_BACK = 2;
 export function qarnawiClampPilotDepthForMaterial(material: string | undefined): number {
   return material === "back" ? QARNAWI_CLAMP_PILOT_DEPTH_BACK : QARNAWI_CLAMP_PILOT_DEPTH;
 }
-/** Izzat T5 (Ø4.9mm) clamp pilot hole depth is always 3mm across all materials. */
+/** Clamp pilot hole depth (3mm direct plunge across all materials for both Izzat and Mohammad profiles). */
 export const IZZAT_CLAMP_PILOT_DEPTH_MM = 3;
+export const CLAMP_PILOT_DEPTH_MM = 3;
 export function clampPilotDepthForProfile(
   profile: MachineToolProfile | undefined,
   material: string | undefined,
 ): number {
-  if (isIzzatProfile(profile)) return IZZAT_CLAMP_PILOT_DEPTH_MM;
+  if (isIzzatProfile(profile) || isQarnawiProfile(profile)) return CLAMP_PILOT_DEPTH_MM;
   return qarnawiClampPilotDepthForMaterial(material);
 }
 export const ATC_SHELF_DRAWER_HOLE_DEPTH = 12;
@@ -1272,6 +1279,28 @@ export function findEnabled6mmFlatRouter(profile: MachineToolProfile | undefined
     candidates.find((t) => t.toolShape === "compression" || t.toolShape === "slot-drill") ??
     candidates[0]
   );
+}
+
+/**
+ * Resolves the enabled Ø4mm or Ø6mm flat router bit used to direct-plunge clamp pilot holes
+ * matching the previous sheet's ending cut bit (falling back cleanly to active/6mm/4mm).
+ */
+export function resolveClampDrillToolForEndingBit(
+  profile: MachineToolProfile | undefined,
+  endingBitDiameterMm?: number,
+): MachineToolSlot | undefined {
+  if (!profile) return undefined;
+  const t4 = findEnabled4mmFlatRouter(profile);
+  const t6 = findEnabled6mmFlatRouter(profile);
+  if (typeof endingBitDiameterMm === "number" && Number.isFinite(endingBitDiameterMm)) {
+    if (Math.abs(endingBitDiameterMm - 4) <= 0.35 && t4) return t4;
+    if (Math.abs(endingBitDiameterMm - 6) <= 0.35 && t6) return t6;
+  }
+  const active = profile.tools.find((t) => t.toolNumber === profile.activeCutToolNumber && isFlatRouterSlot(t));
+  if (active && (Math.abs(active.diameter - 4) <= 0.35 || Math.abs(active.diameter - 6) <= 0.35)) {
+    return active;
+  }
+  return t6 ?? t4 ?? active;
 }
 
 /** Dynamically locate the enabled Ø35mm hinge-cup boring bit (prefers T15, falls back to T7/T5 or any Ø35mm hinge-boring drill). */

@@ -20,6 +20,11 @@ import { computeEqualStepDownDepths, generateToolpaths, orderItemsNearestNeighbo
 import {
   ATC_CLAMP_HOLE_DIAMETER,
   ATC_OPERATION_TOOLING_RULES_ID,
+  CLAMP_PILOT_DEPTH_MM,
+  CLAMP_REQUIRED_BIT_EDGE_GAP_MM,
+  CLAMP_SCREW_HEAD_DIAMETER_MM,
+  CLAMP_SCREW_HEAD_RADIUS_MM,
+  CLAMP_WARN_BIT_EDGE_GAP_MM,
   IZZAT_MACHINE_PROFILE_ID,
   IZZAT_T5_DRILL_DIAMETER_MM,
   QARNAWI_CLAMP_PILOT_DIAMETER,
@@ -32,6 +37,7 @@ import {
   isIzzatProfile,
   isQarnawiProfile,
   izzatToolPhaseRank,
+  resolveClampDrillToolForEndingBit,
 } from "./atcTools";
 import { buildPartMiterToolpaths, resolveMiterVBitTool } from "./miterDesigner";
 import { isNonRectPolygonPart, placedPolyPoints, polygonsMinDistance } from "./polygonNest";
@@ -124,6 +130,23 @@ function validateSyntecMachineCoordinates(
     : [];
 }
 
+export type ClampClearanceStatus = "safe" | "warn" | "danger";
+
+export interface ClampHeadClearanceMetrics {
+  centerToPartMm: number;
+  headToPartMm: number;
+  bitEdgeGapMm: number;
+  requiredHeadToPartMm: number;
+  requiredCenterToPartMm: number;
+  status: ClampClearanceStatus;
+  color: string;
+  nearestPartX: number;
+  nearestPartY: number;
+  headEdgeX: number;
+  headEdgeY: number;
+  cutBitDiameterMm: number;
+}
+
 export interface CncSheetScrewHoleSpec {
   x: number;
   y: number;
@@ -131,13 +154,21 @@ export interface CncSheetScrewHoleSpec {
   depth: number;
   toolNumber: number;
   markerDiameter?: number;
-  pilotMode?: "t2-pilot" | "t5-pilot";
+  pilotMode?: "t2-pilot" | "t5-pilot" | "ending-bit-pilot";
   /** Edge of the last-cut part guarded by this clamp hole ("bottom" default, "left" on any sheet). */
   side?: "bottom" | "left";
-  /** True when manually moved or added by the user (allows <12.5mm center offset with warning). */
+  /** True when manually moved or added by the user (allows override with color-coded warning). */
   manual?: boolean;
-  /** Center-to-nearest-part distance (mm) when strictly less than 12.5mm on a manual override hole. */
+  /** Center-to-nearest-part distance (mm) when closer than required safe center offset. */
   warnCloseMm?: number;
+  /** Human label explaining which sheet's ending bit drilled this clamp hole (e.g. "from Sheet 1"). */
+  sourceSheetLabel?: string;
+  /** Distance (mm) from Ø10mm screw head outer edge to nearest part edge. */
+  headToPartMm?: number;
+  /** Clearance (mm) from Ø10mm screw head outer edge to nearest router bit edge (target ≥ 7mm). */
+  bitEdgeGapMm?: number;
+  /** Semantic clearance status derived from bit-edge gap (safe ≥7mm, warn 3–6.9mm, danger <3mm). */
+  clearanceStatus?: ClampClearanceStatus;
 }
 
 export interface CncSheetOptions extends CncProgramOptions {
@@ -148,6 +179,8 @@ export interface CncSheetOptions extends CncProgramOptions {
   screwHolePartClearance?: number;
   /** Optional per-operation ATC tool overrides (holes / drawer grooves / linear grooves / cuts). */
   toolOverrides?: CncJobToolOverrides;
+  /** Optional run-order note emitted as a parenthesized G-code header comment (e.g. "AFTER SHEET 1"). */
+  expectedOrderLabel?: string;
 }
 
 function controllerName(controller: CncController): string {
@@ -710,8 +743,9 @@ export function generateCncSheetToolpaths(
     depth: hole.depth,
     ...(hole.markerDiameter != null ? { markerDiameter: hole.markerDiameter } : {}),
   }));
-  if (isIzzat && screwHolePaths.length > 0) {
-    // Merge Izzat clamp pilot holes into the same phase-sorted pool so T5 runs in ONE contiguous phase.
+  const hasEndingBitClampHoles = (screwHoles ?? []).some((h) => h.pilotMode === "ending-bit-pilot");
+  if (isIzzat && screwHolePaths.length > 0 && !hasEndingBitClampHoles) {
+    // Legacy T5 clamp pilot holes merge into the single T5 phase.
     const merged: Toolpath[] = [];
     const entries: Array<{ path: Toolpath; isScrew: boolean; idx: number }> = [
       ...screwHolePaths.map((path, idx) => ({ path, isScrew: true, idx })),
@@ -856,6 +890,154 @@ export function findClampPilotTool(profile: MachineToolProfile | undefined) {
 
 export const QARNAWI_CLAMP_MIN_CENTER_OFFSET = 12.5;
 
+export function clampClearanceColor(status: ClampClearanceStatus): string {
+  if (status === "safe") return "#10b981";
+  if (status === "warn") return "#f59e0b";
+  return "#ef4444";
+}
+
+function closestPointOnSegment2D(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+): [number, number] {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq <= 1e-12) return [ax, ay];
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / lenSq));
+  return [ax + t * vx, ay + t * vy];
+}
+
+function closestPointOnPlacedPart(
+  placed: PlacedPart,
+  margin: number,
+  x: number,
+  y: number,
+): { dist: number; px: number; py: number; inside: boolean } {
+  if (isNonRectPolygonPart(placed.part)) {
+    const localPoly = placedPolyPoints(placed);
+    if (localPoly.length >= 3) {
+      const worldPoly: [number, number][] = localPoly.map(([lx, ly]) => [lx + margin, ly + margin]);
+      const inside = pointInPolygon2D(x, y, worldPoly);
+      let bestDist = Number.POSITIVE_INFINITY;
+      let bestPx = x;
+      let bestPy = y;
+      for (let i = 0; i < worldPoly.length; i++) {
+        const a = worldPoly[i];
+        const b = worldPoly[(i + 1) % worldPoly.length];
+        const [cx, cy] = closestPointOnSegment2D(x, y, a[0], a[1], b[0], b[1]);
+        const d = Math.hypot(cx - x, cy - y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestPx = cx;
+          bestPy = cy;
+        }
+      }
+      return { dist: inside ? 0 : bestDist, px: bestPx, py: bestPy, inside };
+    }
+  }
+  const pLeft = placed.x + margin;
+  const pRight = pLeft + placed.w;
+  const pBottom = placed.y + margin;
+  const pTop = pBottom + placed.h;
+  const inside = x >= pLeft && x <= pRight && y >= pBottom && y <= pTop;
+  const px = Math.max(pLeft, Math.min(pRight, x));
+  const py = Math.max(pBottom, Math.min(pTop, y));
+  return { dist: inside ? 0 : Math.hypot(px - x, py - y), px, py, inside };
+}
+
+/**
+ * Measures the exact clearance from a Ø10mm clamp screw head outer edge to the nearest placed part edge
+ * and implies the open gap to the router bit edge (assuming outside contour cut with `cutBitDiameterMm`).
+ * - Green ("safe"): bit-edge gap >= 7mm (head->part >= 13mm for Ø6mm bit, >= 11mm for Ø4mm bit)
+ * - Amber ("warn"): 3mm <= bit-edge gap < 7mm
+ * - Red ("danger"): bit-edge gap < 3mm (or on part)
+ */
+export function measureClampHeadClearance(
+  sheet: Sheet,
+  margin: number,
+  x: number,
+  y: number,
+  cutBitDiameterMm = 6,
+  screwHeadDiameterMm = CLAMP_SCREW_HEAD_DIAMETER_MM,
+): ClampHeadClearanceMetrics {
+  const cutDia = Number.isFinite(cutBitDiameterMm) && cutBitDiameterMm > 0 ? cutBitDiameterMm : 6;
+  const headR = (Number.isFinite(screwHeadDiameterMm) && screwHeadDiameterMm > 0 ? screwHeadDiameterMm : CLAMP_SCREW_HEAD_DIAMETER_MM) / 2;
+  const requiredHeadToPartMm = Math.round((CLAMP_REQUIRED_BIT_EDGE_GAP_MM + cutDia) * 10) / 10;
+  const requiredCenterToPartMm = Math.round((headR + requiredHeadToPartMm) * 10) / 10;
+
+  if (!sheet.placed.length) {
+    return {
+      centerToPartMm: Number.POSITIVE_INFINITY,
+      headToPartMm: Number.POSITIVE_INFINITY,
+      bitEdgeGapMm: Number.POSITIVE_INFINITY,
+      requiredHeadToPartMm,
+      requiredCenterToPartMm,
+      status: "safe",
+      color: clampClearanceColor("safe"),
+      nearestPartX: x,
+      nearestPartY: y,
+      headEdgeX: x,
+      headEdgeY: y,
+      cutBitDiameterMm: cutDia,
+    };
+  }
+
+  let bestDist = Number.POSITIVE_INFINITY;
+  let bestPx = x;
+  let bestPy = y;
+  let insideAny = false;
+  for (const placed of sheet.placed) {
+    const info = closestPointOnPlacedPart(placed, margin, x, y);
+    if (info.inside) {
+      bestDist = 0;
+      bestPx = info.px;
+      bestPy = info.py;
+      insideAny = true;
+      break;
+    }
+    if (info.dist < bestDist) {
+      bestDist = info.dist;
+      bestPx = info.px;
+      bestPy = info.py;
+    }
+  }
+
+  const dx = bestPx - x;
+  const dy = bestPy - y;
+  const len = Math.hypot(dx, dy);
+  const headEdgeX = len > 1e-6 ? x + (dx / len) * Math.min(headR, len) : x;
+  const headEdgeY = len > 1e-6 ? y + (dy / len) * Math.min(headR, len) : y;
+  const headToPartRaw = insideAny ? -headR : bestDist - headR;
+  const bitEdgeGapRaw = headToPartRaw - cutDia;
+  const status: ClampClearanceStatus = insideAny
+    ? "danger"
+    : bitEdgeGapRaw >= CLAMP_REQUIRED_BIT_EDGE_GAP_MM - 1e-4
+      ? "safe"
+      : bitEdgeGapRaw >= CLAMP_WARN_BIT_EDGE_GAP_MM - 1e-4
+        ? "warn"
+        : "danger";
+
+  return {
+    centerToPartMm: Math.max(0, Math.round(bestDist * 10) / 10),
+    headToPartMm: Math.round(headToPartRaw * 10) / 10,
+    bitEdgeGapMm: Math.round(bitEdgeGapRaw * 10) / 10,
+    requiredHeadToPartMm,
+    requiredCenterToPartMm,
+    status,
+    color: clampClearanceColor(status),
+    nearestPartX: bestPx,
+    nearestPartY: bestPy,
+    headEdgeX,
+    headEdgeY,
+    cutBitDiameterMm: cutDia,
+  };
+}
+
 export function measureMinClampCenterOffset(
   sheet: Sheet,
   margin: number,
@@ -937,17 +1119,16 @@ function signedDistanceToPlacedPart(
 }
 
 /**
- * Shared safe center-to-part clearance threshold (mm) for manual clamp-hole placement.
- * Guarantees at least 12.5mm center offset AND clears the active router bit travel path + pilot radius + 2mm safety margin.
- * Any narrow gap between adjacent parts smaller than `2 * safeOffset` (i.e. < 25mm) is automatically blocked.
+ * Shared safe center-to-part clearance threshold (mm) for clamp-hole placement:
+ *   R_head (5mm for Ø10mm screw head) + 7mm required bit-edge gap + cutBitDiameterMm
+ *   → 18mm for Ø6mm cut bit (13mm head→part) · 16mm for Ø4mm cut bit (11mm head→part).
  */
 export function clampHoleSafePartOffsetMm(
   activeCutBitDiameterMm = 6,
-  pilotDiameterMm = IZZAT_T5_DRILL_DIAMETER_MM,
+  _pilotDiameterMm = CLAMP_SCREW_HEAD_DIAMETER_MM,
 ): number {
   const cutDia = Number.isFinite(activeCutBitDiameterMm) && activeCutBitDiameterMm > 0 ? activeCutBitDiameterMm : 6;
-  const pilotR = Number.isFinite(pilotDiameterMm) && pilotDiameterMm > 0 ? pilotDiameterMm / 2 : IZZAT_T5_DRILL_DIAMETER_MM / 2;
-  return Math.max(QARNAWI_CLAMP_MIN_CENTER_OFFSET, cutDia + pilotR + 2);
+  return CLAMP_SCREW_HEAD_RADIUS_MM + CLAMP_REQUIRED_BIT_EDGE_GAP_MM + cutDia;
 }
 
 /**
@@ -1053,17 +1234,19 @@ function placeQarnawiSideClampHoles(
   margin: number,
   lastIdx: number,
   side: "bottom" | "left",
+  cutBitDiameterMm = 6,
 ): CncSheetScrewHoleSpec[] {
   const lastPlaced = sheet.placed[lastIdx];
   if (!lastPlaced) return [];
 
-  const markerDiameter = ATC_CLAMP_HOLE_DIAMETER;
+  const markerDiameter = CLAMP_SCREW_HEAD_DIAMETER_MM;
   const markerRadius = markerDiameter / 2;
   const edgeSafe = markerRadius + CNC_CLAMP_HOLE_EDGE_CLEARANCE;
-  // Minimum 12.5mm from hole center to nearest part edge (7.5mm from Ø10mm marker edge).
-  const minPartGap = QARNAWI_CLAMP_MIN_CENTER_OFFSET - markerRadius; // 7.5mm
+  // Minimum center-to-part offset guarantees 7mm gap from Ø10mm screw head edge to router bit edge
+  // (13mm head→part for Ø6mm bit = 18mm center offset; 11mm head→part for Ø4mm bit = 16mm center offset).
+  const minDist = clampHoleSafePartOffsetMm(cutBitDiameterMm);
+  const minPartGap = minDist - markerRadius;
   const minSpacing = 30;
-  const minDist = QARNAWI_CLAMP_MIN_CENTER_OFFSET; // 12.5mm
 
   const isFree = (x: number, y: number, chosen: CncSheetScrewHoleSpec[]): boolean => {
     if (x < edgeSafe || x > sheet.sheetW - edgeSafe || y < edgeSafe || y > sheet.sheetH - edgeSafe) return false;
@@ -1382,9 +1565,97 @@ export function resolveQarnawiSheetClampHoles(
   return buildQarnawiBottomClampHoles(sheet, profile, margin, partOrder, partClearance, options);
 }
 
+export interface ResolvedClampEndingBit {
+  toolNumber: number;
+  diameter: number;
+  sourceLabel?: string;
+}
+
 /**
- * Resolves active clamp pilot holes for BOTH Mohammad (T4 Ø4mm, material-specific depth)
- * and Izzat (T5 Ø4.9mm drill, fixed 3mm depth in ALL materials).
+ * Determines the actual ending cutting bit diameter (Ø4mm or Ø6mm) emitted at the end of a sheet's
+ * real toolpaths (accounting for small-part Ø4mm swaps when enabled), falling back to `fallbackBitMm`.
+ */
+export function inferActualEndingCutBitMm(
+  sheet: Sheet,
+  profile: MachineToolProfile | undefined,
+  margin: number,
+  grooveDepth: number,
+  partOrder: number[] = [],
+  startNodesByPart?: Record<number, number>,
+  toolOverrides?: CncJobToolOverrides,
+  startEdgePointsByPart?: Record<number, CncStartEdgePoint>,
+  fallbackBitMm = 6,
+): number {
+  if (!sheet.placed.length || !profile) return fallbackBitMm;
+  try {
+    const paths = generateCncSheetToolpaths(
+      sheet,
+      profile,
+      margin,
+      grooveDepth,
+      partOrder,
+      startNodesByPart,
+      [],
+      toolOverrides,
+      startEdgePointsByPart,
+    );
+    for (let i = paths.length - 1; i >= 0; i--) {
+      const p = paths[i];
+      if (p.id.startsWith("sheet-screw-hole-")) continue;
+      if (Math.abs(p.toolDiameter - 4) <= 0.35 || Math.abs(p.toolDiameter - 6) <= 0.35) {
+        return Math.abs(p.toolDiameter - 4) <= 0.35 ? 4 : 6;
+      }
+    }
+  } catch {
+    // Fall back safely if toolpath preview cannot be built for an unconfigured profile.
+  }
+  return fallbackBitMm;
+}
+
+/**
+ * Resolves the active clamp drill bit (Ø4mm or Ø6mm) for every sheet in a multi-sheet sequence:
+ *  - Sheet 1 (index 0): uses Sheet 1's own ending cut bit
+ *  - Sheet N (index > 0): uses Sheet N-1's ending cut bit
+ */
+export function resolveEndingBitForSheetSequence(
+  sheetCutBitsMm: number[],
+  profile: MachineToolProfile | undefined,
+): ResolvedClampEndingBit[] {
+  return sheetCutBitsMm.map((_bitMm, idx) => {
+    const refIdx = idx === 0 ? 0 : idx - 1;
+    const refDia = sheetCutBitsMm[refIdx];
+    const tool = resolveClampDrillToolForEndingBit(profile, refDia);
+    const dia = tool?.diameter ?? (typeof refDia === "number" && Number.isFinite(refDia) && refDia > 0 ? refDia : 6);
+    const toolNumber = tool?.toolNumber ?? profile?.activeCutToolNumber ?? 6;
+    const sourceLabel = idx === 0 ? "Sheet 1 ending bit" : `from Sheet ${refIdx + 1}`;
+    return { toolNumber, diameter: dia, sourceLabel };
+  });
+}
+
+function attachClampClearance(
+  sheet: Sheet,
+  margin: number,
+  hole: CncSheetScrewHoleSpec,
+  cutBitDiameterMm: number,
+  sourceSheetLabel?: string,
+): CncSheetScrewHoleSpec {
+  const metrics = measureClampHeadClearance(sheet, margin, hole.x, hole.y, cutBitDiameterMm, hole.markerDiameter ?? CLAMP_SCREW_HEAD_DIAMETER_MM);
+  return {
+    ...hole,
+    ...(sourceSheetLabel ? { sourceSheetLabel } : {}),
+    headToPartMm: metrics.headToPartMm,
+    bitEdgeGapMm: metrics.bitEdgeGapMm,
+    clearanceStatus: metrics.status,
+    ...(metrics.status !== "safe" ? { warnCloseMm: metrics.centerToPartMm } : { warnCloseMm: undefined }),
+  };
+}
+
+/**
+ * Resolves active clamp pilot holes for BOTH Mohammad (Qarnawi) and Izzat profiles:
+ * - Outer visual/safety screw head diameter: always Ø10mm (`markerDiameter: 10`).
+ * - Machined hole: direct vertical plunge (NO pocket/clearance) to **3mm depth** using the
+ *   previous sheet's ending Ø4mm or Ø6mm cut bit (Sheet 1 uses Sheet 1's own ending bit).
+ * - Clearance: checks **7mm gap from Ø10mm screw head edge to router bit edge** (Green/Amber/Red).
  */
 export function resolveSheetClampHoles(
   sheet: Sheet,
@@ -1393,39 +1664,114 @@ export function resolveSheetClampHoles(
   partOrder: number[] = [],
   partClearance = 5,
   manualHoles?: Array<{ x: number; y: number; side?: "bottom" | "left" }>,
-  options?: { allowLeft?: boolean; preferredSide?: "bottom" | "left"; autoEnabled?: boolean },
+  options?: {
+    allowLeft?: boolean;
+    preferredSide?: "bottom" | "left";
+    autoEnabled?: boolean;
+    cutBitDiameterMm?: number;
+    endingBit?: ResolvedClampEndingBit;
+  },
 ): CncSheetScrewHoleSpec[] {
   if (!sheet.placed.length || !isClampPilotCapableProfile(profile) || !Number.isFinite(margin) || margin < 0) return [];
-  if (isQarnawiProfile(profile)) {
-    return resolveQarnawiSheetClampHoles(sheet, profile, margin, partOrder, partClearance, manualHoles, options);
+  const activeCutSlot = profile?.tools.find((t) => t.toolNumber === profile.activeCutToolNumber);
+  const cutBitDiameterMm =
+    options?.cutBitDiameterMm && Number.isFinite(options.cutBitDiameterMm) && options.cutBitDiameterMm > 0
+      ? options.cutBitDiameterMm
+      : activeCutSlot?.diameter && activeCutSlot.diameter > 0
+        ? activeCutSlot.diameter
+        : 6;
+  const resolvedTool = options?.endingBit
+    ? undefined
+    : resolveClampDrillToolForEndingBit(profile, cutBitDiameterMm);
+  const drillToolNumber = options?.endingBit?.toolNumber ?? resolvedTool?.toolNumber;
+  const drillDiameter = options?.endingBit?.diameter ?? resolvedTool?.diameter;
+  const sourceSheetLabel = options?.endingBit?.sourceLabel;
+
+  // Fallback to legacy pilot resolver only if no 4mm/6mm ending bit exists in the profile.
+  if (drillToolNumber == null || !drillDiameter) {
+    if (isQarnawiProfile(profile)) {
+      return resolveQarnawiSheetClampHoles(sheet, profile, margin, partOrder, partClearance, manualHoles, options);
+    }
+    const t5Tool = findIzzatT5DrillTool(profile);
+    if (!t5Tool) return [];
+    const pilotDepth = clampPilotDepthForProfile(profile, sheet.material);
+    if (sheet.thickness <= pilotDepth) return [];
+    if (manualHoles !== undefined) {
+      return manualHoles.map((h) =>
+        attachClampClearance(
+          sheet,
+          margin,
+          {
+            x: Math.round(h.x * 100) / 100,
+            y: Math.round(h.y * 100) / 100,
+            diameter: IZZAT_T5_DRILL_DIAMETER_MM,
+            depth: pilotDepth,
+            toolNumber: t5Tool.toolNumber,
+            markerDiameter: CLAMP_SCREW_HEAD_DIAMETER_MM,
+            pilotMode: "t5-pilot" as const,
+            ...(h.side ? { side: h.side } : {}),
+            manual: true,
+          },
+          cutBitDiameterMm,
+        ),
+      );
+    }
+    if (!options?.autoEnabled) return [];
+    const lastIdxCandidate = partOrder.length > 0 ? partOrder[partOrder.length - 1] : sheet.placed.length - 1;
+    const lastIdx =
+      Number.isInteger(lastIdxCandidate) && lastIdxCandidate >= 0 && lastIdxCandidate < sheet.placed.length
+        ? lastIdxCandidate
+        : sheet.placed.length - 1;
+    const allowLeft = options?.allowLeft ?? true;
+    const preferredSide = options?.preferredSide ?? sheet.qarnawiClampSide ?? "bottom";
+    const sideOrder: Array<"bottom" | "left"> =
+      preferredSide === "left" && allowLeft ? ["left", "bottom"] : allowLeft ? ["bottom", "left"] : ["bottom"];
+    for (const side of sideOrder) {
+      const base = placeQarnawiSideClampHoles(sheet, t5Tool.toolNumber, pilotDepth, margin, lastIdx, side, cutBitDiameterMm);
+      if (base.length > 0) {
+        return base.map((h) =>
+          attachClampClearance(
+            sheet,
+            margin,
+            {
+              ...h,
+              diameter: IZZAT_T5_DRILL_DIAMETER_MM,
+              depth: pilotDepth,
+              toolNumber: t5Tool.toolNumber,
+              pilotMode: "t5-pilot" as const,
+            },
+            cutBitDiameterMm,
+          ),
+        );
+      }
+    }
+    return [];
   }
-  // Izzat profile: T5 (Ø4.9mm) drill, fixed 3mm depth across ALL materials.
-  const t5Tool = findIzzatT5DrillTool(profile);
-  if (!t5Tool) return [];
-  const pilotDepth = clampPilotDepthForProfile(profile, sheet.material);
+
+  const pilotDepth = CLAMP_PILOT_DEPTH_MM;
   if (sheet.thickness <= pilotDepth) return [];
   if (manualHoles !== undefined) {
-    return manualHoles.map((h) => {
-      const dist = measureMinClampCenterOffset(sheet, margin, h.x, h.y);
-      const warnCloseMm = dist < QARNAWI_CLAMP_MIN_CENTER_OFFSET - 1e-4
-        ? Math.max(0, Math.round(dist * 10) / 10)
-        : undefined;
-      return {
-        x: Math.round(h.x * 100) / 100,
-        y: Math.round(h.y * 100) / 100,
-        diameter: IZZAT_T5_DRILL_DIAMETER_MM,
-        depth: pilotDepth,
-        toolNumber: t5Tool.toolNumber,
-        markerDiameter: ATC_CLAMP_HOLE_DIAMETER,
-        pilotMode: "t5-pilot" as const,
-        ...(h.side ? { side: h.side } : {}),
-        manual: true,
-        ...(warnCloseMm !== undefined ? { warnCloseMm } : {}),
-      };
-    });
+    return manualHoles.map((h) =>
+      attachClampClearance(
+        sheet,
+        margin,
+        {
+          x: Math.round(h.x * 100) / 100,
+          y: Math.round(h.y * 100) / 100,
+          diameter: drillDiameter,
+          depth: pilotDepth,
+          toolNumber: drillToolNumber,
+          markerDiameter: CLAMP_SCREW_HEAD_DIAMETER_MM,
+          pilotMode: "ending-bit-pilot" as const,
+          ...(h.side ? { side: h.side } : {}),
+          manual: true,
+        },
+        cutBitDiameterMm,
+        sourceSheetLabel,
+      ),
+    );
   }
   if (!options?.autoEnabled) return [];
-  // Reuse bottom/left free-margin placement geometry with Izzat's T5 Ø4.9mm @ 3mm spec.
   const lastIdxCandidate = partOrder.length > 0 ? partOrder[partOrder.length - 1] : sheet.placed.length - 1;
   const lastIdx =
     Number.isInteger(lastIdxCandidate) && lastIdxCandidate >= 0 && lastIdxCandidate < sheet.placed.length
@@ -1436,15 +1782,24 @@ export function resolveSheetClampHoles(
   const sideOrder: Array<"bottom" | "left"> =
     preferredSide === "left" && allowLeft ? ["left", "bottom"] : allowLeft ? ["bottom", "left"] : ["bottom"];
   for (const side of sideOrder) {
-    const base = placeQarnawiSideClampHoles(sheet, t5Tool.toolNumber, pilotDepth, margin, lastIdx, side);
+    const base = placeQarnawiSideClampHoles(sheet, drillToolNumber, pilotDepth, margin, lastIdx, side, cutBitDiameterMm);
     if (base.length > 0) {
-      return base.map((h) => ({
-        ...h,
-        diameter: IZZAT_T5_DRILL_DIAMETER_MM,
-        depth: pilotDepth,
-        toolNumber: t5Tool.toolNumber,
-        pilotMode: "t5-pilot" as const,
-      }));
+      return base.map((h) =>
+        attachClampClearance(
+          sheet,
+          margin,
+          {
+            ...h,
+            diameter: drillDiameter,
+            depth: pilotDepth,
+            toolNumber: drillToolNumber,
+            markerDiameter: CLAMP_SCREW_HEAD_DIAMETER_MM,
+            pilotMode: "ending-bit-pilot" as const,
+          },
+          cutBitDiameterMm,
+          sourceSheetLabel,
+        ),
+      );
     }
   }
   return [];
@@ -1589,6 +1944,8 @@ export function generateCncSheetProgram(
       const finishedTools = new Set<number>();
       let prevTn: number | null = null;
       for (const p of paths) {
+        // Carried-over ending-bit clamp holes intentionally run at the very start of the sheet before part phases.
+        if (p.id.startsWith("sheet-screw-hole-")) continue;
         if (prevTn !== null && p.toolNumber !== prevTn) {
           finishedTools.add(prevTn);
           if (finishedTools.has(p.toolNumber)) {
@@ -1655,7 +2012,8 @@ export function generateCncSheetProgram(
   }
   for (const [index, hole] of (options.screwHoles ?? []).entries()) {
     const isIzzatT5Pilot = hole.pilotMode === "t5-pilot";
-    const isPilot = hole.pilotMode === "t2-pilot" || isIzzatT5Pilot;
+    const isEndingBitPilot = hole.pilotMode === "ending-bit-pilot";
+    const isPilot = hole.pilotMode === "t2-pilot" || isIzzatT5Pilot || isEndingBitPilot;
     const expectedPilotDia = isIzzatT5Pilot ? IZZAT_T5_DRILL_DIAMETER_MM : QARNAWI_CLAMP_PILOT_DIAMETER;
     if (![hole.x, hole.y, hole.diameter, hole.depth].every(Number.isFinite) || hole.diameter <= 0 ||
       hole.depth <= 0 || hole.depth > sheet.thickness) {
@@ -1666,12 +2024,16 @@ export function generateCncSheetProgram(
       issues.push(`Sheet clamping hole ${index + 1} must not pass through the sheet.`);
     }
     if (isPilot) {
-      const markerDia = hole.markerDiameter ?? ATC_CLAMP_HOLE_DIAMETER;
-      if (Math.abs(hole.diameter - expectedPilotDia) > 0.15) {
+      const markerDia = hole.markerDiameter ?? CLAMP_SCREW_HEAD_DIAMETER_MM;
+      if (isEndingBitPilot) {
+        if (Math.abs(hole.diameter - 4) > 0.35 && Math.abs(hole.diameter - 6) > 0.35) {
+          issues.push(`Clamp pilot hole ${index + 1} must use a Ø4mm or Ø6mm ending cut bit.`);
+        }
+      } else if (Math.abs(hole.diameter - expectedPilotDia) > 0.15) {
         issues.push(`Clamp pilot hole ${index + 1} must use a Ø${expectedPilotDia}mm pilot bit.`);
       }
-      if (Math.abs(markerDia - ATC_CLAMP_HOLE_DIAMETER) > 0.1) {
-        issues.push(`Clamp pilot hole ${index + 1} marker must be Ø${ATC_CLAMP_HOLE_DIAMETER}mm.`);
+      if (Math.abs(markerDia - CLAMP_SCREW_HEAD_DIAMETER_MM) > 0.1) {
+        issues.push(`Clamp pilot hole ${index + 1} screw head marker must be Ø${CLAMP_SCREW_HEAD_DIAMETER_MM}mm.`);
       }
     } else if (Math.abs(hole.diameter - ATC_CLAMP_HOLE_DIAMETER) > 0.1) {
       issues.push(`Sheet clamping hole ${index + 1} must be Ø${ATC_CLAMP_HOLE_DIAMETER}mm.`);
@@ -2025,16 +2387,21 @@ function optimizeSheetPathOrder(
     }
   };
 
-  // Only hoist screw holes before `rest` when doing so doesn't split another tool phase (e.g. Izzat V-bit before T5).
+  // Always hoist ending-bit clamp pilot holes first so the bit carried over from the previous sheet drills immediately
+  // without an extra tool change; keep legacy T5 clamp holes aligned with their phase.
   const firstHolePath = rest.find((p) => p.kind === "hole");
   const firstNonScrewTool = rest[0]?.toolNumber;
+  const allEndingBitPilots =
+    screwHoles.length > 0 &&
+    screwHoles.every((sp) => sp.markerDiameter != null && (Math.abs(sp.toolDiameter - 4) <= 0.35 || Math.abs(sp.toolDiameter - 6) <= 0.35));
   const screwCanHoist =
     screwHoles.length > 0 &&
-    screwHoles.every((sp) => {
-      const appearsInRest = rest.some((rp) => rp.toolNumber === sp.toolNumber);
-      if (!appearsInRest) return true;
-      return firstNonScrewTool === sp.toolNumber || (!firstHolePath && rest[0]?.kind !== "hole");
-    });
+    (allEndingBitPilots ||
+      screwHoles.every((sp) => {
+        const appearsInRest = rest.some((rp) => rp.toolNumber === sp.toolNumber);
+        if (!appearsInRest) return true;
+        return firstNonScrewTool === sp.toolNumber || (!firstHolePath && rest[0]?.kind !== "hole");
+      }));
 
   const mergedScrewByTool = new Map<number, Toolpath[]>();
   if (screwCanHoist) {
@@ -2288,11 +2655,37 @@ function renderProgram(
     }
   };
 
+  const emitClampSafetyHeaderNotes = () => {
+    const sh = (options as Partial<CncSheetOptions>).screwHoles;
+    const orderLabel = (options as Partial<CncSheetOptions>).expectedOrderLabel;
+    if (orderLabel) emitLine(`(RUN ORDER: ${safeComment(orderLabel)})`);
+    if (!sh || sh.length === 0) return;
+    const lead = sh[0]!;
+    const headDia = lead.markerDiameter ?? CLAMP_SCREW_HEAD_DIAMETER_MM;
+    const srcNote = lead.sourceSheetLabel ? ` - ${safeComment(lead.sourceSheetLabel)}` : "";
+    emitLine(
+      `(CLAMP SCREWS: ${headDia}mm head | ${number(lead.depth)}mm direct plunge | T${lead.toolNumber} ${number(lead.diameter)}mm${srcNote})`,
+    );
+    const minH2P = sh.map((h) => h.headToPartMm).filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    const minBit = sh.map((h) => h.bitEdgeGapMm).filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+    if (minH2P.length && minBit.length) {
+      emitLine(
+        `(CLEARANCE: Head->Part min ${Math.min(...minH2P).toFixed(1)}mm | Bit gap min ${Math.min(...minBit).toFixed(1)}mm | target >= 7.0mm)`,
+      );
+    }
+    if (isBottomReferenced) {
+      emitLine(
+        `(SAFE-Z CHECK: Z${setup.safeZ.toFixed(1)} over ${setup.stockThickness.toFixed(1)}mm stock | verify Z0 at spoilboard bottom)`,
+      );
+    }
+  };
+
   if (isArtcamReference && firstTool) {
     emitLine(`(CNC-PRO ${controllerName(profile.controller)} program - single tool)`);
     emitLine(`(STOCK) (X=${setup.stockWidth.toFixed(3)}, Y=${setup.stockHeight.toFixed(3)}, Z=${setup.stockThickness.toFixed(3)})`);
     emitLine(`(XY work zero: ${setup.origin}; Z0: bottom of stock; verify ${workOffset} setup)`);
     emitLine(`(Verify the controller, tool length offset, spindle direction, workholding and clearances before cycle start)`);
+    emitClampSafetyHeaderNotes();
     if (emitMetricG21) emitLine("G21");
     emitLine(`G90 G80 ${workOffset}`);
     if (exactStopG61) emitLine("G61");
@@ -2305,6 +2698,7 @@ function renderProgram(
   } else if (isSyntec) {
     emitLine(`(${safeComment(part.name)})`);
     emitLine(`(STOCK) (X=${setup.stockWidth.toFixed(3)}, Y=${setup.stockHeight.toFixed(3)}, Z=${setup.stockThickness.toFixed(3)})`);
+    emitClampSafetyHeaderNotes();
     emitLine(`G90 G80 ${workOffset}`);
     if (exactStopG61) emitLine("G61");
   } else {
@@ -2312,6 +2706,7 @@ function renderProgram(
     emitLine(`(${safeComment(part.cabName)} - ${safeComment(part.name)})`);
     emitLine(`(Units: mm; XY work zero: ${setup.origin}; Z0: top of stock)`);
     emitLine(`(Verify tooling, work offsets, workholding, spindle direction and clearances before cycle start)`);
+    emitClampSafetyHeaderNotes();
     emitLine("G21");
     emitLine("G90");
     emitLine("G17");
@@ -2629,19 +3024,25 @@ function renderProgram(
 
           if (isDirectDrill) {
             if (isSyntec && lastToolDepth === 0) {
-              const stockTopZ = zCoord(0);
-              const lTopRapid = emitLine(`G0 Z${stockTopZ}`);
+              const approachRel = Math.min(clearanceTopRel, 2);
+              const approachZ = zCoord(approachRel);
+              const lTopRapid = emitLine(`G0 Z${approachZ}`);
               recordMove(lTopRapid, {
                 kind: "rapid", operationKind: path.kind, operationId: path.id,
                 toolNumber, toolDiameter: path.toolDiameter, passNumber, totalPasses,
-                to: [startSheet[0], startSheet[1], 0], feedRate: rapidRate,
+                to: [startSheet[0], startSheet[1], approachRel], feedRate: rapidRate,
               });
             }
-            const lPlunge = emitLine(`G1 Z${cutZ} F${plungeFeedStr}`);
+            const isClampHoleHere = path.id.startsWith("sheet-screw-hole-") && path.markerDiameter != null;
+            const drillPlungeFeed = isClampHoleHere ? Math.min(tool.plungeRate, 2400) : tool.plungeRate;
+            const drillPlungeFeedStr = isClampHoleHere
+              ? (isSyntec ? String(Math.round(drillPlungeFeed)) : format(drillPlungeFeed))
+              : plungeFeedStr;
+            const lPlunge = emitLine(`G1 Z${cutZ} F${drillPlungeFeedStr}`);
             recordMove(lPlunge, {
               kind: "plunge", operationKind: path.kind, operationId: path.id,
               toolNumber, toolDiameter: path.toolDiameter, passNumber, totalPasses,
-              to: [startSheet[0], startSheet[1], -passDepth], feedRate: tool.plungeRate,
+              to: [startSheet[0], startSheet[1], -passDepth], feedRate: drillPlungeFeed,
             });
             lastToolX = startSheet[0];
             lastToolY = startSheet[1];

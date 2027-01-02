@@ -10,6 +10,9 @@ import {
   Columns3,
   Layers,
   Library,
+  MoreHorizontal,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   Redo2,
   Rows3,
@@ -369,6 +372,23 @@ export function EditTab({
   const [swapOpen, setSwapOpen] = useState(false);
   const [runAlignOpen, setRunAlignOpen] = useState(false);
   const [templateName, setTemplateName] = useState("");
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (!moreMenuRef.current?.contains(e.target as Node)) setMoreMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMoreMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [moreMenuOpen]);
   const [history, setHistory] = useState<{ past: Cabinet[]; future: Cabinet[] }>({ past: [], future: [] });
   const lastHistoryPushRef = useRef<{ cabId: string; ts: number }>({ cabId: "", ts: 0 });
   /** stacked-boxes view: which box's rows are shown / targeted by Add & Even ("all" = every box) */
@@ -655,53 +675,58 @@ export function EditTab({
     >
       {/* CENTER: Synchronized Side-by-Side Split 2D + 3D CAD Viewport */}
       <div className="flex min-w-0 min-h-0 flex-col lg:overflow-hidden bg-ink-900 dark:bg-[#0b121e]">
-        <div className="cad-pane-header flex-wrap gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] normal-case tracking-normal">
+        <div className="shrink-0 flex h-10 items-center justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0d1524] px-3">
+          <div className="flex min-w-0 items-center gap-2 text-[12px]">
             <span className="font-display text-[14px] font-bold text-ink-100 truncate">{cab.name}</span>
-            {(() => {
-              const tInfo = getCabinetTypeInfo(cab.type);
-              return (
-                <span
-                  title={getCabinetTypeTip(cab.type)}
-                  className={`cab-type-chip-lg ${tInfo.badgeClass}`}
-                >
-                  {tInfo.label}
-                </span>
-              );
-            })()}
-            <span className="text-ink-500">·</span>
-            <span className="font-mono tabular-nums text-ink-300">
+            <span aria-hidden="true" className="text-ink-500 hidden sm:inline">·</span>
+            <span className="hidden sm:inline shrink-0 text-[11.5px] font-medium text-ink-300">
+              {getCabinetTypeInfo(cab.type).label}
+            </span>
+            <span aria-hidden="true" className="text-ink-500">·</span>
+            <span
+              className="shrink-0 font-mono text-[11.5px] tabular-nums text-ink-200"
+              title={[
+                `Carcass: ${cab.width} × ${Math.round(boxHeight(cab, settings) * 10) / 10} × ${Math.round(carcassDepth(cab, settings) * 10) / 10} mm`,
+                kickH(cab, settings) > 0 ? `Toe kick: +${Math.round(kickH(cab, settings) * 10) / 10} mm` : null,
+                appliedBackThickness(cab, settings) > 0 ? `Back: +${Math.round(appliedBackThickness(cab, settings) * 10) / 10} mm` : null,
+                appliedFrontThickness(cab, settings) > 0 ? `Front: +${Math.round(appliedFrontThickness(cab, settings) * 10) / 10} mm` : null,
+                `Total depth: ${Math.round(totalCabinetDepth(cab, settings) * 10) / 10} mm`,
+              ].filter(Boolean).join(" · ")}
+            >
               {cab.width} × {Math.round(boxHeight(cab, settings) * 10) / 10} × {Math.round(carcassDepth(cab, settings) * 10) / 10} mm
             </span>
-            {kickH(cab, settings) > 0 && (
-              <span className="font-mono tabular-nums text-amber-700 dark:text-amber-300">
-                + kick {Math.round(kickH(cab, settings) * 10) / 10} mm
-              </span>
-            )}
-            {(appliedBackThickness(cab, settings) > 0 || appliedFrontThickness(cab, settings) > 0) && (
-              <>
-                <span className="text-ink-500 hidden sm:inline">·</span>
-                <span className="font-mono tabular-nums text-ink-400 hidden sm:inline">
-                  {appliedBackThickness(cab, settings) > 0 ? `+${Math.round(appliedBackThickness(cab, settings) * 10) / 10} back` : ""}
-                  {appliedBackThickness(cab, settings) > 0 && appliedFrontThickness(cab, settings) > 0 ? " " : ""}
-                  {appliedFrontThickness(cab, settings) > 0 ? `+${Math.round(appliedFrontThickness(cab, settings) * 10) / 10} front` : ""}
-                  {` = ${Math.round(totalCabinetDepth(cab, settings) * 10) / 10} mm`}
-                </span>
-              </>
-            )}
-            <span className="text-ink-500">·</span>
-            <span
-              className={`font-semibold ${
-                errCount > 0 ? "text-red-700 dark:text-red-300" : warnCount > 0 ? "text-orange-700 dark:text-orange-300" : "text-emerald-700 dark:text-emerald-300"
+            <span aria-hidden="true" className="text-ink-500 hidden md:inline">·</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (inspectorCollapsed) toggleInspector();
+                setInspectorTab("parts");
+              }}
+              className={`hidden md:inline shrink-0 text-[11.5px] font-medium whitespace-nowrap hover:underline ${
+                errCount > 0
+                  ? "text-red-700 dark:text-red-300"
+                  : warnCount > 0
+                    ? "text-amber-700 dark:text-amber-300"
+                    : "text-emerald-700 dark:text-emerald-300"
               }`}
-              title={errCount > 0 ? "Open the Parts tab in the right inspector to see how to fix these." : warnCount > 0 ? "Open the Parts tab for helpful workshop suggestions." : "No geometry or hardware issues found."}
+              title={
+                errCount > 0
+                  ? "Open Parts tab to review issues"
+                  : warnCount > 0
+                    ? "Open Parts tab for suggestions"
+                    : "No geometry or hardware issues"
+              }
             >
-              {errCount > 0 ? `${errCount} fix${errCount === 1 ? "" : "es"} needed` : warnCount > 0 ? `${warnCount} tip${warnCount === 1 ? "" : "s"}` : "Ready to build"}
-            </span>
+              {errCount > 0
+                ? `${errCount} fix${errCount === 1 ? "" : "es"}`
+                : warnCount > 0
+                  ? `${warnCount} tip${warnCount === 1 ? "" : "s"}`
+                  : "Ready"}
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 normal-case tracking-normal">
-            <div className="inline-flex items-center rounded-[4px] border border-slate-300 dark:border-white/[0.1] bg-slate-100 dark:bg-[#09111e] p-0.5 text-[11px]">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div className="inline-flex items-center rounded-[4px] border border-slate-300/80 dark:border-white/[0.1] bg-slate-100 dark:bg-[#08101c] p-0.5 text-[11px]">
               {([
                 { id: "split", label: "2D + 3D" },
                 { id: "2d", label: "2D" },
@@ -711,7 +736,7 @@ export function EditTab({
                   key={m.id}
                   type="button"
                   onClick={() => setViewportSplit(m.id)}
-                  className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 font-medium transition-colors ${
+                  className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 font-medium whitespace-nowrap transition-colors ${
                     viewportSplit === m.id
                       ? "bg-sky-600 dark:bg-sky-400 text-white dark:text-slate-950 font-semibold"
                       : "text-ink-300 hover:text-ink-100"
@@ -723,55 +748,157 @@ export function EditTab({
               ))}
             </div>
 
-            <Btn
-              size="sm"
-              variant="ghost"
-              disabled={undoRedo ? !undoRedo.canUndo : history.past.length === 0}
-              onClick={undoCabinet}
-              title={
-                undoRedo?.canUndo
-                  ? `Undo${undoRedo.undoLabel ? `: ${undoRedo.undoLabel}` : " last edit"} (Ctrl+Z)`
-                  : "Nothing to undo"
-              }
-            >
-              <Undo2 size={12} /> Undo
-            </Btn>
-            <Btn
-              size="sm"
-              variant="ghost"
-              disabled={undoRedo ? !undoRedo.canRedo : history.future.length === 0}
-              onClick={redoCabinet}
-              title={
-                undoRedo?.canRedo
-                  ? `Redo${undoRedo.redoLabel ? `: ${undoRedo.redoLabel}` : ""} (Ctrl+Y)`
-                  : "Nothing to redo"
-              }
-            >
-              <Redo2 size={12} /> Redo
-            </Btn>
-            {onDuplicate && (
-              <Btn
-                size="sm"
-                title={`Duplicate — next unit number (${nextCopyName(cab.name, cabinets.map((c) => c.name))})`}
-                onClick={() => onDuplicate(cab.id)}
+            <div ref={moreMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMoreMenuOpen((v) => !v)}
+                aria-expanded={moreMenuOpen}
+                title="Cabinet actions, reports & display options"
+                className={`cad-toolbtn whitespace-nowrap ${moreMenuOpen ? "active" : ""}`}
               >
-                <Copy size={12} /> Duplicate
-              </Btn>
-            )}
-            {setLibrary && (
-              <Btn
-                size="sm"
-                title="Save this cabinet as a reusable template"
-                onClick={() => { setTemplateName(`${cab.name} template`); setTemplateOpen(true); }}
-              >
-                <Library size={12} /> Template
-              </Btn>
-            )}
-            {inspectorCollapsed && (
-              <Btn size="sm" variant="primary" onClick={toggleInspector} title="Show Properties Inspector">
-                Properties
-              </Btn>
-            )}
+                <MoreHorizontal size={13} />
+                <span className="hidden sm:inline">More</span>
+                <ChevronDown size={11} className="opacity-70" />
+              </button>
+              {moreMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full z-50 mt-1 w-56 rounded-[6px] border border-slate-200 dark:border-white/[0.12] bg-white dark:bg-[#0c1523] p-1 shadow-xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={undoRedo ? !undoRedo.canUndo : history.past.length === 0}
+                    onClick={() => { undoCabinet(); setMoreMenuOpen(false); }}
+                    className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-40"
+                  >
+                    <span className="inline-flex items-center gap-2"><Undo2 size={13} /> Undo</span>
+                    <span className="font-mono text-[10px] text-ink-400">Ctrl+Z</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={undoRedo ? !undoRedo.canRedo : history.future.length === 0}
+                    onClick={() => { redoCabinet(); setMoreMenuOpen(false); }}
+                    className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-40"
+                  >
+                    <span className="inline-flex items-center gap-2"><Redo2 size={13} /> Redo</span>
+                    <span className="font-mono text-[10px] text-ink-400">Ctrl+Y</span>
+                  </button>
+                  <div className="my-1 border-t border-slate-200 dark:border-white/[0.08]" />
+                  {onDuplicate && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { onDuplicate(cab.id); setMoreMenuOpen(false); }}
+                      className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                    >
+                      <Copy size={13} />
+                      <span>Duplicate ({nextCopyName(cab.name, cabinets.map((c) => c.name))})</span>
+                    </button>
+                  )}
+                  {setLibrary && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setTemplateName(`${cab.name} template`); setTemplateOpen(true); setMoreMenuOpen(false); }}
+                      className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                    >
+                      <Library size={13} />
+                      <span>Save as Template…</span>
+                    </button>
+                  )}
+                  <div className="my-1 border-t border-slate-200 dark:border-white/[0.08]" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { setConstructionColorMode((v) => !v); setMoreMenuOpen(false); }}
+                    className="flex w-full items-center justify-between rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <span
+                        className="inline-block h-2.5 w-2.5 rounded-[2px] border border-amber-700/70"
+                        style={{ backgroundColor: CONSTRUCTION_COLORS.overpass }}
+                      />
+                      Construction Colors
+                    </span>
+                    {constructionColorMode && <Check size={12} className="text-sky-600 dark:text-sky-400" />}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      try {
+                        const hasMdf = cabinetHasMdfDoors(cab);
+                        const captures = viewer.current?.captureStudioSixViews({
+                          includeNoDoorsFront: hasMdf,
+                          constructionColorMode,
+                          scale: 1.55,
+                        });
+                        const grpName = project?.cabinetGroups?.find((g) => g.id === cab.groupId)?.name;
+                        const html = buildCabinetStudioReportHtml(cab, {
+                          project: project ?? { name: "Cabinet Project", type: "kitchen", customerId: null, status: "draft", notes: "" },
+                          settings,
+                          captures,
+                          constructionColorMode,
+                          groupName: grpName || cab.name,
+                        });
+                        printCabinetStudioPdf(html);
+                        emitToast("Opened 6+ page Cabinet Studio PDF report.", "ok");
+                      } catch {
+                        emitToast("Could not generate PDF report.", "warn");
+                      }
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                  >
+                    <Printer size={13} />
+                    <span>Export PDF Report…</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      try {
+                        const hasMdf = cabinetHasMdfDoors(cab);
+                        const captures = viewer.current?.captureStudioSixViews({
+                          includeNoDoorsFront: hasMdf,
+                          constructionColorMode,
+                          scale: 1.55,
+                        });
+                        const grpName = project?.cabinetGroups?.find((g) => g.id === cab.groupId)?.name;
+                        const html = buildCabinetStudioReportHtml(cab, {
+                          project: project ?? { name: "Cabinet Project", type: "kitchen", customerId: null, status: "draft", notes: "" },
+                          settings,
+                          captures,
+                          constructionColorMode,
+                          groupName: grpName || cab.name,
+                        });
+                        const file = downloadCabinetStudioHtml(html, grpName || cab.name);
+                        emitToast(`Downloaded ${file}.`, "ok");
+                      } catch {
+                        emitToast("Could not export HTML report.", "warn");
+                      }
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left text-[12px] text-ink-200 hover:bg-slate-100 dark:hover:bg-white/[0.06]"
+                  >
+                    <FileCode2 size={13} />
+                    <span>Export HTML Report</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={toggleInspector}
+              title={inspectorCollapsed ? "Show Properties Inspector" : "Hide Properties Inspector"}
+              className={`cad-toolbtn whitespace-nowrap ${inspectorCollapsed ? "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300" : ""}`}
+            >
+              {inspectorCollapsed ? <PanelRightOpen size={13} /> : <PanelRightClose size={13} />}
+              <span className="hidden sm:inline">{inspectorCollapsed ? "Properties" : ""}</span>
+            </button>
           </div>
         </div>
 
@@ -930,99 +1057,31 @@ export function EditTab({
                   </div>
                 )}
 
-                <div className="absolute right-2.5 top-2.5 z-20 flex items-center gap-1.5 flex-wrap justify-end">
-                  <button
-                    type="button"
-                    onClick={() => setConstructionColorMode((v) => !v)}
-                    title="Highlight overpass panels in Amber and inner/underpass panels in Slate (visualization only)"
-                    className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-1 text-[10.5px] font-semibold whitespace-nowrap shadow-sm transition-colors ${
-                      constructionColorMode
-                        ? "border-amber-600 bg-amber-500/95 text-slate-950"
-                        : "border-slate-300 dark:border-white/[0.14] bg-white/95 dark:bg-[#0c1523]/95 text-ink-200 hover:border-amber-500"
-                    }`}
-                  >
-                    <span
-                      className="inline-block h-2.5 w-2.5 rounded-[2px] border border-amber-800"
-                      style={{ backgroundColor: CONSTRUCTION_COLORS.overpass }}
-                    />
-                    Construction Colors
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      try {
-                        const hasMdf = cabinetHasMdfDoors(cab);
-                        const captures = viewer.current?.captureStudioSixViews({
-                          includeNoDoorsFront: hasMdf,
-                          constructionColorMode,
-                          scale: 1.55,
-                        });
-                        const grpName = project?.cabinetGroups?.find((g) => g.id === cab.groupId)?.name;
-                        const html = buildCabinetStudioReportHtml(cab, {
-                          project: project ?? { name: "Cabinet Project", type: "kitchen", customerId: null, status: "draft", notes: "" },
-                          settings,
-                          captures,
-                          constructionColorMode,
-                          groupName: grpName || cab.name,
-                        });
-                        printCabinetStudioPdf(html);
-                        emitToast("Opened 6+ page Cabinet Studio PDF report.", "ok");
-                      } catch {
-                        emitToast("Could not generate PDF report.", "warn");
-                      }
-                    }}
-                    title="Generate complete 6+ page Cabinet Studio PDF report (Overview, Elevations, Internal, Exploded, Cut List, Construction Details)"
-                    className="inline-flex items-center gap-1 rounded-[4px] border border-sky-600 bg-sky-600 px-2 py-1 text-[10.5px] font-semibold text-white whitespace-nowrap shadow-sm hover:bg-sky-500"
-                  >
-                    <Printer size={11} /> PDF Report
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      try {
-                        const hasMdf = cabinetHasMdfDoors(cab);
-                        const captures = viewer.current?.captureStudioSixViews({
-                          includeNoDoorsFront: hasMdf,
-                          constructionColorMode,
-                          scale: 1.55,
-                        });
-                        const grpName = project?.cabinetGroups?.find((g) => g.id === cab.groupId)?.name;
-                        const html = buildCabinetStudioReportHtml(cab, {
-                          project: project ?? { name: "Cabinet Project", type: "kitchen", customerId: null, status: "draft", notes: "" },
-                          settings,
-                          captures,
-                          constructionColorMode,
-                          groupName: grpName || cab.name,
-                        });
-                        const file = downloadCabinetStudioHtml(html, grpName || cab.name);
-                        emitToast(`Downloaded ${file}.`, "ok");
-                      } catch {
-                        emitToast("Could not export HTML report.", "warn");
-                      }
-                    }}
-                    title="Download standalone HTML Cabinet Studio report"
-                    className="inline-flex items-center gap-1 rounded-[4px] border border-slate-300 dark:border-white/[0.14] bg-white/95 dark:bg-[#0c1523]/95 px-2 py-1 text-[10.5px] font-semibold text-ink-200 whitespace-nowrap shadow-sm hover:border-sky-500"
-                  >
-                    <FileCode2 size={11} /> HTML
-                  </button>
-                </div>
-
                 {constructionColorMode && (() => {
                   const cr = resolveCabinetConstructionRoles(cab, settings);
                   return (
-                    <div className="absolute bottom-2.5 left-2.5 z-20 rounded-[5px] border border-amber-500/40 bg-white/95 dark:bg-[#0c1523]/95 px-2.5 py-1.5 text-[10px] shadow-md space-y-0.5 max-w-[270px]">
-                      <div className="font-semibold text-amber-800 dark:text-amber-200">{cr.shortLabel}</div>
-                      <div className="flex items-center gap-1.5 text-ink-200">
+                    <div className="absolute bottom-2.5 left-2.5 z-20 rounded-[5px] border border-slate-300/70 dark:border-white/[0.12] bg-white/92 dark:bg-[#0c1523]/92 backdrop-blur-sm px-2.5 py-1.5 text-[10.5px] shadow-sm space-y-0.5 max-w-[260px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-ink-200">{cr.shortLabel}</span>
+                        <button
+                          type="button"
+                          onClick={() => setConstructionColorMode(false)}
+                          className="text-[10px] text-ink-400 hover:text-ink-100"
+                        >
+                          Hide
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5 text-ink-300">
                         <span className="inline-block h-2 w-2 rounded-[2px]" style={{ backgroundColor: CONSTRUCTION_COLORS.overpass }} />
-                        <span>Amber: {cr.overpassLabel}</span>
+                        <span>{cr.overpassLabel}</span>
                       </div>
                       <div className="flex items-center gap-1.5 text-ink-300">
                         <span className="inline-block h-2 w-2 rounded-[2px]" style={{ backgroundColor: CONSTRUCTION_COLORS.inner }} />
-                        <span>Slate: {cr.innerLabel}</span>
+                        <span>{cr.innerLabel}</span>
                       </div>
-                      <div className="flex items-center gap-1.5 text-ink-300">
+                      <div className="flex items-center gap-1.5 text-ink-400">
                         <span className="inline-block h-2 w-2 rounded-[2px]" style={{ backgroundColor: CONSTRUCTION_COLORS.back }} />
-                        <span>Teal-grey: Back panel 5mm</span>
+                        <span>Back 5mm</span>
                       </div>
                     </div>
                   );
@@ -1055,13 +1114,13 @@ export function EditTab({
       {/* RIGHT: Polyboard Docked Parametric Properties Inspector */}
       {!inspectorCollapsed && (
       <div className="flex min-w-0 min-h-0 flex-col lg:overflow-hidden border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-white/[0.08] bg-ink-900 dark:bg-[#0b121e]">
-        <div className="flex items-center justify-between gap-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-100/90 dark:bg-[#09111e] px-2 py-1">
+        <div className="shrink-0 flex h-9 items-center justify-between gap-1.5 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#0b1322] px-2">
           <div className="flex items-center gap-0.5 flex-1 min-w-0 overflow-x-auto" style={{ scrollbarWidth: "none" }}>
             {([
-              { id: "box", label: "Box & Dims" },
+              { id: "box", label: "Box" },
               { id: "divisions", label: "Divisions" },
-              { id: "covers", label: "Covers & Boxes" },
-              { id: "parts", label: issues.length > 0 ? `Parts (${issues.length})` : "Parts & Checks" },
+              { id: "covers", label: "Covers" },
+              { id: "parts", label: issues.length > 0 ? `Parts (${issues.length})` : "Parts" },
             ] as const).map((tabItem) => (
               <button
                 key={tabItem.id}
@@ -1072,7 +1131,7 @@ export function EditTab({
                   }
                   setInspectorTab(tabItem.id);
                 }}
-                className={`cad-toolbtn ${
+                className={`cad-toolbtn whitespace-nowrap ${
                   !activePanelKey && inspectorTab === tabItem.id ? "active" : ""
                 }`}
               >
@@ -1088,13 +1147,13 @@ export function EditTab({
           </div>
 
           <div
-            className="inline-flex shrink-0 items-center rounded-[4px] border border-slate-300 dark:border-white/[0.1] bg-slate-100 dark:bg-[#0b121e] p-0.5 text-[10.5px]"
-            title="Switch between clean everyday carpentry controls and full CNC machining overrides"
+            className="inline-flex shrink-0 items-center rounded-[4px] border border-slate-300/80 dark:border-white/[0.1] bg-white/80 dark:bg-[#08101c] p-0.5 text-[10.5px]"
+            title="Switch between everyday carpentry controls and full CNC machining overrides"
           >
             <button
               type="button"
               onClick={() => setInspectorMode("simple")}
-              className={`rounded-[3px] px-1.5 py-0.5 font-medium transition-colors ${
+              className={`rounded-[3px] px-1.5 py-0.5 font-medium whitespace-nowrap transition-colors ${
                 inspectorMode === "simple" ? "bg-sky-600 dark:bg-sky-400 text-white dark:text-slate-950 font-semibold" : "text-ink-300 hover:text-ink-100"
               }`}
             >
@@ -1103,11 +1162,11 @@ export function EditTab({
             <button
               type="button"
               onClick={() => setInspectorMode("pro")}
-              className={`rounded-[3px] px-1.5 py-0.5 font-medium transition-colors ${
+              className={`rounded-[3px] px-1.5 py-0.5 font-medium whitespace-nowrap transition-colors ${
                 inspectorMode === "pro" ? "bg-sky-600 dark:bg-sky-400 text-white dark:text-slate-950 font-semibold" : "text-ink-300 hover:text-ink-100"
               }`}
             >
-              Pro CNC
+              Pro
             </button>
           </div>
         </div>

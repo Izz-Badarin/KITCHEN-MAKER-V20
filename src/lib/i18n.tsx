@@ -154,6 +154,22 @@ export const I18N_MESSAGES = {
     "links.copy": "Copy",
     "shop.cameraScan": "Camera Scan",
     "storage.backups": "Backups",
+
+    // Fullscreen & CNC / Sheet Prep
+    "fullscreen.showTopBar": "Show Top Bar",
+    "fullscreen.hideTopBar": "Fullscreen (Hide Top Bar)",
+    "fullscreen.enter": "Full",
+    "fullscreen.exit": "Exit Full",
+    "cnc.tools": "Tools",
+    "cnc.arrangeOrder": "Arrange Order",
+    "cnc.startPoint": "Start Point",
+    "cnc.pickEdge": "Pick Edge… (Esc)",
+    "cnc.resetStart": "Reset Start",
+    "clamps.nesting": "Nesting",
+    "clamps.cncOutput": "CNC Output",
+    "clamps.addHole": "Add Hole",
+    "clamps.autoClamps": "Auto Clamps",
+    "clamps.resetClamps": "Reset Clamps",
   },
   ar: {
     // Language toggle
@@ -303,6 +319,22 @@ export const I18N_MESSAGES = {
     "links.copy": "نسخ",
     "shop.cameraScan": "مسح بالكاميرا",
     "storage.backups": "النسخ الاحتياطية",
+
+    // Fullscreen & CNC / Sheet Prep
+    "fullscreen.showTopBar": "إظهار الشريط العلوي",
+    "fullscreen.hideTopBar": "ملء الشاشة (إخفاء الشريط العلوي)",
+    "fullscreen.enter": "ملء الشاشة",
+    "fullscreen.exit": "إنهاء الملء",
+    "cnc.tools": "الأدوات",
+    "cnc.arrangeOrder": "ترتيب القص",
+    "cnc.startPoint": "نقطة البداية",
+    "cnc.pickEdge": "اختر الحافة… (Esc)",
+    "cnc.resetStart": "إعادة البداية",
+    "clamps.nesting": "توزيع الألواح",
+    "clamps.cncOutput": "مخرجات CNC",
+    "clamps.addHole": "إضافة ثقب",
+    "clamps.autoClamps": "تثبيت تلقائي",
+    "clamps.resetClamps": "إعادة التثبيت",
   },
 } as const;
 

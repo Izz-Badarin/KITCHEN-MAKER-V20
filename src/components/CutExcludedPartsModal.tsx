@@ -178,14 +178,14 @@ export function CutExcludedPartsModal({
       role="dialog"
       aria-modal="true"
       aria-label="Cut Excluded Parts"
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/65 dark:bg-[#050911]/80 p-3 sm:p-6"
+      className="fixed inset-0 z-[1100] flex items-center justify-center bg-slate-900/65 dark:bg-black/75 p-3 sm:p-6"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-[6px] border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-[#0b121e] shadow-2xl">
+      <div className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-[6px] border border-slate-200 dark:border-white/[0.1] bg-white dark:bg-ink-850 shadow-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#09101a] px-4 py-3">
+        <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-ink-900 px-4 py-3">
           <div className="min-w-0 space-y-0.5">
             <div className="flex flex-wrap items-center gap-2">
               <CheckCircle2 size={16} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -217,7 +217,7 @@ export function CutExcludedPartsModal({
 
         {/* Filter Toolbar */}
         {excludedParts.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-[#0b121e] px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-white/[0.08] bg-white dark:bg-ink-850 px-4 py-2.5">
             <label className="relative flex-1 min-w-[180px] max-w-xs">
               <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400" />
               <input
@@ -299,7 +299,7 @@ export function CutExcludedPartsModal({
         )}
 
         {/* Table / Empty States */}
-        <div className="min-h-[200px] flex-1 overflow-auto bg-white dark:bg-[#0b121e]">
+        <div className="min-h-[200px] flex-1 overflow-auto bg-white dark:bg-ink-850">
           {excludedParts.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 px-6 py-14 text-center">
               <CheckCircle2 size={28} className="text-emerald-600 dark:text-emerald-400" />
@@ -324,7 +324,7 @@ export function CutExcludedPartsModal({
             </div>
           ) : (
             <table className="w-full border-collapse text-left text-[12px]">
-              <thead className="sticky top-0 z-10 bg-slate-100/95 dark:bg-[#0f1726] text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-400">
+              <thead className="sticky top-0 z-10 bg-slate-100/95 dark:bg-ink-850 text-[10.5px] font-semibold uppercase tracking-[0.04em] text-ink-400">
                 <tr className="border-b border-slate-200 dark:border-white/[0.08]">
                   <th className="px-4 py-2">Part</th>
                   <th className="px-3 py-2">Cabinet</th>
@@ -434,7 +434,7 @@ export function CutExcludedPartsModal({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-[#09101a] px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 dark:border-white/[0.08] bg-slate-50/90 dark:bg-ink-900 px-4 py-2.5">
           <div className="font-mono text-[11px] tabular-nums text-ink-400">
             {excludedParts.length > 0
               ? isFiltered

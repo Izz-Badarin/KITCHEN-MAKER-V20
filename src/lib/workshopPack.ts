@@ -38,7 +38,7 @@ import {
   BUILTIN_MACHINE_PRESETS,
   createSyntecE60VerifiedPreset,
 } from "./atcTools";
-import { cncSheetDefaultStartNodes, cncSheetPartOrder, generateCncSheetProgram, isClampPilotCapableProfile, resolveSheetClampHoles, type CncSimMove } from "./gcode";
+import { cncSheetDefaultStartNodes, cncSheetPartOrder, generateCncSheetProgram, inferActualEndingCutBitMm, isClampPilotCapableProfile, resolveEndingBitForSheetSequence, resolveSheetClampHoles, type CncSimMove } from "./gcode";
 import { resolveSheetStartOverridesFromProject } from "./cutStartPoint";
 import type { CncProjectState } from "../types";
 import type { AnalyzeToolpathSafetyInput } from "./toolpathSafety";
@@ -197,11 +197,32 @@ function buildCncEntries(
   const matTotals = countSheetsByMaterial(allPlacedSheets);
   const matCounters: Record<string, number> = { plywood: 0, back: 0, mdf: 0 };
 
+  const sheetCutBitsMm = groups.flatMap((grp) =>
+    grp.sheets
+      .filter((s) => s.placed.length > 0)
+      .map((s) => {
+        const fallbackBit = resolveSheetCutParams(s, settings).bitMm;
+        const sk = `${grp.key}::${s.index}`;
+        const savedOrder = cncState?.partOrderBySheet?.[sk];
+        const validOrder =
+          savedOrder && savedOrder.length === s.placed.length && new Set(savedOrder).size === s.placed.length
+            ? savedOrder
+            : cncSheetPartOrder(s, [], margin);
+        const { explicitEdgePointsByPart, explicitNodesByPart } = resolveSheetStartOverridesFromProject(cncState, grp.key, s);
+        return inferActualEndingCutBitMm(s, profile, margin, grooveDepth, validOrder, explicitNodesByPart, undefined, explicitEdgePointsByPart, fallbackBit);
+      }),
+  );
+  const endingBitSequence = resolveEndingBitForSheetSequence(sheetCutBitsMm, profile);
+  let flatSheetCursor = 0;
+
   const usedCncNames = new Set<string>();
   const usedLeafByFolder = new Map<string, Set<string>>();
   for (const grp of groups) {
     for (const sheet of grp.sheets) {
       if (!sheet.placed.length) continue;
+      const flatIdx = flatSheetCursor++;
+      const cutBitDiameterMm = sheetCutBitsMm[flatIdx];
+      const endingBit = endingBitSequence[flatIdx];
       const sheetKey = `${grp.key}::${sheet.index}`;
       const savedOrder = cncState?.partOrderBySheet?.[sheetKey];
       const validSavedOrder =
@@ -221,7 +242,11 @@ function buildCncEntries(
               order,
               Math.max(5, settings.partClearance),
               manualClampHoles,
-              { autoEnabled: Boolean(settings.qarnawiBottomClampHolesEnabled) },
+              {
+                autoEnabled: Boolean(settings.qarnawiBottomClampHolesEnabled),
+                cutBitDiameterMm,
+                endingBit,
+              },
             )
           : [];
       const { explicitEdgePointsByPart, explicitNodesByPart } = resolveSheetStartOverridesFromProject(
@@ -268,6 +293,7 @@ function buildCncEntries(
           machineHomeY: sim?.machineHomeY ?? 0,
           machineParkZ: sim?.machineParkZ ?? 120,
           slowLastPartCutEnabled: settings.slowLastPartCutEnabled !== false,
+          expectedOrderLabel: flatIdx === 0 ? "SHEET 1 (FIRST)" : `SHEET ${flatIdx + 1} (AFTER SHEET ${flatIdx})`,
         },
         grp.unplaced,
       );
@@ -338,11 +364,43 @@ export function collectToolpathSafetyInputsForGroups(
   const grooveDepth = sim?.grooveDepth ?? ATC_DRAWER_SLOT_DEPTH;
   const cutTool = profile.tools.find((t) => t.toolNumber === profile.activeCutToolNumber);
 
+  const sheetEndingBitsMm = groups.flatMap((grp) =>
+    grp.sheets
+      .filter((s) => s.placed.length > 0)
+      .map((s) => {
+        const fallbackBit = resolveSheetCutParams(s, settings).bitMm;
+        const order = cncSheetPartOrder(s, [], margin);
+        return inferActualEndingCutBitMm(s, profile, margin, grooveDepth, order, undefined, undefined, undefined, fallbackBit);
+      }),
+  );
+  const endingBitSeq = resolveEndingBitForSheetSequence(sheetEndingBitsMm, profile);
+  let flatCursor = 0;
+
   for (const grp of groups) {
     for (const sheet of grp.sheets) {
       if (!sheet.placed.length) continue;
+      const flatIdx = flatCursor++;
+      const sheetKey = `${grp.key}::${sheet.index}`;
       const order = cncSheetPartOrder(sheet, [], margin);
       const startNodes = cncSheetDefaultStartNodes(sheet, profile, margin, order);
+      const manualClampHoles = settings.qarnawiManualClampHolesBySheet?.[sheetKey];
+      const screwHoles =
+        isClampPilotCapableProfile(profile) &&
+        (Boolean(settings.qarnawiBottomClampHolesEnabled) || (Array.isArray(manualClampHoles) && manualClampHoles.length > 0))
+          ? resolveSheetClampHoles(
+              sheet,
+              profile,
+              margin,
+              order,
+              Math.max(5, settings.partClearance),
+              manualClampHoles,
+              {
+                autoEnabled: Boolean(settings.qarnawiBottomClampHolesEnabled),
+                cutBitDiameterMm: sheetEndingBitsMm[flatIdx],
+                endingBit: endingBitSeq[flatIdx],
+              },
+            )
+          : [];
       const res = generateCncSheetProgram(
         sheet,
         profile,
@@ -362,7 +420,7 @@ export function collectToolpathSafetyInputsForGroups(
           sheetMargin: margin,
           partOrder: order,
           startNodesByPart: startNodes,
-          screwHoles: [],
+          screwHoles,
           requireClampHoles: false,
           screwHolePartClearance: Math.max(5, settings.partClearance),
           emitMetricG21: sim?.emitMetricG21 ?? true,
@@ -393,7 +451,7 @@ export function collectToolpathSafetyInputsForGroups(
           margin,
           safeZ,
           toolDiameter: cutTool?.diameter ?? 6,
-          screwHoles: [],
+          screwHoles,
         });
       }
     }

@@ -92,10 +92,10 @@ export function CncSpeedPresetModal({
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/55 p-4"
+      className="fixed inset-0 z-[1100] flex items-center justify-center bg-slate-950/55 p-4"
     >
-      <div className="flex max-h-[86dvh] w-full max-w-[760px] flex-col overflow-hidden rounded-md border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#0d1626] shadow-2xl">
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-[#101a2c] px-4 py-3">
+      <div className="flex max-h-[86dvh] w-full max-w-[760px] flex-col overflow-hidden rounded-md border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-850 shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-200 dark:border-white/[0.08] bg-slate-50 dark:bg-ink-800 px-4 py-3">
           <div>
             <h2 className="flex items-center gap-2 text-sm font-semibold text-ink-100">
               <Gauge size={15} className="text-sky-600 dark:text-sky-400" />
@@ -190,7 +190,7 @@ export function CncSpeedPresetModal({
             </table>
           </div>
 
-          <div className="rounded-[4px] border border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-[#091220] p-3 space-y-2">
+          <div className="rounded-[4px] border border-slate-200 dark:border-white/[0.08] bg-slate-50/60 dark:bg-ink-900 p-3 space-y-2">
             <div className="text-[11.5px] font-semibold text-ink-100 flex items-center gap-1.5">
               <Plus size={13} className="text-sky-600 dark:text-sky-400" /> Save New Custom Preset
             </div>
@@ -200,19 +200,19 @@ export function CncSpeedPresetModal({
                 placeholder="Preset name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="col-span-2 sm:col-span-1 rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#08101c] px-2 py-1 text-ink-100"
+                className="col-span-2 sm:col-span-1 rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-900 px-2 py-1 text-ink-100"
               />
               <input
                 type="text"
                 placeholder="Material"
                 value={material}
                 onChange={(e) => setMaterial(e.target.value)}
-                className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#08101c] px-2 py-1 text-ink-100"
+                className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-900 px-2 py-1 text-ink-100"
               />
               <select
                 value={operation}
                 onChange={(e) => setOperation(e.target.value as CncSpeedFeedPreset["operation"])}
-                className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#08101c] px-2 py-1 text-ink-100"
+                className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-900 px-2 py-1 text-ink-100"
               >
                 <option value="cutout">Cutout</option>
                 <option value="groove">Groove</option>
@@ -221,19 +221,19 @@ export function CncSpeedPresetModal({
               </select>
               <label className="flex flex-col gap-0.5 text-ink-400">
                 <span>RPM</span>
-                <input type="number" value={spindleRpm} onChange={(e) => setSpindleRpm(Number(e.target.value) || 0)} className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#08101c] px-2 py-1 font-mono tabular-nums text-ink-100" />
+                <input type="number" value={spindleRpm} onChange={(e) => setSpindleRpm(Number(e.target.value) || 0)} className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-900 px-2 py-1 font-mono tabular-nums text-ink-100" />
               </label>
               <label className="flex flex-col gap-0.5 text-ink-400">
                 <span>Feed (mm/min)</span>
-                <input type="number" value={feedRate} onChange={(e) => setFeedRate(Number(e.target.value) || 0)} className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#08101c] px-2 py-1 font-mono tabular-nums text-ink-100" />
+                <input type="number" value={feedRate} onChange={(e) => setFeedRate(Number(e.target.value) || 0)} className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-900 px-2 py-1 font-mono tabular-nums text-ink-100" />
               </label>
               <label className="flex flex-col gap-0.5 text-ink-400">
                 <span>Plunge (mm/min)</span>
-                <input type="number" value={plungeRate} onChange={(e) => setPlungeRate(Number(e.target.value) || 0)} className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#08101c] px-2 py-1 font-mono tabular-nums text-ink-100" />
+                <input type="number" value={plungeRate} onChange={(e) => setPlungeRate(Number(e.target.value) || 0)} className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-900 px-2 py-1 font-mono tabular-nums text-ink-100" />
               </label>
               <label className="flex flex-col gap-0.5 text-ink-400">
                 <span>Step-Down (mm)</span>
-                <input type="number" step={0.5} value={stepDownMm} onChange={(e) => setStepDownMm(Number(e.target.value) || 0)} className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-[#08101c] px-2 py-1 font-mono tabular-nums text-ink-100" />
+                <input type="number" step={0.5} value={stepDownMm} onChange={(e) => setStepDownMm(Number(e.target.value) || 0)} className="rounded-[3px] border border-slate-300 dark:border-white/[0.14] bg-white dark:bg-ink-900 px-2 py-1 font-mono tabular-nums text-ink-100" />
               </label>
             </div>
             {formErr && <p className="text-[11px] text-red-600 dark:text-red-400">{formErr}</p>}
