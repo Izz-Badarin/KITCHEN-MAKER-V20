@@ -16,6 +16,7 @@ import {
 } from "../src/lib/atcTools";
 import {
   QARNAWI_CLAMP_MIN_CENTER_OFFSET,
+  autoFitManualClampHolesForSheet,
   buildQarnawiBottomClampHoles,
   cncSheetDefaultStartNodes,
   cncSheetPartOrder,
@@ -23,6 +24,7 @@ import {
   generateCncSheetToolpaths,
   resolveQarnawiSheetClampHoles,
   resolveSheetClampHoles,
+  validateManualClampHolePlacement,
 } from "../src/lib/gcode";
 import {
   applyManualPlacementsToGroups,
@@ -168,12 +170,13 @@ const pilotComments = pilotSection.filter((l) => l.includes("(clamp-pilot:"));
 assert.equal(pilotComments.length, 3, "Expected 3 clamp-pilot comments");
 
 // 7. Holes center vertically inside the tallest unobstructed free band (never moving placed parts).
-// With 13mm head→part clearance for Ø6mm bit (7mm bit gap + 6mm kerf → 18mm center offset):
-// On wideSheet, FirstPart overlaps X=[310..410] and Y=[110..410], leaving [15..92] (77mm, mid=53.5)
-// taller than [428..492] (64mm, mid=460), so holes center at y ≈ 53.5mm.
+// With edgeSafe = 5mm (Ø10mm screw head inside sheet edge, no extra 10mm outer margin) and
+// 13mm head→part clearance for Ø6mm bit (7mm bit gap + 6mm kerf → 18mm center offset):
+// On wideSheet, FirstPart overlaps X=[310..410] and Y=[110..410], leaving [5..92] (87mm, mid=48.5)
+// taller than [428..492] (64mm, mid=460), so holes center at y ≈ 48.5mm.
 assert.equal(QARNAWI_CLAMP_MIN_CENTER_OFFSET, 12.5, "Legacy minimum constant preserved for compatibility");
 for (const h of wideHoles) {
-  assert.ok(Math.abs(h.y - 53.5) <= 1, `Expected centered clamp pilot Y ≈ 53.5mm on wideSheet, got y=${h.y}`);
+  assert.ok(Math.abs(h.y - 48.5) <= 1, `Expected centered clamp pilot Y ≈ 48.5mm on wideSheet, got y=${h.y}`);
   // Must stay >= 18mm from center to ALL parts (Ø6mm safe offset)
   assert.ok(h.y + 18 <= 510 && (h.y + 18 <= 110 || h.y - 18 >= 410), `Expected >=18mm center offset to all parts, got y=${h.y}`);
 }
@@ -183,21 +186,30 @@ assert.equal(wideSheet.placed[1].x, 300);
 assert.equal(wideSheet.placed[1].y, 500);
 
 // 7b. Completely unobstructed bottom margin centers right in the middle of [edgeSafe..maxY]
-// bottomY = 510, edgeSafe = 15, maxY = 492 (510 - 5 radius - 13 head→part) -> midpoint = 253.5
+// bottomY = 510, edgeSafe = 5, maxY = 492 (510 - 5 radius - 13 head→part) -> midpoint = 248.5
 const openSheet = makeSheet([
   { part: makeRectPart("LastWideOpen", 450, 320, 16.5, 1), x: 300, y: 500, w: 450, h: 320, rotated: false },
 ]);
 const openHoles = buildQarnawiBottomClampHoles(openSheet, qarnawi, margin, [0], 5);
 assert.equal(openHoles.length, 3, "Open-margin wide last-cut part must get 3 clamp pilot holes");
 for (const h of openHoles) {
-  assert.ok(Math.abs(h.y - 253.5) <= 1, `Expected centered clamp pilot Y ≈ 253.5mm on unobstructed sheet, got y=${h.y}`);
+  assert.ok(Math.abs(h.y - 248.5) <= 1, `Expected centered clamp pilot Y ≈ 248.5mm on unobstructed sheet, got y=${h.y}`);
 }
 
-// 7c. Margin that leaves only 11mm center offset (<18mm required) safely returns no clamp holes
-const tooCloseSheet = makeSheet([
-  { part: makeRectPart("TooClose11mm", 450, 320, 16.5, 1), x: 300, y: 16, w: 450, h: 320, rotated: false },
+// 7c. Margin near sheet edge WITH full part clearance (y=16, margin=10 -> bottomY=26, maxY=8 >= 5) IS allowed;
+// margin too close to part (y=10, margin=10 -> bottomY=20, maxY=2 < 5) safely returns no clamp holes.
+const edgeOkSheet = makeSheet([
+  { part: makeRectPart("EdgeOk26mm", 450, 320, 16.5, 1), x: 300, y: 16, w: 450, h: 320, rotated: false },
 ]);
-assert.deepEqual(buildQarnawiBottomClampHoles(tooCloseSheet, qarnawi, margin, [0], 5, { allowLeft: false }), [], "11mm center offset (<18mm) must be rejected");
+const edgeOkHoles = buildQarnawiBottomClampHoles(edgeOkSheet, qarnawi, margin, [0], 5, { allowLeft: false });
+assert.equal(edgeOkHoles.length, 3, "Near-edge bottom band with full part clearance (26mm) must be allowed");
+for (const h of edgeOkHoles) {
+  assert.ok(h.y >= 5 && h.y <= 8 + 1e-4, `Expected hole near sheet edge with >=18mm part clearance, got y=${h.y}`);
+}
+const tooCloseSheet = makeSheet([
+  { part: makeRectPart("TooClose10mm", 450, 320, 16.5, 1), x: 300, y: 10, w: 450, h: 320, rotated: false },
+]);
+assert.deepEqual(buildQarnawiBottomClampHoles(tooCloseSheet, qarnawi, margin, [0], 5, { allowLeft: false }), [], "Insufficient part clearance (bottomY=20 < 23mm min band) must be rejected");
 
 // 7d. Veneer back sheets (>2mm) get 2mm plunge depth; 2mm veneer back is skipped
 assert.equal(qarnawiClampPilotDepthForMaterial("back"), QARNAWI_CLAMP_PILOT_DEPTH_BACK);
@@ -492,11 +504,11 @@ for (let i = 0; i < fourSheets.length; i++) {
   assert.ok(holes.length >= 2, `Expected sheet ${i + 1} of 4 to have clamp pilot holes, got ${holes.length}`);
 }
 
-// Verify minimal 33mm bottom shift on Sheet 2 (bottomY = y + margin = 33mm, leaving maximum top slack).
+// Verify minimal 23mm bottom shift on Sheet 2 (bottomY = y + margin = 23mm, leaving maximum top slack).
 assert.equal(
   autoSheet2.placed[1].y + margin,
-  33,
-  `Expected Sheet 2 to shift up only to 33mm bottom band, got ${autoSheet2.placed[1].y + margin}`,
+  23,
+  `Expected Sheet 2 to shift up only to 23mm bottom band, got ${autoSheet2.placed[1].y + margin}`,
 );
 
 // Verify Sheet 3 opened a direct left-edge band beside S3_LastBlocked (local shift, keeping S3_TallAnchor & S3_FreeBottom put).
@@ -927,6 +939,58 @@ assert.equal(overflowApplied.sheets[1].placed.length, 1);
 
 const clearSlot = findFirstClearPlacementOnSheet(unplacedApplied.sheets[0], 200, 200, DEFAULT_SETTINGS);
 assert.ok(clearSlot !== null, "findFirstClearPlacementOnSheet must find a valid open slot");
+
+// 20. Auto clamp holes for a last-cut part in the bottom-left (near-edge and flush-corner).
+// 20a. Near bottom-left edge (x=15, y=15, margin=10 -> left=25, bottomY=25): previously blocked by edgeSafe=15,
+//      now succeeds directly near the sheet edge with full >=18mm part clearance and zero G-code issues.
+const bottomLeftNearEdgeSheet = makeSheet([
+  { part: makeRectPart("TopRightFirst", 400, 400, 16.5, 1), x: 600, y: 1200, w: 400, h: 400, rotated: false },
+  { part: makeRectPart("BottomLeftLast", 400, 350, 16.5, 2), x: 15, y: 15, w: 400, h: 350, rotated: false },
+]);
+const blNearOrder = cncSheetPartOrder(bottomLeftNearEdgeSheet, [], margin);
+assert.equal(blNearOrder[blNearOrder.length - 1], 1, "BottomLeftLast must be last in cut order");
+const blNearAuto = autoFitManualClampHolesForSheet(bottomLeftNearEdgeSheet, qarnawi, margin, blNearOrder, 5, { cutBitDiameterMm: 6 });
+assert.equal(blNearAuto.source, "last-part", "Near-edge bottom-left last part must place auto holes at last-part");
+assert.ok(blNearAuto.holes.length >= 2, `Expected >=2 holes for near-edge bottom-left last part, got ${blNearAuto.holes.length}`);
+for (const h of blNearAuto.holes) {
+  const check = validateManualClampHolePlacement(bottomLeftNearEdgeSheet, margin, h.x, h.y, { activeCutBitDiameterMm: 6 });
+  assert.equal(check.ok, true, `Auto hole (${h.x}, ${h.y}) must pass strict part clearance: ${check.message ?? ""}`);
+}
+const blNearResolved = resolveSheetClampHoles(bottomLeftNearEdgeSheet, qarnawi, margin, blNearOrder, 5, undefined, { autoEnabled: true, cutBitDiameterMm: 6 });
+const blNearGcode = generateCncSheetProgram(
+  bottomLeftNearEdgeSheet,
+  qarnawi,
+  { stockWidth: 1220, stockHeight: 2440, stockThickness: 16.5, safeZ: 70, origin: "bottom-left", clamps: [] },
+  {
+    grooveDepth: 9,
+    tabCount: 0,
+    tabWidth: 8,
+    tabThickness: 2,
+    sheetMargin: margin,
+    partOrder: blNearOrder,
+    screwHoles: blNearResolved,
+    requireClampHoles: false,
+    screwHolePartClearance: 6.01,
+    materialZZero: "bottom",
+  },
+  0,
+);
+assert.deepEqual(blNearGcode.issues, [], `Near-edge bottom-left auto holes must produce zero G-code issues: ${blNearGcode.issues.join("; ")}`);
+
+// 20b. Flush bottom-left corner (x=0, y=0, margin=10 -> left=10, bottomY=10): bottom & left are narrower than 23mm,
+//      so autoFitManualClampHolesForSheet places safe auto holes directly beside the bottom-left last part's right/top edge.
+const bottomLeftFlushSheet = makeSheet([
+  { part: makeRectPart("UpperPart", 500, 500, 16.5, 1), x: 600, y: 1200, w: 500, h: 500, rotated: false },
+  { part: makeRectPart("CornerLast", 400, 350, 16.5, 2), x: 0, y: 0, w: 400, h: 350, rotated: false },
+]);
+const blFlushOrder = cncSheetPartOrder(bottomLeftFlushSheet, [], margin);
+const blFlushAuto = autoFitManualClampHolesForSheet(bottomLeftFlushSheet, qarnawi, margin, blFlushOrder, 5, { cutBitDiameterMm: 6 });
+assert.equal(blFlushAuto.source, "last-part", "Flush bottom-left last part must place auto holes beside last-part");
+assert.ok(blFlushAuto.holes.length >= 2, `Expected >=2 holes for flush bottom-left last part, got ${blFlushAuto.holes.length}`);
+for (const h of blFlushAuto.holes) {
+  const check = validateManualClampHolePlacement(bottomLeftFlushSheet, margin, h.x, h.y, { activeCutBitDiameterMm: 6 });
+  assert.equal(check.ok, true, `Flush bottom-left auto hole (${h.x}, ${h.y}) must pass strict part clearance: ${check.message ?? ""}`);
+}
 
 console.log("PASS: qarnawiBottomClampHoles.regression.test.ts");
 

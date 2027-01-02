@@ -6979,12 +6979,12 @@ export function alignSheetsAfterNest(sheets: Sheet[], S: Settings) {
 
 /* ---- Mohammad clamp-hole auto-fit pass (zero extra sheets) ---- */
 
-const QARNAWI_CLAMP_EDGE_CLEARANCE_MM = 10;
+const QARNAWI_CLAMP_EDGE_CLEARANCE_MM = 0;
 // Minimum 13mm from Ø10mm screw head edge to nearest part edge (7mm bit-edge gap + 6mm default cut bit = 18mm center offset).
 const QARNAWI_CLAMP_PART_GAP_MM = 13;
 const QARNAWI_CLAMP_MIN_SPACING_MM = 30;
-const QARNAWI_CLAMP_MIN_BAND_MM = QARNAWI_CLAMP_EDGE_CLEARANCE_MM + ATC_CLAMP_HOLE_DIAMETER + QARNAWI_CLAMP_PART_GAP_MM; // 33mm
-const QARNAWI_CLAMP_TARGET_LEFT_BAND_MM = 36; // Preferred 36mm left-edge band (fits 18mm+18mm interior gap; 33mm outer-edge min)
+const QARNAWI_CLAMP_MIN_BAND_MM = QARNAWI_CLAMP_EDGE_CLEARANCE_MM + ATC_CLAMP_HOLE_DIAMETER + QARNAWI_CLAMP_PART_GAP_MM; // 23mm
+const QARNAWI_CLAMP_TARGET_LEFT_BAND_MM = 36; // Preferred 36mm left-edge band (fits 18mm+18mm interior gap; 23mm outer-edge min)
 
 function hasQarnawiClampPilotToolInSettings(S: Settings): boolean {
   const profile = getActiveProfileFromSettings(S);

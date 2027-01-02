@@ -49,7 +49,7 @@ function isWorkshopLockedBottomZProfile(profile: MachineToolProfile): boolean {
   );
 }
 
-const CNC_CLAMP_HOLE_EDGE_CLEARANCE = 10;
+const CNC_CLAMP_HOLE_EDGE_CLEARANCE = 0;
 
 export interface CncSimMove {
   lineNumber: number; // 1-based line in program
@@ -1169,7 +1169,7 @@ export function validateManualClampHolePlacement(
     return {
       ok: false,
       reason: "edge",
-      message: "Too close to sheet edge",
+      message: edgeClearance > 0 ? "Too close to sheet edge" : "Outside sheet edge",
       minClearanceMm: Math.max(0, Math.round(edgeDist * 10) / 10),
       requiredMm: edgeSafe,
     };
@@ -1909,6 +1909,71 @@ export function autoFitManualClampHolesForSheet(
     return picked;
   };
 
+  // Step 1b: if the last-cut part's bottom and left edges are flush against the sheet edge
+  // (common when the last part sits in the bottom-left corner), try free strips directly beside
+  // its right and top edges while keeping full part clearance via validateManualClampHolePlacement.
+  const lastIdxCandidate = partOrder.length > 0 ? partOrder[partOrder.length - 1] : sheet.placed.length - 1;
+  const lastIdx =
+    Number.isInteger(lastIdxCandidate) && lastIdxCandidate >= 0 && lastIdxCandidate < sheet.placed.length
+      ? lastIdxCandidate
+      : sheet.placed.length - 1;
+  const lastPlaced = sheet.placed[lastIdx];
+  if (lastPlaced) {
+    const lpLeft = lastPlaced.x + margin;
+    const lpRight = lpLeft + lastPlaced.w;
+    const lpBottom = lastPlaced.y + margin;
+    const lpTop = lpBottom + lastPlaced.h;
+    const lastPartAdjacent: Array<{
+      axis: "horizontal" | "vertical";
+      fixed: number;
+      loAlong: number;
+      hiAlong: number;
+      side?: "bottom" | "left";
+    }> = [
+      // Bottom & left offsets directly beside the last part (extra sweep in case partial pockets exist)
+      {
+        axis: "horizontal",
+        fixed: Math.max(edgeSafe, lpBottom - minDist),
+        loAlong: Math.max(edgeSafe, lpLeft + markerRadius),
+        hiAlong: Math.min(sheet.sheetW - edgeSafe, lpRight - markerRadius),
+        side: "bottom",
+      },
+      {
+        axis: "vertical",
+        fixed: Math.max(edgeSafe, lpLeft - minDist),
+        loAlong: Math.max(edgeSafe, lpBottom + markerRadius),
+        hiAlong: Math.min(sheet.sheetH - edgeSafe, lpTop - markerRadius),
+        side: "left",
+      },
+      // Directly beside the top or right edge of the last-cut part (ideal for flush bottom-left last parts)
+      {
+        axis: "vertical",
+        fixed: Math.min(sheet.sheetW - edgeSafe, lpRight + minDist),
+        loAlong: Math.max(edgeSafe, lpBottom + markerRadius),
+        hiAlong: Math.min(sheet.sheetH - edgeSafe, lpTop - markerRadius),
+      },
+      {
+        axis: "horizontal",
+        fixed: Math.min(sheet.sheetH - edgeSafe, lpTop + minDist),
+        loAlong: Math.max(edgeSafe, lpLeft + markerRadius),
+        hiAlong: Math.min(sheet.sheetW - edgeSafe, lpRight - markerRadius),
+      },
+    ];
+    for (const adj of lastPartAdjacent) {
+      if (adj.hiAlong < adj.loAlong) continue;
+      if (adj.fixed < edgeSafe) continue;
+      if (adj.axis === "horizontal" && adj.fixed > sheet.sheetH - edgeSafe) continue;
+      if (adj.axis === "vertical" && adj.fixed > sheet.sheetW - edgeSafe) continue;
+      const res = pickAlongLine(adj.fixed, adj.loAlong, adj.hiAlong, adj.axis, adj.side);
+      if (res.length >= 2) {
+        return {
+          holes: res.sort((a, b2) => (adj.axis === "horizontal" ? a.x - b2.x : a.y - b2.y)),
+          source: "last-part",
+        };
+      }
+    }
+  }
+
   // Pass A: clear perimeter strips created by sliding parts inward from any edge.
   const bands: Array<{
     axis: "horizontal" | "vertical";
@@ -2214,7 +2279,9 @@ export function generateCncSheetProgram(
       issues.push(
         isManualOverride
           ? `Manual clamp hole ${index + 1} must stay inside the sheet boundaries.`
-          : `Screw hole ${index + 1} must keep at least ${CNC_CLAMP_HOLE_EDGE_CLEARANCE}mm between the hole edge and the sheet edge.`,
+          : CNC_CLAMP_HOLE_EDGE_CLEARANCE > 0
+            ? `Screw hole ${index + 1} must keep at least ${CNC_CLAMP_HOLE_EDGE_CLEARANCE}mm between the hole edge and the sheet edge.`
+            : `Screw hole ${index + 1} must stay inside the sheet boundaries.`,
       );
     }
     const tool = profile.tools.find((candidate) => candidate.toolNumber === hole.toolNumber);

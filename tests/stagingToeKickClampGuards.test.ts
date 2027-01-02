@@ -248,13 +248,20 @@ async function main() {
     assert.equal(inGap.ok, false, `${profileCase.name}: narrow 6mm inter-part gap must be blocked`);
     assert.equal(inGap.reason, "between-parts");
 
-    // (e) Too close to outer sheet edge (< markerRadius 5 + edgeClearance 10 = 15mm)
+    // (e) Close to outer sheet edge (x=10 -> 5mm inside sheet edge, far from all parts) is ALLOWED as normal
     const nearSheetEdge = validateManualClampHolePlacement(clampSheet, margin, 10, 1500, {
       activeCutBitDiameterMm: profileCase.cutBit,
       pilotDiameterMm: profileCase.pilotDia,
     });
-    assert.equal(nearSheetEdge.ok, false, `${profileCase.name}: near sheet edge must be blocked`);
-    assert.equal(nearSheetEdge.reason, "edge");
+    assert.equal(nearSheetEdge.ok, true, `${profileCase.name}: near sheet edge (inside sheet) must be allowed`);
+
+    // (e2) Outside/overlapping outer sheet edge (x=2 < markerRadius 5mm) must remain blocked
+    const offSheetEdge = validateManualClampHolePlacement(clampSheet, margin, 2, 1500, {
+      activeCutBitDiameterMm: profileCase.cutBit,
+      pilotDiameterMm: profileCase.pilotDia,
+    });
+    assert.equal(offSheetEdge.ok, false, `${profileCase.name}: overlapping/outside sheet edge must be blocked`);
+    assert.equal(offSheetEdge.reason, "edge");
 
     // (f) Clear open scrap coordinate well away from parts & edges
     const clearScrap = validateManualClampHolePlacement(clampSheet, margin, 950, 1800, {
