@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Trash2,
   TriangleAlert,
+  Wand2,
 } from "lucide-react";
 import type { ResolvedSheetCutParams, Sheet, SheetShiftSlack } from "../../lib/nesting";
 import { NEST_SHIFT_HEADROOM_MM, formatSheetBitReason } from "../../lib/nesting";
@@ -42,6 +43,7 @@ export interface CncSheetActionBarProps {
   onPullInside?: () => void;
   onToggleEditHolesMode?: () => void;
   onToggleClampAddMode?: () => void;
+  onAutoPlaceClampHoles?: () => void;
   onResetClampHoles?: () => void;
   onMirrorSheet?: (axis: "x" | "y") => void;
   onLargestBottomLeft?: () => void;
@@ -80,6 +82,7 @@ export function CncSheetActionBar({
   onPullInside,
   onToggleEditHolesMode,
   onToggleClampAddMode,
+  onAutoPlaceClampHoles,
   onResetClampHoles,
   onMirrorSheet,
   onLargestBottomLeft,
@@ -257,6 +260,17 @@ export function CncSheetActionBar({
               >
                 <Plus size={10} />
                 <span>{clampAddMode ? "Click Sheet…" : "Clamp Hole"}</span>
+              </button>
+            )}
+            {onAutoPlaceClampHoles && (
+              <button
+                type="button"
+                onClick={onAutoPlaceClampHoles}
+                className={btnBase}
+                title="Automatically place safe clamp holes in open space for this sheet's current part layout"
+              >
+                <Wand2 size={10} />
+                <span>Auto Holes</span>
               </button>
             )}
             {hasManualClampHoles && onResetClampHoles && (

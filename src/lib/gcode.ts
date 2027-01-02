@@ -1805,6 +1805,172 @@ export function resolveSheetClampHoles(
   return [];
 }
 
+/**
+ * Automatically finds safe clamp-hole positions for a sheet using its CURRENT placed part positions
+ * (ideal after the operator moves parts to open space).
+ * 1) Prefers the standard bottom/left band of the last-cut part via `resolveSheetClampHoles`.
+ * 2) If that band is blocked, searches open perimeter strips (bottom, left, top, right) and then
+ *    clear pockets across the sheet, ensuring every hole passes `validateManualClampHolePlacement`
+ *    and satisfies the 7mm screw-head-to-bit-edge safety gap.
+ */
+export function autoFitManualClampHolesForSheet(
+  sheet: Sheet,
+  profile: MachineToolProfile | undefined,
+  margin: number,
+  partOrder: number[] = [],
+  partClearance = 5,
+  options?: {
+    cutBitDiameterMm?: number;
+    endingBit?: ResolvedClampEndingBit;
+    pilotDiameterMm?: number;
+  },
+): {
+  holes: Array<{ x: number; y: number; side?: "bottom" | "left" }>;
+  source: "last-part" | "perimeter" | "open-spot" | "none";
+} {
+  if (!sheet.placed.length || !isClampPilotCapableProfile(profile) || !Number.isFinite(margin) || margin < 0) {
+    return { holes: [], source: "none" };
+  }
+  const activeCutSlot = profile?.tools.find((t) => t.toolNumber === profile.activeCutToolNumber);
+  const cutBitDiameterMm =
+    options?.cutBitDiameterMm && Number.isFinite(options.cutBitDiameterMm) && options.cutBitDiameterMm > 0
+      ? options.cutBitDiameterMm
+      : activeCutSlot?.diameter && activeCutSlot.diameter > 0
+        ? activeCutSlot.diameter
+        : 6;
+
+  // 1. Try the standard automatic placement first (works even if global autoEnabled checkbox is off).
+  const std = resolveSheetClampHoles(sheet, profile, margin, partOrder, partClearance, undefined, {
+    autoEnabled: true,
+    cutBitDiameterMm,
+    endingBit: options?.endingBit,
+  });
+  if (std.length > 0) {
+    return {
+      holes: std.map((h) => ({
+        x: Math.round(h.x * 100) / 100,
+        y: Math.round(h.y * 100) / 100,
+        ...(h.side ? { side: h.side } : {}),
+      })),
+      source: "last-part",
+    };
+  }
+
+  // 2. Scan open bands/pockets based on where the user actually moved parts.
+  const markerRadius = CLAMP_SCREW_HEAD_DIAMETER_MM / 2;
+  const edgeSafe = markerRadius + CNC_CLAMP_HOLE_EDGE_CLEARANCE;
+  const minDist = clampHoleSafePartOffsetMm(cutBitDiameterMm, options?.pilotDiameterMm);
+  const isOk = (x: number, y: number, chosen: Array<{ x: number; y: number }>, minGap: number): boolean => {
+    if (chosen.some((h) => Math.hypot(h.x - x, h.y - y) < minGap)) return false;
+    return validateManualClampHolePlacement(sheet, margin, x, y, {
+      activeCutBitDiameterMm: cutBitDiameterMm,
+      pilotDiameterMm: options?.pilotDiameterMm,
+      markerDiameterMm: CLAMP_SCREW_HEAD_DIAMETER_MM,
+    }).ok;
+  };
+
+  // Bounding box of placed parts in canonical sheet coordinates.
+  let minPX = sheet.sheetW;
+  let maxPX = 0;
+  let minPY = sheet.sheetH;
+  let maxPY = 0;
+  for (const p of sheet.placed) {
+    minPX = Math.min(minPX, p.x + margin);
+    maxPX = Math.max(maxPX, p.x + margin + p.w);
+    minPY = Math.min(minPY, p.y + margin);
+    maxPY = Math.max(maxPY, p.y + margin + p.h);
+  }
+
+  const pickAlongLine = (
+    fixed: number,
+    lo: number,
+    hi: number,
+    axis: "horizontal" | "vertical",
+    side?: "bottom" | "left",
+  ): Array<{ x: number; y: number; side?: "bottom" | "left" }> => {
+    const span = hi - lo;
+    if (span < 0) return [];
+    const targetCount = span >= 260 ? 3 : span >= 60 ? 2 : 1;
+    const fracs = targetCount === 3 ? [0.2, 0.5, 0.8] : targetCount === 2 ? [0.3, 0.7] : [0.5];
+    const picked: Array<{ x: number; y: number; side?: "bottom" | "left" }> = [];
+    for (const frac of fracs) {
+      const ideal = lo + span * frac;
+      for (const delta of [0, -15, 15, -30, 30, -50, 50, -80, 80, -120, 120]) {
+        const pos = Math.round((ideal + delta) * 100) / 100;
+        if (pos < lo || pos > hi) continue;
+        const cx = axis === "horizontal" ? pos : fixed;
+        const cy = axis === "horizontal" ? fixed : pos;
+        if (isOk(cx, cy, picked, 30)) {
+          picked.push({ x: cx, y: cy, ...(side ? { side } : {}) });
+          break;
+        }
+      }
+    }
+    return picked;
+  };
+
+  // Pass A: clear perimeter strips created by sliding parts inward from any edge.
+  const bands: Array<{
+    axis: "horizontal" | "vertical";
+    loFixed: number;
+    hiFixed: number;
+    loAlong: number;
+    hiAlong: number;
+    side?: "bottom" | "left";
+  }> = [
+    { axis: "horizontal", loFixed: edgeSafe, hiFixed: minPY - minDist, loAlong: edgeSafe, hiAlong: sheet.sheetW - edgeSafe, side: "bottom" },
+    { axis: "vertical", loFixed: edgeSafe, hiFixed: minPX - minDist, loAlong: edgeSafe, hiAlong: sheet.sheetH - edgeSafe, side: "left" },
+    { axis: "horizontal", loFixed: maxPY + minDist, hiFixed: sheet.sheetH - edgeSafe, loAlong: edgeSafe, hiAlong: sheet.sheetW - edgeSafe },
+    { axis: "vertical", loFixed: maxPX + minDist, hiFixed: sheet.sheetW - edgeSafe, loAlong: edgeSafe, hiAlong: sheet.sheetH - edgeSafe },
+  ];
+  for (const b of bands) {
+    if (b.hiFixed < b.loFixed) continue;
+    const midFixed = Math.round(((b.loFixed + b.hiFixed) / 2) * 100) / 100;
+    const res = pickAlongLine(midFixed, b.loAlong, b.hiAlong, b.axis, b.side);
+    if (res.length >= 2) {
+      return {
+        holes: res.sort((a, b2) => (b.axis === "horizontal" ? a.x - b2.x : a.y - b2.y)),
+        source: "perimeter",
+      };
+    }
+  }
+
+  // Pass B: sheet-wide scan for clear pockets (prefers bottom/left edges and well-spaced holes).
+  const stepX = Math.max(12, Math.floor((sheet.sheetW - edgeSafe * 2) / 48));
+  const stepY = Math.max(12, Math.floor((sheet.sheetH - edgeSafe * 2) / 64));
+  const candidates: Array<{ x: number; y: number; clearanceMm: number; score: number }> = [];
+  for (let y = edgeSafe; y <= sheet.sheetH - edgeSafe + 1e-4; y += stepY) {
+    const cy = Math.min(sheet.sheetH - edgeSafe, Math.round(y * 100) / 100);
+    for (let x = edgeSafe; x <= sheet.sheetW - edgeSafe + 1e-4; x += stepX) {
+      const cx = Math.min(sheet.sheetW - edgeSafe, Math.round(x * 100) / 100);
+      const check = validateManualClampHolePlacement(sheet, margin, cx, cy, {
+        activeCutBitDiameterMm: cutBitDiameterMm,
+        pilotDiameterMm: options?.pilotDiameterMm,
+        markerDiameterMm: CLAMP_SCREW_HEAD_DIAMETER_MM,
+      });
+      if (!check.ok) continue;
+      const edgeBias = Math.min(cy, cx) * 0.05;
+      candidates.push({ x: cx, y: cy, clearanceMm: check.minClearanceMm, score: check.minClearanceMm - edgeBias });
+    }
+  }
+  if (!candidates.length) return { holes: [], source: "none" };
+  candidates.sort((a, b) => b.score - a.score);
+
+  for (const spacing of [150, 80, 35]) {
+    const chosen: Array<{ x: number; y: number }> = [];
+    for (const c of candidates) {
+      if (chosen.some((h) => Math.hypot(h.x - c.x, h.y - c.y) < spacing)) continue;
+      chosen.push({ x: c.x, y: c.y });
+      if (chosen.length >= 3) break;
+    }
+    if (chosen.length >= 2) {
+      return { holes: chosen.sort((a, b) => a.y - b.y || a.x - b.x), source: "open-spot" };
+    }
+  }
+
+  return { holes: [{ x: candidates[0].x, y: candidates[0].y }], source: "open-spot" };
+}
+
 export function canMoveCncPart(
   sheet: Sheet,
   partIndex: number,

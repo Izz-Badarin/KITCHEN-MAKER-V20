@@ -28,6 +28,7 @@ import {
   Snowflake,
   Trash2,
   Undo2,
+  Wand2,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -59,6 +60,7 @@ import {
 } from "../lib/cutSheets";
 import { buildDrawerGrooveFixPatch, findMisorientedDrawerGroovesOnSheet } from "../lib/drawerGrooveOrientation";
 import {
+  autoFitManualClampHolesForSheet,
   clampClearanceColor,
   clampPilotDiameterForProfile,
   cncSheetPartOrder,
@@ -255,6 +257,20 @@ export function ClampHolesTab({
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [trayOpen, setTrayOpen] = useState(false);
   const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(1);
+  zoomRef.current = zoom;
+  const [spacePanHeld, setSpacePanHeld] = useState(false);
+  const spacePanRef = useRef(false);
+  spacePanRef.current = spacePanHeld;
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startScrollLeft: number;
+    startScrollTop: number;
+    moved: boolean;
+  } | null>(null);
+  const justPannedRef = useRef(false);
   const [fitBox, setFitBox] = useState<{ w: number; h: number }>({ w: 960, h: 560 });
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "warn" | "err" } | null>(null);
   const [undoStack, setUndoStack] = useState<ManualSheetPlacementMap[]>([]);
@@ -267,6 +283,31 @@ export function ClampHolesTab({
   });
 
   const zoomViewportRef = useRef<HTMLDivElement>(null);
+  const applyZoomAnchored = useCallback((rawNext: number, clientX?: number, clientY?: number) => {
+    const prev = zoomRef.current;
+    const next = Math.max(0.5, Math.min(12, Math.round(rawNext * 100) / 100));
+    if (Math.abs(next - prev) < 1e-4) return;
+    const el = zoomViewportRef.current;
+    if (!el || next <= 1 && prev <= 1) {
+      zoomRef.current = next;
+      setZoom(next);
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const anchorX = clientX !== undefined ? clientX - rect.left : el.clientWidth / 2;
+    const anchorY = clientY !== undefined ? clientY - rect.top : el.clientHeight / 2;
+    const contentX = el.scrollLeft + anchorX;
+    const contentY = el.scrollTop + anchorY;
+    const ratio = next / prev;
+    zoomRef.current = next;
+    setZoom(next);
+    requestAnimationFrame(() => {
+      const vp = zoomViewportRef.current;
+      if (!vp) return;
+      vp.scrollLeft = Math.max(0, contentX * ratio - anchorX);
+      vp.scrollTop = Math.max(0, contentY * ratio - anchorY);
+    });
+  }, []);
   const holeDragRef = useRef<{ idx: number; pointerId: number } | null>(null);
   const [holeDragPreview, setHoleDragPreview] = useState<{
     idx: number;
@@ -855,6 +896,60 @@ export function ClampHolesTab({
     },
     [settings, setSettings],
   );
+
+  const handleAutoPlaceHolesOnActiveSheet = useCallback(() => {
+    if (!activeEntry || !setSettings) return;
+    if (!activeEntry.eligible) {
+      showNotice("This sheet cannot receive clamp holes (check tool setup & thickness).", "warn");
+      return;
+    }
+    const flatSheets = liveGroups.flatMap((g) => g.sheets.map((sheet) => ({ group: g, sheet })));
+    const sheetCutBitsMm = flatSheets.map(({ sheet }) => resolveSheetCutParams(sheet, settings).bitMm);
+    const endingBitSeq = resolveEndingBitForSheetSequence(sheetCutBitsMm, activeMachineProfile);
+    const endingBit = endingBitSeq[activeEntry.flatIndex];
+    const cp = resolveSheetCutParams(activeEntry.sheet, settings);
+    const res = autoFitManualClampHolesForSheet(
+      activeEntry.sheet,
+      activeMachineProfile,
+      margin,
+      activePartOrder,
+      Math.max(5, cp.gapMm),
+      {
+        cutBitDiameterMm: cp.bitMm,
+        endingBit,
+        pilotDiameterMm: activeEntry.pilotDia,
+      },
+    );
+    if (!res.holes.length) {
+      showNotice("No safe 7mm-gap space found yet — move parts inward and try again.", "warn");
+      return;
+    }
+    commitManualHoles(activeEntry.clampKey, res.holes);
+    setClampAddMode(false);
+    setHoleHoverPreview(null);
+    if (editorMode !== "clamps") setEditorMode("clamps");
+    const where =
+      res.source === "last-part"
+        ? "by last part"
+        : res.source === "perimeter"
+          ? "along open edge"
+          : "in open space";
+    showNotice(
+      `Auto-placed ${res.holes.length} clamp hole${res.holes.length === 1 ? "" : "s"} ${where} (Ø${endingBit?.diameter ?? activeEntry.pilotDia}mm).`,
+      "ok",
+    );
+  }, [
+    activeEntry,
+    setSettings,
+    showNotice,
+    liveGroups,
+    settings,
+    activeMachineProfile,
+    margin,
+    activePartOrder,
+    commitManualHoles,
+    editorMode,
+  ]);
 
   // Navigate between sheets WITHOUT resetting sticky `clampAddMode`.
   const navigateSheet = useCallback(
@@ -2055,11 +2150,36 @@ export function ClampHolesTab({
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
     ro?.observe(el);
     window.addEventListener("resize", measure);
+    const onWheel = (e: WheelEvent) => {
+      if (e.shiftKey) return; // Allow Shift+wheel native horizontal scrolling
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+      applyZoomAnchored(zoomRef.current * factor, e.clientX, e.clientY);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== "Space") return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+      e.preventDefault();
+      setSpacePanHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === "Space") setSpacePanHeld(false);
+    };
+    const onBlur = () => setSpacePanHeld(false);
+    el.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
     return () => {
       ro?.disconnect();
       window.removeEventListener("resize", measure);
+      el.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
     };
-  }, [viewLayout, activeEntry, trayOpen, editorMode]);
+  }, [viewLayout, activeEntry, trayOpen, editorMode, applyZoomAnchored]);
 
   const clientToCanon = (svg: SVGSVGElement | null, entry: SheetEntry, clientX: number, clientY: number) => {
     if (!svg) return null;
@@ -2297,24 +2417,35 @@ export function ClampHolesTab({
           {editorMode === "clamps" ? (
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               {activeEntry.eligible && setSettings && (
-                <Btn
-                  size="sm"
-                  variant={clampAddMode ? "warn" : "ok"}
-                  onClick={() => {
-                    setClampAddMode((v) => {
-                      const next = !v;
-                      if (next) {
-                        setStartPointMode(false);
-                        setStartEdgeHover(null);
-                      }
-                      return next;
-                    });
-                  }}
-                  title="Sticky mode: stays ON when moving between sheets with ←/→"
-                  className="whitespace-nowrap"
-                >
-                  <Plus size={12} /> {clampAddMode ? "Add Hole: ON (Sticky)" : "Add Hole"}
-                </Btn>
+                <>
+                  <Btn
+                    size="sm"
+                    variant={clampAddMode ? "warn" : "ok"}
+                    onClick={() => {
+                      setClampAddMode((v) => {
+                        const next = !v;
+                        if (next) {
+                          setStartPointMode(false);
+                          setStartEdgeHover(null);
+                        }
+                        return next;
+                      });
+                    }}
+                    title="Sticky mode: stays ON when moving between sheets with ←/→"
+                    className="whitespace-nowrap"
+                  >
+                    <Plus size={12} /> {clampAddMode ? "Add Hole: ON (Sticky)" : "Add Hole"}
+                  </Btn>
+                  <Btn
+                    size="sm"
+                    variant="default"
+                    onClick={handleAutoPlaceHolesOnActiveSheet}
+                    title="Automatically find and place safe clamp holes on this sheet using its current part positions"
+                    className="whitespace-nowrap"
+                  >
+                    <Wand2 size={12} /> Auto Holes
+                  </Btn>
+                </>
               )}
               {project && setProject && (
                 <Btn
@@ -2760,22 +2891,29 @@ export function ClampHolesTab({
             )}
             <button
               type="button"
-              onClick={() => setZoom((v) => Math.max(0.5, Math.round((v - 0.25) * 100) / 100))}
+              onClick={() => applyZoomAnchored(zoom / 1.25)}
               disabled={zoom <= 0.5}
               className="rounded border border-slate-300 dark:border-white/15 p-1 text-ink-200 hover:bg-white dark:hover:bg-white/[0.08] disabled:opacity-40 cursor-pointer"
               aria-label="Zoom out"
+              title="Zoom out (scroll wheel)"
             >
               <ZoomOut size={13} />
             </button>
-            <span className="min-w-[38px] text-center font-mono text-[11px] tabular-nums text-ink-300">
-              {Math.round(zoom * 100)}%
-            </span>
             <button
               type="button"
-              onClick={() => setZoom((v) => Math.min(4, Math.round((v + 0.25) * 100) / 100))}
-              disabled={zoom >= 4}
+              onClick={() => setZoom(1)}
+              className="min-w-[44px] text-center font-mono text-[11px] tabular-nums text-ink-300 hover:text-ink-100 cursor-pointer"
+              title="Click to reset zoom to Fit (scroll wheel to zoom, Space+drag or middle-drag to pan)"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => applyZoomAnchored(zoom * 1.25)}
+              disabled={zoom >= 12}
               className="rounded border border-slate-300 dark:border-white/15 p-1 text-ink-200 hover:bg-white dark:hover:bg-white/[0.08] disabled:opacity-40 cursor-pointer"
               aria-label="Zoom in"
+              title="Zoom in up to 1200% (scroll wheel at cursor)"
             >
               <ZoomIn size={13} />
             </button>
@@ -2823,6 +2961,7 @@ export function ClampHolesTab({
             if (editorMode !== "clamps") handleSwitchMode("clamps");
             setClampAddMode((v) => !v);
           }}
+          onAutoPlaceClampHoles={activeEntry.eligible && setSettings ? handleAutoPlaceHolesOnActiveSheet : undefined}
           onResetClampHoles={setSettings ? () => commitManualHoles(activeEntry.clampKey, null) : undefined}
           onMirrorSheet={canEditParts ? (axis) => handleMirrorScope(axis, null) : undefined}
           onLargestBottomLeft={canEditParts ? handleLargestBottomLeft : undefined}
@@ -2980,7 +3119,50 @@ export function ClampHolesTab({
               {/* Interactive Canvas */}
               <div
                 ref={zoomViewportRef}
-                className="flex-1 min-h-0 overflow-auto bg-slate-100/85 dark:bg-ink-950 p-3 flex items-center justify-center"
+                onPointerDownCapture={(e) => {
+                  if (e.button === 1 || (e.button === 0 && spacePanRef.current)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const el = zoomViewportRef.current;
+                    if (!el) return;
+                    panDragRef.current = {
+                      pointerId: e.pointerId,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      startScrollLeft: el.scrollLeft,
+                      startScrollTop: el.scrollTop,
+                      moved: false,
+                    };
+                    el.setPointerCapture?.(e.pointerId);
+                  }
+                }}
+                onPointerMove={(e) => {
+                  const p = panDragRef.current;
+                  if (!p || p.pointerId !== e.pointerId) return;
+                  const el = zoomViewportRef.current;
+                  if (!el) return;
+                  const dx = e.clientX - p.startX;
+                  const dy = e.clientY - p.startY;
+                  if (Math.abs(dx) > 3 || Math.abs(dy) > 3) p.moved = true;
+                  el.scrollLeft = p.startScrollLeft - dx;
+                  el.scrollTop = p.startScrollTop - dy;
+                }}
+                onPointerUp={(e) => {
+                  const p = panDragRef.current;
+                  if (!p || p.pointerId !== e.pointerId) return;
+                  panDragRef.current = null;
+                  if (p.moved) {
+                    justPannedRef.current = true;
+                    window.setTimeout(() => { justPannedRef.current = false; }, 120);
+                  }
+                  try { zoomViewportRef.current?.releasePointerCapture?.(e.pointerId); } catch {}
+                }}
+                onPointerCancel={() => {
+                  panDragRef.current = null;
+                }}
+                className={`flex-1 min-h-0 overflow-auto bg-slate-100/85 dark:bg-ink-950 p-3 flex ${
+                  spacePanHeld ? "cursor-grab active:cursor-grabbing" : ""
+                }`}
               >
                 {(() => {
                   const SW = activeEntry.sheet.sheetW;
@@ -3026,7 +3208,7 @@ export function ClampHolesTab({
                   const anyOutsideLive = hasOutsideParts || Boolean(partDragPreview?.outside);
                   return (
                     <div
-                      className={`shrink-0 rounded shadow-md ring-1 ring-slate-300/70 dark:ring-white/12 ${
+                      className={`m-auto shrink-0 rounded shadow-md ring-1 ring-slate-300/70 dark:ring-white/12 ${
                         isActivelyDraggingPart ? "overflow-visible relative z-20" : "overflow-hidden"
                       }`}
                       style={{ width: stage.dispW, height: stage.dispH }}
@@ -3134,6 +3316,7 @@ export function ClampHolesTab({
                           if (startEdgeHover) setStartEdgeHover(null);
                         }}
                         onClick={(e) => {
+                          if (spacePanRef.current || justPannedRef.current) return;
                           if (startPointMode && activeEntry && project && setProject) {
                             const pt = clientToCanon(e.currentTarget, activeEntry, e.clientX, e.clientY);
                             if (!pt) return;
